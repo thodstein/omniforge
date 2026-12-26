@@ -1,0 +1,761 @@
+package com.thodstein.omniforge.pdf
+
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDMetadata
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * JVM-проверка диспетчера `PdfToolsController`: контракт MethodChannel,
+ * коды ошибок и PDF-операции, не требующие Android Bitmap/PdfRenderer/шрифтов
+ * из assets (информация, геометрия, склейка, план страниц, шифрование,
+ * метаданные, PDF/A, формы). Рендеринг и сжатие изображений проверяются на устройстве.
+ */
+class PdfToolsControllerTest {
+    private lateinit var dir: File
+    private lateinit var controller: PdfToolsController
+
+    @Before
+    fun setUp() {
+        dir = File(System.getProperty("java.io.tmpdir"), "omniforge-pdf-controller-${System.nanoTime()}")
+        dir.mkdirs()
+        controller = PdfToolsController(FakeMessenger()) { action -> action() }
+    }
+
+    @After
+    fun tearDown() {
+        controller.dispose()
+        dir.deleteRecursively()
+    }
+
+    private fun call(
+        method: String,
+        args: Map<String, Any?>? = null,
+    ): CapturingResult {
+        val result = CapturingResult()
+        controller.onMethodCall(MethodCall(method, args), result)
+        return result.await()
+    }
+
+    private fun createPdf(
+        name: String,
+        vararg pages: PageSpec,
+        configure: (PDDocument) -> Unit = {},
+    ): File {
+        val file = File(dir, name)
+        val doc = PDDocument()
+        try {
+            for (spec in pages) {
+                val page = PDPage(PDRectangle(0f, 0f, spec.width, spec.height))
+                if (spec.crop != null) page.setCropBox(spec.crop)
+                if (spec.rotation != 0) page.rotation = spec.rotation
+                doc.addPage(page)
+            }
+            configure(doc)
+            doc.save(file)
+        } finally {
+            doc.close()
+        }
+        return file
+    }
+
+    private data class PageSpec(
+        val width: Float,
+        val height: Float,
+        val crop: PDRectangle? = null,
+        val rotation: Int = 0,
+    )
+
+    @Test
+    fun pingReturnsEngineAndVersion() {
+        val result = call("ping")
+        assertNull(result.errorCode)
+        val payload = result.successValue as Map<*, *>
+        assertEquals("PDFBox-Android", payload["engine"])
+        assertTrue((payload["version"] as String).isNotBlank())
+    }
+
+    @Test
+    fun unknownMethodReturnsUnsupported() {
+        val result = call("doesNotExist")
+        assertEquals("UNSUPPORTED", result.errorCode)
+    }
+
+    @Test
+    fun cancelReturnsSuccessForUnknownToken() {
+        val result = call("cancel", mapOf("token" to "unknown-token"))
+        assertNull(result.errorCode)
+        assertNull(result.successValue)
+    }
+
+    @Test
+    fun infoReturnsPageCountMetadataAndVersion() {
+        val file =
+            createPdf("info.pdf", PageSpec(100f, 200f), PageSpec(300f, 400f)) { doc ->
+                val info = PDDocumentInformation()
+                info.title = "Заголовок"
+                info.author = "Автор"
+                info.creator = "OmniForge"
+                doc.documentInformation = info
+            }
+        val result = call("info", mapOf("path" to file.absolutePath))
+        assertNull(result.errorMessage, result.errorCode)
+        val payload = result.successValue as Map<*, *>
+        assertEquals(2, payload["pageCount"])
+        assertEquals(false, payload["encrypted"])
+        assertTrue(Regex("\\d+\\.\\d+").matches(payload["version"] as String))
+        val metadata = payload["metadata"] as Map<*, *>
+        assertEquals("Заголовок", metadata["title"])
+        assertEquals("Автор", metadata["author"])
+        assertEquals("OmniForge", metadata["creator"])
+        assertFalse(metadata.containsKey("subject"))
+    }
+
+    @Test
+    fun infoRequiresPasswordForEncryptedPdf() {
+        val plain = createPdf("plain-enc.pdf", PageSpec(100f, 200f))
+        val encrypted = File(dir, "encrypted.pdf")
+        val encryptResult =
+            call(
+                "encrypt",
+                mapOf(
+                    "source" to plain.absolutePath,
+                    "target" to encrypted.absolutePath,
+                    "userPassword" to "secret",
+                    "ownerPassword" to "owner",
+                ),
+            )
+        assertNull(encryptResult.errorMessage, encryptResult.errorCode)
+        val withoutPassword = call("info", mapOf("path" to encrypted.absolutePath))
+        assertEquals("PASSWORD_REQUIRED", withoutPassword.errorCode)
+        val wrongPassword = call("info", mapOf("path" to encrypted.absolutePath, "password" to "wrong"))
+        assertEquals("PASSWORD_REQUIRED", wrongPassword.errorCode)
+        val withPassword = call("info", mapOf("path" to encrypted.absolutePath, "password" to "secret"))
+        assertNull(withPassword.errorMessage, withPassword.errorCode)
+        val payload = withPassword.successValue as Map<*, *>
+        assertEquals(true, payload["encrypted"])
+        assertEquals(1, payload["pageCount"])
+    }
+
+    @Test
+    fun pageGeometriesReportsDisplayedSizesAndCropBox() {
+        val file =
+            createPdf(
+                "geometry.pdf",
+                PageSpec(200f, 400f, PDRectangle(10f, 20f, 180f, 360f), rotation = 90),
+                PageSpec(300f, 500f),
+                PageSpec(300f, 500f, rotation = 180),
+                PageSpec(300f, 500f, rotation = 270),
+            )
+        val result = call("pageGeometries", mapOf("path" to file.absolutePath))
+        assertNull(result.errorMessage, result.errorCode)
+        val pages = result.successValue as List<*>
+        assertEquals(4, pages.size)
+        val first = pages[0] as Map<*, *>
+        assertEquals(360.0, first["width"] as Double, 0.01)
+        assertEquals(180.0, first["height"] as Double, 0.01)
+        assertEquals(90, first["rotation"])
+        assertEquals(listOf(0.0, 0.0, 200.0, 400.0), first["mediaBox"])
+        assertEquals(listOf(10.0, 20.0, 190.0, 380.0), first["cropBox"])
+        val second = pages[1] as Map<*, *>
+        assertEquals(300.0, second["width"] as Double, 0.01)
+        assertEquals(500.0, second["height"] as Double, 0.01)
+        assertEquals(0, second["rotation"])
+        assertNull(second["cropBox"])
+        val third = pages[2] as Map<*, *>
+        assertEquals(300.0, third["width"] as Double, 0.01)
+        assertEquals(500.0, third["height"] as Double, 0.01)
+        assertEquals(180, third["rotation"])
+        val fourth = pages[3] as Map<*, *>
+        assertEquals(500.0, fourth["width"] as Double, 0.01)
+        assertEquals(300.0, fourth["height"] as Double, 0.01)
+        assertEquals(270, fourth["rotation"])
+    }
+
+    @Test
+    fun mergeCombinesInputs() {
+        val first = createPdf("merge-a.pdf", PageSpec(100f, 200f))
+        val second = createPdf("merge-b.pdf", PageSpec(300f, 400f), PageSpec(500f, 600f))
+        val target = File(dir, "merged.pdf")
+        val result =
+            call(
+                "merge",
+                mapOf(
+                    "inputs" to listOf(first.absolutePath, second.absolutePath),
+                    "target" to target.absolutePath,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        assertEquals(target.absolutePath, result.successValue)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(3, doc.numberOfPages)
+            assertEquals(100f, doc.getPage(0).mediaBox.width, 0.01f)
+            assertEquals(300f, doc.getPage(1).mediaBox.width, 0.01f)
+            assertEquals(500f, doc.getPage(2).mediaBox.width, 0.01f)
+        } finally {
+            doc.close()
+        }
+        val empty = call("merge", mapOf("inputs" to emptyList<String>(), "target" to target.absolutePath))
+        assertEquals("BAD_ARGS", empty.errorCode)
+    }
+
+    @Test
+    fun extractPagesSupportsDuplicatesAndOrder() {
+        val source =
+            createPdf(
+                "extract-src.pdf",
+                PageSpec(100f, 200f),
+                PageSpec(200f, 300f),
+                PageSpec(300f, 400f),
+            )
+        val target = File(dir, "extract-out.pdf")
+        val result =
+            call(
+                "extractPages",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "pages" to listOf(2, 0, 2),
+                    "target" to target.absolutePath,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(3, doc.numberOfPages)
+            assertEquals(300f, doc.getPage(0).mediaBox.width, 0.01f)
+            assertEquals(100f, doc.getPage(1).mediaBox.width, 0.01f)
+            assertEquals(300f, doc.getPage(2).mediaBox.width, 0.01f)
+        } finally {
+            doc.close()
+        }
+        val outOfRange =
+            call(
+                "extractPages",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "pages" to listOf(5),
+                    "target" to File(dir, "bad.pdf").absolutePath,
+                ),
+            )
+        assertEquals("BAD_ARGS", outOfRange.errorCode)
+    }
+
+    @Test
+    fun applyPagePlanBuildsBlankRotatedCroppedAndNormalizedPages() {
+        val source = createPdf("plan-src.pdf", PageSpec(100f, 200f), PageSpec(300f, 400f))
+        val target = File(dir, "plan-out.pdf")
+        val plan =
+            listOf(
+                mapOf("sourcePage" to 1, "rotation" to 90),
+                mapOf(
+                    "sourcePage" to null,
+                    "blankSize" to mapOf("width" to 200.0, "height" to 300.0),
+                    "background" to "grid",
+                ),
+                mapOf(
+                    "sourcePage" to 0,
+                    "crop" to mapOf("left" to 10.0, "top" to 20.0, "right" to 30.0, "bottom" to 40.0),
+                ),
+                mapOf(
+                    "sourcePage" to 1,
+                    "normalize" to mapOf("width" to 200.0, "height" to 200.0),
+                ),
+                mapOf(
+                    "sourcePage" to null,
+                    "blankSize" to mapOf("width" to 200.0, "height" to 300.0),
+                    "background" to "ruled",
+                    "rotation" to 90,
+                ),
+            )
+        val result =
+            call(
+                "applyPagePlan",
+                mapOf("source" to source.absolutePath, "target" to target.absolutePath, "plan" to plan),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(5, doc.numberOfPages)
+            val rotated = doc.getPage(0)
+            assertEquals(90, rotated.rotation)
+            assertEquals(300f, rotated.mediaBox.width, 0.01f)
+            assertEquals(400f, rotated.mediaBox.height, 0.01f)
+            val blankGrid = doc.getPage(1)
+            assertEquals(0, blankGrid.rotation)
+            assertEquals(200f, blankGrid.mediaBox.width, 0.01f)
+            assertEquals(300f, blankGrid.mediaBox.height, 0.01f)
+            assertTrue(blankGrid.hasContents())
+            val cropped = doc.getPage(2)
+            assertEquals(10f, cropped.cropBox.lowerLeftX, 0.01f)
+            assertEquals(40f, cropped.cropBox.lowerLeftY, 0.01f)
+            assertEquals(70f, cropped.cropBox.upperRightX, 0.01f)
+            assertEquals(180f, cropped.cropBox.upperRightY, 0.01f)
+            val normalized = doc.getPage(3)
+            assertEquals(200f, normalized.mediaBox.width, 0.01f)
+            assertEquals(200f, normalized.mediaBox.height, 0.01f)
+            assertEquals(0, normalized.rotation)
+            assertFalse(normalized.cosObject.containsKey(COSName.CROP_BOX))
+            assertFalse(normalized.cosObject.containsKey(COSName.ROTATE))
+            assertTrue(normalized.hasContents())
+            val blankRuled = doc.getPage(4)
+            assertEquals(90, blankRuled.rotation)
+            assertEquals(200f, blankRuled.mediaBox.width, 0.01f)
+            assertEquals(300f, blankRuled.mediaBox.height, 0.01f)
+            assertTrue(blankRuled.hasContents())
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
+    fun applyPagePlanRejectsInvalidPlan() {
+        val source = createPdf("plan-bad-src.pdf", PageSpec(100f, 200f))
+        val target = File(dir, "plan-bad-out.pdf").absolutePath
+        val empty =
+            call(
+                "applyPagePlan",
+                mapOf("source" to source.absolutePath, "target" to target, "plan" to emptyList<Any>()),
+            )
+        assertEquals("BAD_ARGS", empty.errorCode)
+        val outOfRange =
+            call(
+                "applyPagePlan",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target,
+                    "plan" to listOf(mapOf("sourcePage" to 5)),
+                ),
+            )
+        assertEquals("BAD_ARGS", outOfRange.errorCode)
+        val negativeCrop =
+            call(
+                "applyPagePlan",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target,
+                    "plan" to
+                        listOf(
+                            mapOf(
+                                "sourcePage" to 0,
+                                "crop" to mapOf("left" to -1.0, "top" to 0.0, "right" to 0.0, "bottom" to 0.0),
+                            ),
+                        ),
+                ),
+            )
+        assertEquals("BAD_ARGS", negativeCrop.errorCode)
+        val badRotation =
+            call(
+                "applyPagePlan",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target,
+                    "plan" to listOf(mapOf("sourcePage" to 0, "rotation" to 45)),
+                ),
+            )
+        assertEquals("BAD_ARGS", badRotation.errorCode)
+        val badBackground =
+            call(
+                "applyPagePlan",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target,
+                    "plan" to listOf(mapOf("sourcePage" to null, "background" to "stripes")),
+                ),
+            )
+        assertEquals("BAD_ARGS", badBackground.errorCode)
+    }
+
+    @Test
+    fun encryptDecryptAndPermissions() {
+        val plain = createPdf("enc-plain.pdf", PageSpec(200f, 300f))
+        val encrypted = File(dir, "enc-encrypted.pdf")
+        val decrypted = File(dir, "enc-decrypted.pdf")
+        val permissions =
+            mapOf(
+                "print" to false,
+                "printHighQuality" to false,
+                "copy" to false,
+                "modify" to false,
+                "annotate" to false,
+                "forms" to false,
+                "assemble" to false,
+                "accessibility" to true,
+            )
+        val encryptResult =
+            call(
+                "encrypt",
+                mapOf(
+                    "source" to plain.absolutePath,
+                    "target" to encrypted.absolutePath,
+                    "userPassword" to "user-pass",
+                    "ownerPassword" to "owner-pass",
+                    "permissions" to permissions,
+                ),
+            )
+        assertNull(encryptResult.errorMessage, encryptResult.errorCode)
+        val loaded = PDDocument.load(encrypted, "user-pass")
+        try {
+            assertTrue(loaded.isEncrypted)
+            assertFalse(loaded.currentAccessPermission.canPrint())
+            assertFalse(loaded.currentAccessPermission.canExtractContent())
+            assertFalse(loaded.currentAccessPermission.canFillInForm())
+            assertTrue(loaded.currentAccessPermission.canExtractForAccessibility())
+        } finally {
+            loaded.close()
+        }
+        val wrongDecrypt =
+            call(
+                "decrypt",
+                mapOf(
+                    "source" to encrypted.absolutePath,
+                    "target" to decrypted.absolutePath,
+                    "password" to "wrong",
+                ),
+            )
+        assertEquals("PASSWORD_REQUIRED", wrongDecrypt.errorCode)
+        val decryptResult =
+            call(
+                "decrypt",
+                mapOf(
+                    "source" to encrypted.absolutePath,
+                    "target" to decrypted.absolutePath,
+                    "password" to "user-pass",
+                ),
+            )
+        assertNull(decryptResult.errorMessage, decryptResult.errorCode)
+        val reloaded = PDDocument.load(decrypted, "")
+        try {
+            assertFalse(reloaded.isEncrypted)
+            assertEquals(1, reloaded.numberOfPages)
+        } finally {
+            reloaded.close()
+        }
+    }
+
+    @Test
+    fun sanitizeMetadataClearsInfoAndXmp() {
+        val source =
+            createPdf("sanitize-src.pdf", PageSpec(100f, 200f)) { doc ->
+                val info = PDDocumentInformation()
+                info.title = "Секретный заголовок"
+                info.author = "Автор"
+                doc.documentInformation = info
+                val metadata = PDMetadata(doc)
+                metadata.importXMPMetadata("<x:xmpmeta/>".toByteArray(Charsets.UTF_8))
+                doc.documentCatalog.metadata = metadata
+            }
+        val target = File(dir, "sanitize-out.pdf")
+        val result =
+            call(
+                "sanitizeMetadata",
+                mapOf("source" to source.absolutePath, "target" to target.absolutePath),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertNull(doc.documentInformation.title)
+            assertNull(doc.documentInformation.author)
+            assertNull(doc.documentCatalog.metadata)
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
+    fun linearizeRepairAndValidate() {
+        val source = createPdf("repair-src.pdf", PageSpec(100f, 200f))
+        val linearized = File(dir, "linearized.pdf")
+        val linearizeResult =
+            call("linearize", mapOf("source" to source.absolutePath, "target" to linearized.absolutePath))
+        assertNull(linearizeResult.errorMessage, linearizeResult.errorCode)
+        val repaired = File(dir, "repaired.pdf")
+        val repairResult =
+            call("repair", mapOf("source" to source.absolutePath, "target" to repaired.absolutePath))
+        assertNull(repairResult.errorMessage, repairResult.errorCode)
+        val valid = call("validate", mapOf("path" to repaired.absolutePath))
+        assertEquals(true, valid.successValue)
+        val broken = File(dir, "broken.pdf")
+        broken.writeText("это не PDF-документ")
+        val invalid = call("validate", mapOf("path" to broken.absolutePath))
+        assertEquals(false, invalid.successValue)
+        val repairBroken =
+            call("repair", mapOf("source" to broken.absolutePath, "target" to File(dir, "x.pdf").absolutePath))
+        assertEquals("ENGINE_ERROR", repairBroken.errorCode)
+    }
+
+    @Test
+    fun convertToPdfAAddsXmpAndOutputIntent() {
+        val source = createPdf("pdfa-src.pdf", PageSpec(200f, 300f))
+        val target = File(dir, "pdfa-out.pdf")
+        val icc = ByteArray(64) { (it + 1).toByte() }
+        val iccBase64 = Base64.getEncoder().encodeToString(icc)
+        val result =
+            call(
+                "convertToPdfA",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target.absolutePath,
+                    "conformance" to "2b",
+                    "iccBytesBase64" to iccBase64,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val raw = String(target.readBytes(), Charsets.ISO_8859_1)
+        assertTrue(raw.contains("/GTS_PDFA1"))
+        assertTrue(raw.contains("/DestOutputProfile"))
+        assertTrue(raw.contains("pdfaid:part"))
+        assertTrue(raw.contains("pdfaid:conformance"))
+        val doc = PDDocument.load(target, "")
+        try {
+            assertFalse(doc.isEncrypted)
+            assertNotNull(doc.documentCatalog.metadata)
+            assertEquals(1, doc.documentCatalog.outputIntents.size)
+            assertEquals(
+                3,
+                doc.documentCatalog.outputIntents[0]
+                    .destOutputIntent
+                    .getInt(COSName.N),
+            )
+            assertNull(doc.documentInformation.title)
+        } finally {
+            doc.close()
+        }
+        val badConformance =
+            call(
+                "convertToPdfA",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to File(dir, "pdfa-bad.pdf").absolutePath,
+                    "conformance" to "9z",
+                    "iccBytesBase64" to iccBase64,
+                ),
+            )
+        assertEquals("BAD_ARGS", badConformance.errorCode)
+        val missingIcc =
+            call(
+                "convertToPdfA",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to File(dir, "pdfa-bad2.pdf").absolutePath,
+                    "conformance" to "2b",
+                ),
+            )
+        assertEquals("BAD_ARGS", missingIcc.errorCode)
+    }
+
+    private fun createMarkerPdf(
+        name: String,
+        markerSizes: List<Float>,
+    ): File {
+        val file = File(dir, name)
+        val doc = PDDocument()
+        try {
+            for (size in markerSizes) {
+                val page = PDPage(PDRectangle(0f, 0f, 100f, 100f))
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { stream ->
+                    stream.setNonStrokingColor(1f, 0f, 0f)
+                    stream.addRect(0f, 0f, size, size)
+                    stream.fill()
+                }
+            }
+            doc.save(file)
+        } finally {
+            doc.close()
+        }
+        return file
+    }
+
+    private fun pageFormContent(
+        doc: PDDocument,
+        pageIndex: Int,
+    ): String {
+        val resources = doc.getPage(pageIndex).resources ?: return ""
+        val content = StringBuilder()
+        for (name in resources.xObjectNames) {
+            val xObject = resources.getXObject(name)
+            if (xObject is PDFormXObject) {
+                xObject.contentStream.createInputStream().use { stream ->
+                    content.append(String(stream.readBytes(), Charsets.ISO_8859_1))
+                }
+            }
+        }
+        return content.toString()
+    }
+
+    @Test
+    fun overlayCyclesMultiPageOverlayAcrossBasePages() {
+        // Текст в JVM-тесте недоступен (шрифты PDFBox-Android берутся из assets),
+        // поэтому страницы оверлея различаются векторными маркерами 11×11 и 22×22.
+        val base = createPdf("ov-base.pdf", PageSpec(100f, 100f), PageSpec(100f, 100f), PageSpec(100f, 100f))
+        val overlay = createMarkerPdf("ov-two.pdf", listOf(11f, 22f))
+        val target = File(dir, "ov-cycled.pdf")
+        val result =
+            call(
+                "overlay",
+                mapOf(
+                    "base" to base.absolutePath,
+                    "overlay" to overlay.absolutePath,
+                    "target" to target.absolutePath,
+                    "underlay" to false,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(3, doc.numberOfPages)
+            val first = pageFormContent(doc, 0)
+            val second = pageFormContent(doc, 1)
+            val third = pageFormContent(doc, 2)
+            assertTrue("Страница 1 должна получить overlay page 1: $first", first.contains("11 11 re"))
+            assertTrue("Страница 2 должна получить overlay page 2: $second", second.contains("22 22 re"))
+            assertTrue("Страница 3 должна получить overlay page 1 (цикл): $third", third.contains("11 11 re"))
+            assertFalse(
+                "Цикл не должен подставлять вторую страницу оверлея на страницу 3: $third",
+                third.contains("22 22 re"),
+            )
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
+    fun overlayRepeatsSinglePageOnSelectedRange() {
+        val base = createPdf("ov1-base.pdf", PageSpec(100f, 100f), PageSpec(100f, 100f), PageSpec(100f, 100f))
+        val overlay = createMarkerPdf("ov1-single.pdf", listOf(33f))
+        val target = File(dir, "ov1-range.pdf")
+        val result =
+            call(
+                "overlay",
+                mapOf(
+                    "base" to base.absolutePath,
+                    "overlay" to overlay.absolutePath,
+                    "target" to target.absolutePath,
+                    "fromPage" to 1,
+                    "toPage" to 2,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(3, doc.numberOfPages)
+            assertFalse(
+                "Страница вне диапазона не должна получать оверлей",
+                pageFormContent(doc, 0).contains("33 33 re"),
+            )
+            assertTrue("Страница 2 диапазона должна получить оверлей", pageFormContent(doc, 1).contains("33 33 re"))
+            assertTrue("Страница 3 диапазона должна получить оверлей", pageFormContent(doc, 2).contains("33 33 re"))
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
+    fun overlayRangeStartsOverlayCycleFromFromPage() {
+        val base = createPdf("ov2-base.pdf", PageSpec(100f, 100f), PageSpec(100f, 100f), PageSpec(100f, 100f))
+        val overlay = createMarkerPdf("ov2-two.pdf", listOf(11f, 22f))
+        val target = File(dir, "ov2-range.pdf")
+        val result =
+            call(
+                "overlay",
+                mapOf(
+                    "base" to base.absolutePath,
+                    "overlay" to overlay.absolutePath,
+                    "target" to target.absolutePath,
+                    "fromPage" to 1,
+                    "toPage" to 2,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals(3, doc.numberOfPages)
+            assertFalse(
+                "Страница вне диапазона не должна получать оверлей",
+                pageFormContent(doc, 0).contains("11 11 re"),
+            )
+            val second = pageFormContent(doc, 1)
+            val third = pageFormContent(doc, 2)
+            assertTrue("Первая страница диапазона получает overlay page 1: $second", second.contains("11 11 re"))
+            assertTrue("Вторая страница диапазона получает overlay page 2: $third", third.contains("22 22 re"))
+        } finally {
+            doc.close()
+        }
+    }
+
+    // Примечание: formFields/fillForm требуют AcroForm, а PDDocumentCatalog.getAcroForm()
+    // в PDFBox-Android создаёт шрифты Standard 14 из Android assets (AFM), поэтому на JVM
+    // эти методы не тестируются — они проверяются на устройстве/эмуляторе.
+}
+
+private class FakeMessenger : BinaryMessenger {
+    override fun send(
+        channel: String,
+        message: ByteBuffer?,
+    ) = Unit
+
+    override fun send(
+        channel: String,
+        message: ByteBuffer?,
+        callback: BinaryMessenger.BinaryReply?,
+    ) = Unit
+
+    override fun setMessageHandler(
+        channel: String,
+        handler: BinaryMessenger.BinaryMessageHandler?,
+    ) = Unit
+}
+
+private class CapturingResult : MethodChannel.Result {
+    private val latch = CountDownLatch(1)
+    var successValue: Any? = null
+    var errorCode: String? = null
+    var errorMessage: String? = null
+    var notImplementedCalled: Boolean = false
+
+    override fun success(result: Any?) {
+        successValue = result
+        latch.countDown()
+    }
+
+    override fun error(
+        errorCode: String,
+        errorMessage: String?,
+        errorDetails: Any?,
+    ) {
+        this.errorCode = errorCode
+        this.errorMessage = errorMessage
+        latch.countDown()
+    }
+
+    override fun notImplemented() {
+        notImplementedCalled = true
+        latch.countDown()
+    }
+
+    fun await(): CapturingResult {
+        assertTrue("Метод канала не ответил вовремя", latch.await(30, TimeUnit.SECONDS))
+        return this
+    }
+}

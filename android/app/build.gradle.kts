@@ -58,6 +58,12 @@ android {
                 }
         }
     }
+
+    testOptions {
+        // JVM-юнит-тесты PDFBox-Android: android.util.Log и прочие заглушки Android SDK
+        // возвращают значения по умолчанию вместо исключения «not mocked».
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -78,7 +84,9 @@ dependencies {
     implementation("androidx.camera:camera-view:1.6.2")
     // Чтение EXIF-ориентации кадров камеры.
     implementation("androidx.exifinterface:exifinterface:1.4.2")
-    // JVM-юнит-тесты нативного слоя (алгоритм детекции границ документа).
+    // Нативный PDF-движок (PDFBox-Android): структура, текст, рендеринг, формы, шифрование, PDF/A.
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // JVM-юнит-тесты нативного слоя (алгоритм детекции границ документа, геометрия PDF).
     testImplementation("junit:junit:4.13.2")
 }
 

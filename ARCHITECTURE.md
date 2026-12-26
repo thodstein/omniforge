@@ -1,4 +1,4 @@
-# OmniForge — Архитектура (Этапы 1–2)
+# OmniForge — Архитектура (Этапы 1–3)
 
 > Документ фиксирует архитектурные решения, стек, схему БД, контракты движков и пайплайнов, а также скрипты
 > развёртывания. Источник требований — `SPEC.md`, `INTEGRATION_API.md`, `AGENT_PLAYBOOK.md`, `FETCH_SCRIPTS.md`.
@@ -272,3 +272,185 @@ abstract interface class TaskPipeline {
 - ImageMagick не используется для чтения PDF (нужен Ghostscript); PDF — зона `mutool`/`qpdf` этапа 3.
 - Runtime-проверка камеры на физическом Android-устройстве/эмуляторе не выполнялась в этом окружении (см.
   `PROGRESS.md`, статус `BLOCKED`); логика детектора покрыта JVM-тестами, сборка APK и Kotlin-компиляция — CI/локально.
+
+## 10. Этап 3 — PDF-студия
+
+### 10.1. Контракт `PdfEngine`
+
+`lib/engines/pdf/pdf_engine.dart` — единый типизированный контракт для UI, заданий и тестов; платформа скрыта за
+`pdfEngineProvider` (`Platform.isAndroid ? AndroidPdfEngine() : WindowsPdfEngine`). Типы: `PdfInfo`,
+`PdfPageGeometry` (отображаемые размеры с учётом `Rotate` и `CropBox`), `PdfTextLine`/`PdfStructuredText`,
+`PdfOutlineItem`, `PdfPagePlanItem` (поворот, поля, автообрезка, нормализация к формату, пустой лист с подложкой
+white/grid/ruled), `PdfCompressOptions` (`screen`/`office`/`print`, `targetBytes`, `jpegQuality`, `dpi`,
+`bitonalOptimize`, `linearize`), `PdfEncryptOptions`/`PdfPermissions`, `PdfRedactionRegion` (нормированные
+координаты 0..1 от левого верхнего угла отображаемой страницы), `PdfFormField`, `PdfOverlay`-операции.
+Методы: `info`, `pageGeometries`, `renderPage`, `extractText`, `extractStructured`, `outlines`, `merge`,
+`extractPages`, `applyPagePlan`, `compress`, `encrypt`, `decrypt`, `redact`, `overlay`, `sanitizeMetadata`,
+`linearize`, `repair`, `validate`, `convertToPdfA`, `formFields`, `fillForm`. `execute` типизированным движком не
+поддерживается и явно сообщает об этом (`EngineException`), без заглушек.
+
+### 10.2. Windows: MuPDF 1.28.5 (`mutool`) + QPDF 12.4.4
+
+`lib/engines/pdf/windows_pdf_engine.dart` (sidecar-бинарники из `engines/`, все вызовы через `ProcessRunner` с
+отменой и таймаутами, исходники только читаются):
+
+- **Информация и геометрия:** `qpdf --show-npages/--is-encrypted`, `mutool pages` (XML MediaBox/CropBox/Rotate),
+  `mutool show trailer/<Info>` с собственным декодером PDF-строк/hex; `mutool draw -q -F stext.json` и `-F txt`
+  (UTF-8), `mutool draw -r <dpi> -c rgb -o page.png`.
+- **Слияние/выборка:** `qpdf --empty --pages ... 1-z` (exit code 3 — предупреждения — допустим); выборка/дубликаты
+  страниц `qpdf source --pages . 3,1,1 -- target`.
+- **Редактор страниц (`applyPagePlan`):** `mutool run` создаёт НОВЫЙ `PDFDocument` и копирует каждую страницу через
+  `graftPage(-1, srcDoc, i)` (важно: `rearrangePages` переиспользует объект страницы для дубликатов, из-за чего
+  индивидуальные CropBox/поворот/нормализация перезаписывают друг друга). Нормализация к формату — `wrapPage`:
+  матрица `q a b c d e f cm x0 y0 W H re W n … Q`, `MediaBox [0,0,tw,th]`, удаление `CropBox/Rotate/BleedBox/
+TrimBox/ArtBox`; сохраняются векторы и текст. Автообрезка: рендер 72 DPI, bbox отличий от среднего цвета углов
+  (+6 pt), пересчёт через поворот; поля обрезки пересчитываются из отображаемых координат в PDF user space
+  (`_displayRectToPdfRect`). Пустые листы — `PdfOverlayBuilder.blankPdf` (white/grid/ruled), сборка `qpdf --empty
+--pages` с чередованием пустых шаблонов и диапазонов преобразованного источника.
+- **Сжатие:** `mutool clean -gggg -z -f -i -e 100 --recompress-images-when always` + JPEG-пересжатие цветных/серых
+  изображений (`jpeg:Q`), bicubic-субдискретизация (`--*-image-subsample-dpi threshold,dpi`), опция `bitonalOptimize`
+  (`--bitonal-image-recompress-method jbig2`; сборка принимает параметр, итоговый PDF валиден — фактический кодек
+  зависит от сборки MuPDF), затем `qpdf --linearize`. Пресеты: Screen 55/72 DPI, Office 75/150 DPI, Print 88/300 DPI
+  (можно переопределить). Целевой вес: лестница DPI ≤ пресета, на каждом DPI бинарный поиск качества 20..92,
+  ≤28 попыток, выбор наибольшего файла ≤ лимита; недостижимость — `EngineException`.
+- **Шифрование/расшифровка:** `qpdf --encrypt --user-password= --owner-password= --bits=256
+--print=none|low|full --modify=none|annotation|form|assembly|all --extract=y|n --accessibility=y|n
+--form/--annotate/--assemble … -- in out`; пустой owner заменяется случайным. Расшифровка — `qpdf
+--password=… --decrypt`. Ошибка/отсутствие пароля → `EngineException`.
+- **True Redaction:** `mutool run`: `page.createAnnotation("Redact")` + `setRect` в page space (отображаемые
+  координаты: `left*width, top*height, right*width, bottom*height`; проверено на повёрнутой странице),
+  `page.applyRedactions(true)` физически удаляет текст/графику в областях (текст рядом сохраняется), затем
+  `sanitizeMetadata`. `PdfRedactionPlanner` преобразует PII из `PdfStructuredText` в области (оценка ширины по
+  числу символов строки).
+- **Оверлеи:** `qpdf base --overlay|--underlay overlay --from=1-z --repeat=1|1-z --to=start-end -- target`.
+  `--to` задаёт диапазон страниц основы (0-based from/to в API → 1-based), `--repeat=1` для одностраничного
+  оверлея (водяной знак, номера при разных размерах страниц — многостраничный оверлей) и `--repeat=1-z` для
+  многостраничного (последовательное/циклическое наложение). Проверено: страница 1..N оверлея ложится на
+  соответствующие страницы, диапазон `fromPage..toPage` не затрагивает остальные.
+- **Метаданные/восстановление:** `sanitizeMetadata` удаляет Info и XMP (`mutool run` delete `Info`/`Metadata`) и
+  вложения (`qpdf --json-key=attachments` → `--remove-attachment=<key>`); `repair` — `qpdf --replace-input` на
+  временной копии (исходник не трогается, exit 3 допустим, затем `validate`); `linearize` — `qpdf --linearize`;
+  `validate` — `qpdf --check` (exit 0/3).
+- **PDF/A (структурный экспорт):** проверка встроенности шрифтов по `mutool info` (имя без префикса `ABCDEF+`
+  считается невстроенным → отказ); `mutool run` добавляет XMP `pdfaid:part/conformance`, `OutputIntents` с
+  `/S /GTS_PDFA1` и ICC-потоком `assets/icc/sRGB2014.icc` (`/N 3`); затем `PdfAValidator` проверяет XMP,
+  OutputIntent, ICC и отсутствие шифрования. Это **структурный** экспорт, не сертифицированный veraPDF.
+- **AcroForm:** `mutool run` `page.getWidgets()` (типы, значения, rect, options, readOnly) → `PdfFormField`;
+  заполнение `setTextValue`/`toggle`/`setChoiceValue`, `save(..., appearance=all)`, затем `qpdf
+--flatten-annotations=all` при `flatten=true`. Ограничения: read-only поля пропускаются с предупреждением;
+  radio-группы не заполняются автоматически (нет переносимого API выбора опции в MuPDF JS) — фиксируется в
+  логе задания.
+- **Оглавление:** `qpdf --json --json-key=outlines` (`destpageposfrom1` 1-based → 0-based, вложенность `kids`).
+
+### 10.3. Android: PDFBox-Android 2.0.27.0 + PdfRenderer
+
+`android/app/build.gradle.kts`: зависимость `com.tom-roush:pdfbox-android:2.0.27.0`,
+`testOptions.unitTests.isReturnDefaultValues = true`; `MainActivity` инициализирует `PDFBoxResourceLoader` и
+регистрирует `PdfToolsController` (канал `com.thodstein.omniforge/pdf_tools`).
+
+- `PdfToolsController.kt` — MethodChannel-обработчик: пул фоновых потоков, отмена по токену (`cancel`),
+  `result.error` с кодами `BAD_ARGS`/`CANCELLED`/`PASSWORD_REQUIRED`/`ENGINE_ERROR`/`UNSUPPORTED`/`FONTS_NOT_EMBEDDED`.
+  Методы: `ping`, `info`, `pageGeometries`, `renderPage` (PdfRenderer/PDFRenderer с белым фоном), `extractText`,
+  `extractStructured` (PDFTextStripper + TextPosition, координаты отображаемой страницы с учётом CropBox/Rotate),
+  `outlines`, `merge`, `extractPages`, `applyPagePlan` (импорт страниц с дубликатами, поворот, поля, нормализация,
+  пустые листы с векторной подложкой grid/ruled, автообрезка по рендеру), `compressOnce` (JPEG-пересжатие
+  изображений с уменьшением DPI, битональная переупаковка CCITT/JPEG, чистка метаданных), `encrypt`/`decrypt`
+  (StandardProtectionPolicy AES-256, маппинг прав `PdfEncryptionMapping`), `redact` (True Redaction: страницы с
+  областями растрируются в 200 DPI JPEG с чёрными прямоугольниками и заменяются image-only страницами — текста
+  под редакцией не остаётся; остальные страницы копируются векторно; метаданные/вложения/JavaScript чистятся),
+  `overlay` (`ScaledOverlay`/`Overlay`; на каждую используемую страницу оверлея создаётся временный одностраничный
+  `PDDocument`, поэтому страницы накладываются последовательно/циклично, как в Windows), `sanitizeMetadata`,
+  `linearize`, `repair`, `validate`,
+  `convertToPdfA` (XMP + `PDOutputIntent` с ICC, проверка встроенных шрифтов), `formFields`, `fillForm`
+  (AcroForm: текст/чекбоксы/выбор, шрифт LiberationSans из ресурсов PDFBox для кириллицы, flatten).
+- `lib/engines/pdf/android_pdf_engine.dart` — Dart-адаптер с тем же контрактом `PdfEngine`: JSON-разбор
+  структурированного текста/оглавлений/форм, токены отмены (как в `AndroidImageCodecEngine`), итеративный подбор
+  целевого веса сжатия в Dart поверх `compressOnce` (та же лестница DPI/качества 20..92, ≤28 попыток).
+- Чистые Kotlin-помощники покрыты JVM-тестами: `PdfGeometryMath` (поворот/CropBox/нормализация/autoTrim/строки),
+  `PdfEncryptionMapping` (права), `PdfImageMath` (Otsu/DPI/масштаб), `PdfJson`; интеграционные JVM-тесты
+  `PdfBoxAndroidIntegrationTest` проверяют сохранение/перезагрузку PDFBox-Android (PDF/A-структуры, дубликаты
+  страниц, слияние, выборочный overlay, пустые листы, перешифрование).
+
+### 10.4. Ядро PDF-студии (чистый Dart, покрыто unit-тестами)
+
+- `lib/core/pdf/pdf_overlay_builder.dart` — PDF-слои на `pdf 3.14` + Roboto TTF (`assets/fonts/`): пустые листы
+  (white/grid/ruled), водяные знаки (плитка/по центру, прозрачность, поворот), номера страниц (`{page}/{total}`),
+  Бейтс (`prefix+номер с ведущими нулями+suffix`), штамп ЭП (синяя рамка + реквизиты), штамп-изображение
+  факсимиле (`stampImagePdf`, PNG с прозрачностью), текстовый оверлей, растровые страницы.
+- `lib/core/pdf/stamp_image_processor.dart` — удаление белого/почти белого фона (порог R/G/B), прозрачность,
+  обрезка пустых полей, PNG RGBA.
+- `lib/core/pdf/pii_detector.dart` + `pdf_redaction_planner.dart` — офлайн-regex e-mail, телефонов РФ, СНИЛС, ИНН
+  10/12, ОГРН 13/15, карт (Луна), 20-значных счетов, паспорта РФ (серия/номер, контроль границ цифр и приоритет
+  пересечений); преобразование совпадений в нормированные области редакции с фильтром типов.
+- `lib/core/pdf/text_diff.dart` / `image_diff.dart` — Diff текста (Майерс, слова/символы) и визуальный Diff
+  рендеров страниц (удалённое красно-оранжевым, добавленное зелёным).
+- `lib/core/pdf/booklet_planner.dart` / `pdf_print_layout.dart` — спуск полос буклета (дополнение до 4, front/back
+  листы), N-up (2/4/6/9 на A4 портрет/альбом, поля/зазоры/рамки), композиция буклета с линией сгиба.
+- `lib/core/qr/qr_codec.dart` — генерация/декодирование QR (`zxing2 0.2.4`, обход ошибки знаковых байт кириллицы
+  через `byteSegments`), сборка PDF QR-листов-разделителей; поддержан только QR (без DataMatrix/линейных кодов).
+- `lib/core/pdf/pdfa_validator.dart` — структурная проверка PDF/A (XMP `pdfaid`,
+  `GTS_PDFA1`, `DestOutputProfile`, шифрование, невстроенные шрифты).
+- `lib/core/pdf/pdf_signature_extractor.dart` + `lib/core/crypto/cms_inspector.dart` — разбор `/ByteRange` и
+  `/Contents` встроенных подписей PDF, проверка отсоединённых/встроенных CMS (DER/PEM, signedAttrs, RSA
+  PKCS#1/PSS, ECDSA SHA-1/256/384/512, несколько подписантов, X.509 реквизиты/отпечатки; ГОСТ →
+  `unsupported`; без проверки цепочки доверия/CRL/OCSP/меток времени).
+- `lib/core/security/secure_cards_service.dart` — карточки реквизитов: AES-256-GCM (ключ = HMAC-SHA256 от ключа
+  SQLCipher-БД), nonce 12 байт, MAC, AAD = `omniforge.secure-card:<id>`, в БД только шифротекст; CRUD и
+  расшифровка для подстановки в формы.
+
+### 10.5. Задания, задания очереди и UI
+
+- `lib/features/pdf_tools/pdf_jobs.dart` (+ `pdf_plan_codec.dart`): обработчики `pdf.merge`, `pdf.split`
+  (ranges/steps/bookmarks/blank/maxsize), `pdf.compress`, `pdf.encrypt`, `pdf.decrypt`, `pdf.redact`, `pdf.toPdfA`,
+  `pdf.validatePdfA`, `pdf.sanitizeMetadata`, `pdf.pagePlan`, `pdf.watermark`, `pdf.pageNumbers`, `pdf.bates`,
+  `pdf.signatureStamp`, `pdf.fillForm` (значения + `cardId` из зашифрованной карточки), `pdf.diff`, `pdf.print`
+  (nUp/booklet/spread), `pdf.qrSplit`, `pdf.qrSheets`, `pdf.repair`, `pdf.linearize`. Все результаты готовятся в
+  `.omniforge/temp/<job>/`, проверяются SHA-256 и атомарно коммитятся (`planOutputPath` не перезаписывает файлы);
+  временный каталог задания затирается до записи терминального статуса.
+- `lib/features/pdf_tools/pdf_tools_screen.dart` — адаптивный экран (широкий: боковой список из 15 инструментов,
+  узкий: выпадающий выбор): выбор файлов/папки результатов, общий пароль исходного PDF для зашифрованных файлов,
+  все режимы, включая визуальный редактор (лента миниатюр, перемещение/поворот/дублирование/удаление/обрезка
+  полей/автообрезка/нормализация A4/пустые листы с подложкой), PII-проверка и ручные области, форма AcroForm с
+  подстановкой карточки, инспектор подписей с кнопкой «Создать штамп по сертификату». Каждое задание — через
+  `JobQueueService`, с блокировкой повторного запуска, снекбаром и переходом к очереди задач.
+- `lib/features/pdf_tools/secure_cards_screen.dart` — CRUD карточек реквизитов (пустое состояние, диалог с
+  динамическими полями, подтверждение удаления); `signature_inspection_view.dart` — карточки подписантов и
+  сертификатов; хаб «Инструменты» получил карточку «PDF-студия».
+- Локализация: все строки добавлены в `lib/core/l10n/strings_ru.dart` и `strings_en.dart` (включая PII-типы,
+  подсказки, ошибки; тест паритета ключей).
+
+### 10.6. Ограничения и осознанные решения этапа 3
+
+- **PDF/A:** экспорт структурный (XMP `pdfaid:part/conformance`, `OutputIntent /GTS_PDFA1` с ICC sRGB2014,
+  проверка встроенности шрифтов и отказ без ICC); полная сертификация veraPDF (цветовые пространства,
+  прозрачность, шрифты Type3, теги структуры) не выполняется и в UI/отчёте не заявляется (`certified: false`).
+- **JBIG2:** MuPDF-сборка принимает `--bitonal-image-recompress-method jbig2`, но внешний JBIG2-энкодер не
+  поставляется; фактическое сжатие битональных изображений зависит от встроенных кодеков сборки (CCITT/Flate).
+- **Android и Windows различаются в деталях:** Android True Redaction растрирует только страницы с областями
+  (200 DPI JPEG, лимит 8000 px) в новый `PDDocument` (закладки/ссылки/AcroForm/JS/вложения не переносятся,
+  метаданные чистятся намеренно), Windows удаляет текст/графику в областях векторно через `applyRedactions`;
+  Android `linearize` сохраняет чистую копию без Fast Web View (PDFBox не линеаризует); Android `repair` — ленивое
+  чтение/сохранение PDFBox (не qpdf-уровень); Android `compressOnce` пересжимает XObject-изображения (inline,
+  ImageMask и маски `/SMask`/`/Mask` пропускаются; цветовые профили теряются; битонал — Оцу + CCITT G4), без
+  мультимейт-сжатия потоков; Android overlay масштабирует страницы через `ScaledOverlay` с временными
+  одностраничными документами (последовательное/циклическое наложение); `renderPage` на API 26–34 для
+  зашифрованных PDF идёт через PDFBox `PDFRenderer` (PdfRenderer с паролем — API 35+); JVM-тестами не покрыты
+  Bitmap/PdfRenderer- и шрифтовые AcroForm-пути. `formFields/fillForm` на Android требуют `PDFBoxResourceLoader.init`
+  (выполняется в `MainActivity`); кириллица — LiberationSans/Roboto/NotoSans, radio при отказе `setValue`
+  пропускается, XFA не поддерживается.
+- **AcroForm:** заполнение текста/чекбоксов/выбор списков; radio-группы на Windows не выбираются через MuPDF JS
+  (фиксируется в логе), read-only поля не изменяются; на Android внешний вид кириллицы обеспечивается шрифтом
+  LiberationSans из ресурсов PDFBox-Android; Windows формирует appearance средствами MuPDF.
+- **Подписи:** проверяется криптографическая целостность CMS и соответствие сертификату из CMS; доверие к
+  корневым сертификатам, CRL/OCSP, метки времени, ГОСТ-алгоритмы (статус `unsupported`) не поддерживаются.
+  Штамп ЭП/факсимиле — графический оверлей (без криптографической подписи PDF).
+- **QR:** поддержан только QR-код (zxing2); DataMatrix, Aztec и линейные штрихкоды не заявлены.
+- **Печать:** N-up и буклет собираются растрово (96 DPI по умолчанию) из рендеров страниц; разделение разворотов
+  сохраняет векторный текст через CropBox. Диффы визуальные растровые (DPI настраивается), текстовый Diff —
+  по извлечённому тексту.
+- **Автообрезка:** эвристика по рендеру 72 DPI (границы контента от среднего цвета углов + поля); для страниц
+  без видимого контента возвращает полный лист.
+- **PDF-студия доступна только при установленных движках:** на Windows `mutool.exe`/`qpdf.exe` (fetch_engines),
+  на Android — встроенные PDFBox-Android/PdfRenderer (без внешних приложений). Runtime-проверки Android-движка
+  на физическом устройстве/эмуляторе не выполнялись; JVM-интеграционные тесты PDFBox-Android и mocked-channel
+  тесты Dart-адаптера проходят локально/в CI.

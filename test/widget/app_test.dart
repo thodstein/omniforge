@@ -333,6 +333,7 @@ void main() {
     await tester.tap(find.text('Инструменты'));
     await tester.pumpAndSettle();
     expect(find.text('Изображения'), findsOneWidget);
+    expect(find.text('PDF-студия'), findsOneWidget);
     expect(find.text('Мобильный сканер'), findsOneWidget);
 
     await tester.tap(find.text('Изображения'));

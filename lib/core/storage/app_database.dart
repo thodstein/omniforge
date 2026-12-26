@@ -645,6 +645,12 @@ class AppDatabase extends _$AppDatabase {
 
   Future<List<SecureCard>> listSecureCards() => select(secureCards).get();
 
+  Future<SecureCard?> secureCardById(String id) {
+    return (select(
+      secureCards,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+  }
+
   Future<int> deleteSecureCard(String id) {
     return (delete(secureCards)..where((t) => t.id.equals(id))).go();
   }

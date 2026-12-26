@@ -30,6 +30,16 @@ dependencies:
   shared_preferences: ^2.5.6
   local_auth: ^3.0.4
 
+  # Документы, ЭП и QR (этап 3; только pure Dart, без нативных плагинов/сети)
+  pdf: ^3.14.0
+  image: ^4.14.0
+  zxing2: ^0.2.4
+  basic_utils: ^5.8.2
+  asn1lib: ^1.6.9
+  cryptography: ^2.9.0
+  archive: ^4.8.0
+  xml: ^7.4.0
+
   # Platform integration
   # 0.8.4 is the newest desktop_drop compatible with file_picker 13.x (cross_file 0.3.x).
   desktop_drop: 0.8.4
@@ -49,6 +59,12 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   generate: true
+
+  assets:
+    - assets/fonts/Roboto-Regular.ttf
+    - assets/fonts/Roboto-Bold.ttf
+    - assets/fonts/ROBOTO_LICENSE.txt
+    - assets/icc/sRGB2014.icc
 
 # Сборка sqlite3 3.x с шифрованием SQLCipher (используется PRAGMA key в AppDatabase).
 hooks:

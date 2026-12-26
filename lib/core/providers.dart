@@ -7,14 +7,19 @@ import '../engines/base_engine.dart';
 import '../engines/engine_registry.dart';
 import '../engines/image/android_image_codec_engine.dart';
 import '../engines/image/imagemagick_engine.dart';
+import '../engines/pdf/android_pdf_engine.dart';
+import '../engines/pdf/pdf_engine.dart';
+import '../engines/pdf/windows_pdf_engine.dart';
 import '../engines/sidecar/sidecar_paths.dart';
 import '../features/image_tools/image_jobs.dart';
+import '../features/pdf_tools/pdf_jobs.dart';
 import '../features/updates/update_service.dart';
 import 'app_config.dart';
 import 'app_version.dart';
 import 'jobs/job_queue.dart';
 import 'process/temp_file_manager.dart';
 import 'security/auth_service.dart';
+import 'security/secure_cards_service.dart';
 import 'storage/app_database.dart';
 import 'storage/app_paths.dart';
 import 'storage/key_store.dart';
@@ -79,6 +84,26 @@ final imageEngineProvider = Provider<ImageEngine>((ref) {
   return engine;
 });
 
+/// Адаптер PDF-студии: MuPDF+QPDF на Windows, PDFBox-Android + PdfRenderer на Android.
+final pdfEngineProvider = Provider<PdfEngine>((ref) {
+  final PdfEngine engine = Platform.isAndroid
+      ? AndroidPdfEngine()
+      : WindowsPdfEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// Защищённые карточки реквизитов (AES-256-GCM, ключ из ключа БД).
+final secureCardsServiceProvider = FutureProvider<SecureCardsService>((
+  ref,
+) async {
+  final database = await ref.watch(databaseProvider.future);
+  return SecureCardsService(
+    database: database,
+    authService: ref.watch(authServiceProvider),
+  );
+});
+
 /// Очередь заданий с пулом воркеров. Создаётся после открытия зашифрованной БД;
 /// обработчики модулей регистрируются при инициализации.
 final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
@@ -88,6 +113,15 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     tempFileManager: ref.watch(tempFileManagerProvider),
   );
   registerImageJobHandlers(queue, ref.watch(imageEngineProvider));
+  final secureCards = SecureCardsService(
+    database: database,
+    authService: ref.watch(authServiceProvider),
+  );
+  registerPdfJobHandlers(
+    queue,
+    ref.watch(pdfEngineProvider),
+    secureCards: secureCards,
+  );
   await queue.recoverInterrupted();
   ref.onDispose(queue.dispose);
   return queue;

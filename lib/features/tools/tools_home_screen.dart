@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../image_tools/image_tools_screen.dart';
+import '../pdf_tools/pdf_tools_screen.dart';
 import '../scanner/scanner_screen.dart';
 
 class _ToolEntry {
@@ -33,6 +34,13 @@ class ToolsHomeScreen extends ConsumerWidget {
       titleKey: 'tools.images.title',
       descriptionKey: 'tools.images.desc',
       builder: (_) => const ImageToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'pdf',
+      icon: Icons.picture_as_pdf_outlined,
+      titleKey: 'tools.pdf.title',
+      descriptionKey: 'tools.pdf.desc',
+      builder: (_) => const PdfToolsScreen(),
     ),
     _ToolEntry(
       id: 'scanner',

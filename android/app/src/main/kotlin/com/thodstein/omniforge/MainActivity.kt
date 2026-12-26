@@ -10,7 +10,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.thodstein.omniforge.image.NativeImageProcessor
+import com.thodstein.omniforge.pdf.PdfToolsController
 import com.thodstein.omniforge.scanner.ScannerController
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -21,11 +23,13 @@ import java.util.UUID
 /**
  * Основная Activity OmniForge.
  *
- * Реализует два MethodChannel:
+ * Реализует MethodChannel:
  *  - `com.thodstein.omniforge/updater` — установка скачанного APK-обновления через FileProvider
  *    и системный установщик пакетов (с запросом разрешения «Установка неизвестных приложений»);
  *  - `com.thodstein.omniforge/share` — приём файлов из Share Intent (ACTION_SEND / ACTION_SEND_MULTIPLE)
- *    с копированием в кэш приложения и возвратом путей в Dart.
+ *    с копированием в кэш приложения и возвратом путей в Dart;
+ *  - `com.thodstein.omniforge/image_tools` и `com.thodstein.omniforge/pdf_tools` —
+ *    нативные обработчики изображений и PDF (регистрируются контроллерами).
  *
  * Наследует FlutterFragmentActivity (требование local_auth / BiometricPrompt).
  */
@@ -41,10 +45,14 @@ class MainActivity : FlutterFragmentActivity() {
     private val pendingSharedUris = mutableListOf<Uri>()
     private var scannerController: ScannerController? = null
     private var imageProcessor: NativeImageProcessor? = null
+    private var pdfToolsController: PdfToolsController? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Ресурсы PDFBox-Android (CMap, шрифты, AFM) загружаются из assets приложения.
+        PDFBoxResourceLoader.init(applicationContext)
         imageProcessor = NativeImageProcessor(flutterEngine.dartExecutor.binaryMessenger)
+        pdfToolsController = PdfToolsController(flutterEngine.dartExecutor.binaryMessenger)
         scannerController = ScannerController(this, flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
@@ -101,6 +109,8 @@ class MainActivity : FlutterFragmentActivity() {
         scannerController = null
         imageProcessor?.dispose()
         imageProcessor = null
+        pdfToolsController?.dispose()
+        pdfToolsController = null
         super.onDestroy()
     }
 

@@ -1,0 +1,505 @@
+import 'dart:io';
+
+import '../../core/process/cancellation.dart';
+import '../base_engine.dart';
+
+/// Сводная информация о PDF-документе.
+class PdfInfo {
+  const PdfInfo({
+    required this.pageCount,
+    required this.encrypted,
+    required this.metadata,
+    required this.fileSize,
+    this.version,
+  });
+
+  final int pageCount;
+  final bool encrypted;
+  final Map<String, String> metadata;
+  final int fileSize;
+  final String? version;
+}
+
+/// Геометрия страницы PDF (точки, 1/72 дюйма).
+class PdfPageGeometry {
+  const PdfPageGeometry({
+    required this.width,
+    required this.height,
+    this.rotation = 0,
+    this.mediaBox,
+    this.cropBox,
+  });
+
+  /// Размер отображаемой страницы с учётом поворота [rotation] (кратно 90°).
+  final double width;
+  final double height;
+  final int rotation;
+
+  /// Исходные боксы [x0, y0, x1, y1] в точках PDF (если доступны движку).
+  final List<double>? mediaBox;
+  final List<double>? cropBox;
+}
+
+/// Строка текстового слоя с координатами (от левого верхнего угла страницы, pt).
+class PdfTextLine {
+  const PdfTextLine({
+    required this.pageIndex,
+    required this.text,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    this.fontSize,
+  });
+
+  final int pageIndex;
+  final String text;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final double? fontSize;
+}
+
+/// Страница структурированного текста.
+class PdfTextPage {
+  const PdfTextPage({
+    required this.pageIndex,
+    required this.width,
+    required this.height,
+    required this.lines,
+  });
+
+  final int pageIndex;
+  final double width;
+  final double height;
+  final List<PdfTextLine> lines;
+}
+
+/// Структурированный текст всего документа (для Diff, PII, форм, QR).
+class PdfStructuredText {
+  const PdfStructuredText({required this.pages});
+
+  final List<PdfTextPage> pages;
+
+  String get fullText => pages
+      .map((page) => page.lines.map((line) => line.text).join('\n'))
+      .join('\n\f\n');
+}
+
+/// Отступы обрезки/поля в точках PDF.
+class PdfMargins {
+  const PdfMargins({
+    this.left = 0,
+    this.top = 0,
+    this.right = 0,
+    this.bottom = 0,
+  });
+
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  bool get isZero => left == 0 && top == 0 && right == 0 && bottom == 0;
+}
+
+/// Подложка новой пустой страницы.
+enum PdfBackgroundStyle { white, grid, ruled }
+
+/// Целевой формат нормализации страницы.
+class PdfTargetSize {
+  const PdfTargetSize(this.width, this.height);
+
+  static const PdfTargetSize a4Portrait = PdfTargetSize(595.28, 841.89);
+  static const PdfTargetSize a4Landscape = PdfTargetSize(841.89, 595.28);
+
+  final double width;
+  final double height;
+}
+
+/// Операция визуального редактора страниц (в порядке итогового документа).
+class PdfPagePlanItem {
+  const PdfPagePlanItem._({
+    this.sourcePage,
+    this.rotation = 0,
+    this.crop,
+    this.autoTrim = false,
+    this.normalize,
+    this.blankSize = const PdfTargetSize(595.28, 841.89),
+    this.background = PdfBackgroundStyle.white,
+  });
+
+  const PdfPagePlanItem.source(
+    int sourcePage, {
+    int rotation = 0,
+    PdfMargins? crop,
+    bool autoTrim = false,
+    PdfTargetSize? normalize,
+  }) : this._(
+         sourcePage: sourcePage,
+         rotation: rotation,
+         crop: crop,
+         autoTrim: autoTrim,
+         normalize: normalize,
+       );
+
+  const PdfPagePlanItem.blank({
+    PdfTargetSize size = const PdfTargetSize(595.28, 841.89),
+    PdfBackgroundStyle background = PdfBackgroundStyle.white,
+    int rotation = 0,
+  }) : this._(blankSize: size, background: background, rotation: rotation);
+
+  final int? sourcePage;
+  final int rotation;
+  final PdfMargins? crop;
+  final bool autoTrim;
+  final PdfTargetSize? normalize;
+  final PdfTargetSize blankSize;
+  final PdfBackgroundStyle background;
+
+  bool get isBlank => sourcePage == null;
+}
+
+/// Пресеты сжатия PDF.
+enum PdfCompressionPreset { screen, office, print }
+
+/// Параметры сжатия PDF (пресет или точный целевой размер).
+class PdfCompressOptions {
+  const PdfCompressOptions({
+    this.preset = PdfCompressionPreset.office,
+    this.targetBytes,
+    this.jpegQuality,
+    this.dpi,
+    this.bitonalOptimize = false,
+    this.linearize = true,
+  });
+
+  final PdfCompressionPreset preset;
+
+  /// Точный целевой вес файла в байтах: итеративный подбор качества/DPI.
+  final int? targetBytes;
+  final int? jpegQuality;
+  final int? dpi;
+
+  /// Перевод битональных/серых сканов в 1-бит (JBIG2/CCITT).
+  final bool bitonalOptimize;
+  final bool linearize;
+}
+
+/// Результат сжатия PDF.
+class PdfCompressOutcome {
+  const PdfCompressOutcome({
+    required this.file,
+    required this.originalBytes,
+    required this.outputBytes,
+    required this.attempts,
+    required this.quality,
+    required this.dpi,
+    required this.withinTarget,
+  });
+
+  final File file;
+  final int originalBytes;
+  final int outputBytes;
+  final int attempts;
+  final int quality;
+  final int dpi;
+  final bool withinTarget;
+
+  double get savedPercent => originalBytes > 0
+      ? (originalBytes - outputBytes) / originalBytes * 100
+      : 0;
+}
+
+/// Права доступа зашифрованного PDF.
+class PdfPermissions {
+  const PdfPermissions({
+    this.print = true,
+    this.printHighQuality = true,
+    this.copy = true,
+    this.modify = true,
+    this.annotate = true,
+    this.forms = true,
+    this.assemble = true,
+    this.accessibility = true,
+  });
+
+  /// Полный запрет печати/копирования/изменения (только просмотр).
+  const PdfPermissions.viewOnly()
+    : print = false,
+      printHighQuality = false,
+      copy = false,
+      modify = false,
+      annotate = false,
+      forms = false,
+      assemble = false,
+      accessibility = true;
+
+  final bool print;
+  final bool printHighQuality;
+  final bool copy;
+  final bool modify;
+  final bool annotate;
+  final bool forms;
+  final bool assemble;
+  final bool accessibility;
+}
+
+/// Параметры шифрования PDF (AES-256).
+class PdfEncryptOptions {
+  const PdfEncryptOptions({
+    this.userPassword,
+    this.ownerPassword,
+    this.permissions = const PdfPermissions(),
+  });
+
+  final String? userPassword;
+  final String? ownerPassword;
+  final PdfPermissions permissions;
+}
+
+/// Нормализованная область необратимой редакции страницы (0..1 от левого
+/// верхнего угла отображаемой страницы).
+class PdfRedactionRegion {
+  const PdfRedactionRegion({
+    required this.pageIndex,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+    this.label,
+    this.fillArgb = 0xFF000000,
+  });
+
+  final int pageIndex;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+  final String? label;
+  final int fillArgb;
+
+  PdfRedactionRegion normalized() {
+    double clamp01(double v) => v.isFinite ? v.clamp(0.0, 1.0).toDouble() : 0;
+    final l = clamp01(left < right ? left : right);
+    final r = clamp01(left < right ? right : left);
+    final t = clamp01(top < bottom ? top : bottom);
+    final b = clamp01(top < bottom ? bottom : top);
+    return PdfRedactionRegion(
+      pageIndex: pageIndex,
+      left: l,
+      top: t,
+      right: r,
+      bottom: b,
+      label: label,
+      fillArgb: fillArgb,
+    );
+  }
+}
+
+/// Поле формы AcroForm.
+class PdfFormField {
+  const PdfFormField({
+    required this.name,
+    required this.type,
+    this.value,
+    this.pageIndex,
+    this.rect,
+    this.options = const <String>[],
+    this.readOnly = false,
+  });
+
+  /// Полное имя поля (`full_name` / `address.city`).
+  final String name;
+
+  /// `text`, `checkbox`, `radio`, `choice`, `button`, `signature`.
+  final String type;
+  final String? value;
+  final int? pageIndex;
+
+  /// Прямоугольник поля [x0, y0, x1, y1] в точках от левого верхнего угла.
+  final List<double>? rect;
+  final List<String> options;
+  final bool readOnly;
+}
+
+/// Пункт оглавления (закладок) PDF.
+class PdfOutlineItem {
+  const PdfOutlineItem({
+    required this.title,
+    this.pageIndex,
+    this.children = const <PdfOutlineItem>[],
+  });
+
+  final String title;
+
+  /// 0-based индекс страницы назначения (null — внешняя/неразрешённая ссылка).
+  final int? pageIndex;
+  final List<PdfOutlineItem> children;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'title': title,
+    'pageIndex': pageIndex,
+    'children': children.map((child) => child.toJson()).toList(),
+  };
+}
+
+/// Контракт PDF-движка (Windows — mutool/qpdf, Android — PDFBox/PdfRenderer).
+abstract class PdfEngine implements ProcessingEngineAdapter {
+  bool get isInstalled;
+
+  /// Оглавление/закладки документа.
+  Future<List<PdfOutlineItem>> outlines(
+    File file, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<PdfInfo> info(
+    File file, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<List<PdfPageGeometry>> pageGeometries(
+    File file, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> renderPage(
+    File source,
+    int pageIndex,
+    File targetPng, {
+    int dpi = 96,
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<String> extractText(
+    File source, {
+    String? password,
+    int? pageIndex,
+    CancellationToken? cancel,
+  });
+
+  Future<PdfStructuredText> extractStructured(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> merge(
+    List<File> inputs,
+    File target, {
+    CancellationToken? cancel,
+  });
+
+  Future<File> extractPages(
+    File source,
+    List<int> pages,
+    File target, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> applyPagePlan(
+    File source,
+    File target,
+    List<PdfPagePlanItem> plan, {
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  });
+
+  Future<PdfCompressOutcome> compress(
+    File source,
+    File target,
+    PdfCompressOptions options, {
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  });
+
+  Future<File> encrypt(
+    File source,
+    File target,
+    PdfEncryptOptions options, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> decrypt(
+    File source,
+    File target, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> redact(
+    File source,
+    File target,
+    List<PdfRedactionRegion> regions, {
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  });
+
+  Future<File> overlay(
+    File base,
+    File overlay,
+    File target, {
+    bool underlay = false,
+    int? fromPage,
+    int? toPage,
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> sanitizeMetadata(
+    File source,
+    File target, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> linearize(
+    File source,
+    File target, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> repair(File source, File target, {CancellationToken? cancel});
+
+  Future<bool> validate(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> convertToPdfA(
+    File source,
+    File target, {
+    String conformance = '2b',
+    File? iccProfile,
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<List<PdfFormField>> formFields(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  Future<File> fillForm(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  });
+}

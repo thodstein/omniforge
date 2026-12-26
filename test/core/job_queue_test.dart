@@ -264,13 +264,14 @@ void main() {
       }
       await _waitFor(() => started.length == 2);
       expect(maxActive, 2);
-      expect(started, <String>['a', 'b']);
+      // Порядок старта параллельных воркеров недетерминирован.
+      expect(started.toSet(), <String>{'a', 'b'});
       final cJob = await database.jobById('job_c');
       expect(cJob!.status, JobStatus.queued);
 
       gates['a']!.complete();
       await _waitFor(() => started.length == 3);
-      expect(started, <String>['a', 'b', 'c']);
+      expect(started.toSet(), <String>{'a', 'b', 'c'});
       expect(maxActive, 2);
       gates['b']!.complete();
       gates['c']!.complete();

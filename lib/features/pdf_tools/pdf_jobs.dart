@@ -1,0 +1,2476 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
+
+import '../../core/error/app_exception.dart';
+import '../../core/io/output_planner.dart';
+import '../../core/jobs/job_queue.dart';
+import '../../core/logging/app_logger.dart';
+import '../../core/pdf/image_diff.dart';
+import '../../core/pdf/pdf_overlay_builder.dart';
+import '../../core/pdf/pdf_print_layout.dart';
+import '../../core/pdf/pdf_redaction_planner.dart';
+import '../../core/pdf/pdfa_validator.dart';
+import '../../core/pdf/pii_detector.dart';
+import '../../core/pdf/stamp_image_processor.dart';
+import '../../core/pdf/text_diff.dart';
+import '../../core/qr/qr_codec.dart';
+import '../../core/security/secure_cards_service.dart';
+import '../../engines/pdf/pdf_engine.dart';
+import 'pdf_plan_codec.dart';
+
+/// Регистрирует обработчики заданий PDF-студии в общей очереди.
+///
+/// Все операции неразрушающие: исходники только читаются, результаты
+/// готовятся в `.omniforge/temp/<job>/`, проверяются по SHA-256 и атомарно
+/// переносятся в целевой путь.
+void registerPdfJobHandlers(
+  JobQueueService queue,
+  PdfEngine engine, {
+  SecureCardsService? secureCards,
+}) {
+  queue.registerHandler('pdf.merge', (c) => _merge(c, engine));
+  queue.registerHandler('pdf.split', (c) => _split(c, engine));
+  queue.registerHandler('pdf.compress', (c) => _compress(c, engine));
+  queue.registerHandler('pdf.encrypt', (c) => _encrypt(c, engine));
+  queue.registerHandler('pdf.decrypt', (c) => _decrypt(c, engine));
+  queue.registerHandler('pdf.redact', (c) => _redact(c, engine));
+  queue.registerHandler(
+    'pdf.sanitizeMetadata',
+    (c) => _sanitizeMetadata(c, engine),
+  );
+  queue.registerHandler('pdf.toPdfA', (c) => _toPdfA(c, engine));
+  queue.registerHandler('pdf.validatePdfA', (c) => _validatePdfA(c, engine));
+  queue.registerHandler('pdf.pagePlan', (c) => _applyPagePlan(c, engine));
+  queue.registerHandler('pdf.watermark', (c) => _watermark(c, engine));
+  queue.registerHandler('pdf.pageNumbers', (c) => _pageNumbers(c, engine));
+  queue.registerHandler('pdf.bates', (c) => _bates(c, engine));
+  queue.registerHandler(
+    'pdf.signatureStamp',
+    (c) => _signatureStamp(c, engine),
+  );
+  queue.registerHandler(
+    'pdf.fillForm',
+    (c) => _fillForm(c, engine, secureCards),
+  );
+  queue.registerHandler('pdf.diff', (c) => _diff(c, engine));
+  queue.registerHandler('pdf.print', (c) => _printLayout(c, engine));
+  queue.registerHandler('pdf.qrSplit', (c) => _qrSplit(c, engine));
+  queue.registerHandler('pdf.qrSheets', (c) => _qrSheets(c));
+  queue.registerHandler('pdf.repair', (c) => _repair(c, engine));
+  queue.registerHandler('pdf.linearize', (c) => _linearize(c, engine));
+}
+
+/* --------------------------------------------------------------- helpers */
+
+Future<File> _requireSource(JobRunContext context) async {
+  final sourcePath = context.sourcePath;
+  if (sourcePath == null) {
+    throw const EngineException('Не указан исходный PDF-файл.');
+  }
+  final file = File(sourcePath);
+  if (!await file.exists()) {
+    throw EngineException('Исходный PDF не найден: $sourcePath');
+  }
+  return file;
+}
+
+List<String> _stringList(dynamic raw) {
+  if (raw is! List) return const <String>[];
+  return raw
+      .map((item) => item == null ? '' : '$item'.trim())
+      .where((item) => item.isNotEmpty)
+      .toList(growable: false);
+}
+
+String? _password(JobRunContext context, [String key = 'password']) {
+  final value = context.stringOption(key);
+  return value == null || value.isEmpty ? null : value;
+}
+
+double _doubleOption(
+  JobRunContext context,
+  String key,
+  double fallback, {
+  String? label,
+}) {
+  final raw = context.input[key];
+  if (raw == null) return fallback;
+  if (raw is num) {
+    if (!raw.isFinite) throw EngineException('Некорректное число: $key.');
+    return raw.toDouble();
+  }
+  final text = '$raw'.trim().replaceAll(',', '.');
+  if (text.isEmpty) return fallback;
+  final parsed = double.tryParse(text);
+  if (parsed == null || !parsed.isFinite) {
+    throw EngineException('Некорректное числовое значение «${label ?? key}».');
+  }
+  return parsed;
+}
+
+int _colorOption(JobRunContext context, String key, int fallback) {
+  final raw = context.input[key];
+  if (raw == null) return fallback;
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  final text = '$raw'.trim();
+  if (text.startsWith('#')) {
+    final hex = text.substring(1);
+    final normalized = hex.length == 6 ? 'FF$hex' : hex;
+    final parsed = int.tryParse(normalized, radix: 16);
+    if (parsed != null) return parsed;
+  }
+  final parsed = int.tryParse(text);
+  return parsed ?? fallback;
+}
+
+PdfHAlign _parseAlign(String? raw, PdfHAlign fallback) {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'left':
+      return PdfHAlign.left;
+    case 'center':
+    case 'centre':
+      return PdfHAlign.center;
+    case 'right':
+      return PdfHAlign.right;
+    default:
+      return fallback;
+  }
+}
+
+File _stageFile(JobRunContext context, String name) =>
+    File(context.workspace.resolveInside(context.workspace.outputDir, name));
+
+Future<String> _commitResult(
+  JobRunContext context, {
+  required File staged,
+  required String targetPath,
+}) async {
+  final sha = await context.tempFileManager.sha256OfFile(staged);
+  final committed = await context.tempFileManager.commitFile(
+    stagedFile: staged,
+    targetPath: targetPath,
+    expectedSha256: sha,
+    overwrite: false,
+  );
+  context.log(
+    'info',
+    'Результат сохранён: $committed (SHA-256 ${sha.substring(0, 12)}…)',
+  );
+  return committed;
+}
+
+Future<String> _commitPdf(
+  JobRunContext context, {
+  required File source,
+  required File staged,
+  required String suffix,
+}) async {
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.pdf',
+    suffix: suffix,
+  );
+  return _commitResult(context, staged: staged, targetPath: targetPath);
+}
+
+Future<List<PdfSize>> _pageSizes(
+  PdfEngine engine,
+  File source, {
+  String? password,
+  dynamic cancel,
+}) async {
+  final geometries = await engine.pageGeometries(
+    source,
+    password: password,
+    cancel: cancel,
+  );
+  if (geometries.isEmpty) {
+    throw const EngineException('В PDF не найдено ни одной страницы.');
+  }
+  return <PdfSize>[
+    for (final geometry in geometries) PdfSize(geometry.width, geometry.height),
+  ];
+}
+
+String _fmtBytes(int bytes) {
+  if (bytes < 1024) return '$bytes Б';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} КБ';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} МБ';
+}
+
+/* ------------------------------------------------------------------ merge */
+
+Future<JobOutcome> _merge(JobRunContext context, PdfEngine engine) async {
+  final sources = _stringList(context.input['sources']);
+  if (sources.length < 2) {
+    throw const EngineException(
+      'Для объединения выберите не менее двух PDF-файлов.',
+    );
+  }
+  final files = <File>[];
+  var bytesIn = 0;
+  for (final path in sources) {
+    final file = File(path);
+    if (!await file.exists()) {
+      throw EngineException('Исходный PDF не найден: $path');
+    }
+    files.add(file);
+    bytesIn += await file.length();
+  }
+  context.log(
+    'info',
+    'Объединение ${files.length} PDF: ${files.map((f) => p.basename(f.path)).join(', ')}',
+  );
+  context.progress(0.1, stage: 'Объединение PDF');
+  final staged = _stageFile(context, 'merged.pdf');
+  await engine.merge(files, staged, cancel: context.cancel);
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Проверка целостности');
+  final info = await engine.info(staged, cancel: context.cancel);
+  if (info.pageCount <= 0) {
+    throw const EngineException('Объединённый PDF не содержит страниц.');
+  }
+  final committed = await _commitPdf(
+    context,
+    source: files.first,
+    staged: staged,
+    suffix: '_merged',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'inputs': files.length,
+      'pages': info.pageCount,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* ------------------------------------------------------------------ split */
+
+Future<JobOutcome> _split(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final mode = (context.stringOption('mode') ?? 'ranges').toLowerCase();
+  final info = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final pageCount = info.pageCount;
+  if (pageCount <= 0) {
+    throw const EngineException('В PDF не найдено страниц.');
+  }
+  final outputDir = context.stringOption('outputDir');
+  final bytesIn = await source.length();
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_split_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  var stagedCounter = 0;
+
+  Future<String> extractAndCommit({
+    required List<int> pages,
+    required String suffix,
+  }) async {
+    if (pages.isEmpty) {
+      throw const EngineException('Пустая выборка страниц PDF.');
+    }
+    final staged = File(p.join(work.path, 'part_${++stagedCounter}.pdf'));
+    await engine.extractPages(
+      source,
+      pages,
+      staged,
+      password: password,
+      cancel: context.cancel,
+    );
+    context.cancel.throwIfCancelled();
+    final targetPath = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDir,
+      extension: '.pdf',
+      suffix: suffix,
+    );
+    return _commitResult(context, staged: staged, targetPath: targetPath);
+  }
+
+  final outputs = <String>[];
+  final labels = <String>[];
+  final metrics = <String, Object?>{'mode': mode, 'source_pages': pageCount};
+
+  switch (mode) {
+    case 'ranges':
+      final raw = context.stringOption('ranges') ?? '';
+      final selections = parsePdfPageRanges(raw, pageCount);
+      context.log(
+        'info',
+        'Разбиение по диапазонам: ${selections.map((s) => s.label).join(', ')}',
+      );
+      for (var i = 0; i < selections.length; i++) {
+        final selection = selections[i];
+        context.progress(
+          0.05 + 0.85 * i / selections.length,
+          stage: 'Диапазон ${selection.label}',
+        );
+        outputs.add(
+          await extractAndCommit(
+            pages: selection.pages,
+            suffix:
+                '_part${(i + 1).toString().padLeft(2, '0')}_${selection.label}',
+          ),
+        );
+        labels.add(selection.label);
+      }
+      break;
+
+    case 'steps':
+      final step = context.intOption('step') ?? 1;
+      if (step < 1) {
+        throw const EngineException('Шаг разбиения должен быть больше нуля.');
+      }
+      final totalParts = (pageCount / step).ceil();
+      context.log('info', 'Разбиение по $step стр.: частей $totalParts');
+      for (var part = 0; part * step < pageCount; part++) {
+        final start = part * step;
+        final end = math.min(start + step, pageCount);
+        final label = '${start + 1}-$end';
+        context.progress(
+          0.05 + 0.85 * part / totalParts,
+          stage: 'Часть ${part + 1} из $totalParts',
+        );
+        outputs.add(
+          await extractAndCommit(
+            pages: <int>[for (var page = start; page < end; page++) page],
+            suffix: '_part${(part + 1).toString().padLeft(2, '0')}_$label',
+          ),
+        );
+        labels.add(label);
+      }
+      break;
+
+    case 'bookmarks':
+      final outlines = await engine.outlines(
+        source,
+        password: password,
+        cancel: context.cancel,
+      );
+      final targets = <({String title, int pageIndex})>[];
+      void collect(List<PdfOutlineItem> items) {
+        for (final item in items) {
+          final index = item.pageIndex;
+          if (index != null && index >= 0 && index < pageCount) {
+            targets.add((title: item.title.trim(), pageIndex: index));
+          }
+          collect(item.children);
+        }
+      }
+
+      collect(outlines);
+      if (targets.isEmpty) {
+        throw const EngineException(
+          'В PDF не найдено закладок с указанием страниц.',
+        );
+      }
+      // Несколько закладок на одну страницу объединяем в один раздел, чтобы
+      // не дублировать страницы в результатах разбиения.
+      final titlesByPage = <int, List<String>>{};
+      for (final target in targets) {
+        titlesByPage
+            .putIfAbsent(target.pageIndex, () => <String>[])
+            .add(target.title);
+      }
+      final starts = titlesByPage.keys.toList()..sort();
+      final sections = <({String title, int start, int end})>[];
+      if (starts.first > 0) {
+        sections.add((title: 'Начало', start: 0, end: starts.first - 1));
+      }
+      for (var i = 0; i < starts.length; i++) {
+        final start = starts[i];
+        final end = i + 1 < starts.length ? starts[i + 1] - 1 : pageCount - 1;
+        final titles = titlesByPage[start]!
+            .where((title) => title.isNotEmpty)
+            .toList(growable: false);
+        sections.add((
+          title: titles.isEmpty
+              ? 'Раздел ${sections.length + 1}'
+              : titles.join(' / '),
+          start: start,
+          end: end,
+        ));
+      }
+      context.log(
+        'info',
+        'Разбиение по закладкам: разделов ${sections.length}',
+      );
+      for (var i = 0; i < sections.length; i++) {
+        final section = sections[i];
+        final slug = pdfSafeFileSlug(section.title, maxLength: 32);
+        context.progress(
+          0.05 + 0.85 * i / sections.length,
+          stage: 'Раздел «${section.title}»',
+        );
+        outputs.add(
+          await extractAndCommit(
+            pages: <int>[
+              for (var page = section.start; page <= section.end; page++) page,
+            ],
+            suffix: '_part${(i + 1).toString().padLeft(2, '0')}_$slug',
+          ),
+        );
+        labels.add(section.title);
+      }
+      break;
+
+    case 'blank':
+      final blankPages = <int>[];
+      for (var page = 0; page < pageCount; page++) {
+        context.progress(
+          0.05 + 0.55 * page / pageCount,
+          stage: 'Поиск белых листов ${page + 1} из $pageCount',
+        );
+        if (await _isBlankPage(engine, source, page, work, password, context)) {
+          blankPages.add(page);
+        }
+      }
+      if (blankPages.isEmpty) {
+        throw const EngineException(
+          'В PDF не найдены белые листы-разделители.',
+        );
+      }
+      final segments = <({int start, int end})>[];
+      var cursor = 0;
+      for (final blank in blankPages) {
+        if (blank > cursor) segments.add((start: cursor, end: blank - 1));
+        cursor = blank + 1;
+      }
+      if (cursor < pageCount) segments.add((start: cursor, end: pageCount - 1));
+      if (segments.isEmpty) {
+        throw const EngineException(
+          'Все страницы PDF оказались пустыми — нечего сохранять.',
+        );
+      }
+      context.log(
+        'info',
+        'Найдено белых листов: ${blankPages.length}, частей: ${segments.length}',
+      );
+      for (var i = 0; i < segments.length; i++) {
+        final segment = segments[i];
+        final label = '${segment.start + 1}-${segment.end + 1}';
+        context.progress(
+          0.65 + 0.3 * i / segments.length,
+          stage: 'Часть ${i + 1} из ${segments.length}',
+        );
+        outputs.add(
+          await extractAndCommit(
+            pages: <int>[
+              for (var page = segment.start; page <= segment.end; page++) page,
+            ],
+            suffix: '_part${(i + 1).toString().padLeft(2, '0')}_p$label',
+          ),
+        );
+        labels.add(label);
+      }
+      metrics['blank_pages'] = blankPages.length;
+      break;
+
+    case 'maxsize':
+      final maxBytes = context.intOption('maxBytes');
+      if (maxBytes == null || maxBytes < 1000) {
+        throw const EngineException(
+          'Укажите максимальный размер части PDF (не менее 1000 байт).',
+        );
+      }
+      final parts = <({int start, int end})>[];
+      var start = 0;
+      var probeCounter = 0;
+      while (start < pageCount) {
+        context.progress(
+          0.05 + 0.6 * start / pageCount,
+          stage: 'Подбор части с ${start + 1} стр.',
+        );
+        var low = start;
+        var high = pageCount - 1;
+        var best = -1;
+        while (low <= high) {
+          final mid = (low + high) ~/ 2;
+          final probe = File(p.join(work.path, 'probe_${probeCounter++}.pdf'));
+          await engine.extractPages(
+            source,
+            <int>[for (var page = start; page <= mid; page++) page],
+            probe,
+            password: password,
+            cancel: context.cancel,
+          );
+          final size = await probe.length();
+          if (size <= maxBytes) {
+            best = mid;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+          if (await probe.exists()) await probe.delete();
+        }
+        if (best < 0) {
+          throw EngineException(
+            'Страница ${start + 1} превышает лимит ${_fmtBytes(maxBytes)}.',
+          );
+        }
+        parts.add((start: start, end: best));
+        start = best + 1;
+      }
+      context.log(
+        'info',
+        'Разбиение по размеру ≤ ${_fmtBytes(maxBytes)}: частей ${parts.length}',
+      );
+      for (var i = 0; i < parts.length; i++) {
+        final part = parts[i];
+        final label = '${part.start + 1}-${part.end + 1}';
+        context.progress(
+          0.65 + 0.3 * i / parts.length,
+          stage: 'Часть ${i + 1} из ${parts.length}',
+        );
+        outputs.add(
+          await extractAndCommit(
+            pages: <int>[
+              for (var page = part.start; page <= part.end; page++) page,
+            ],
+            suffix: '_part${(i + 1).toString().padLeft(2, '0')}_p$label',
+          ),
+        );
+        labels.add(label);
+      }
+      metrics['max_bytes'] = maxBytes;
+      break;
+
+    default:
+      throw EngineException(
+        'Неизвестный режим разбиения PDF: «$mode» '
+        '(допустимо ranges, steps, bookmarks, blank, maxsize).',
+      );
+  }
+
+  metrics['parts'] = outputs.length;
+  metrics['labels'] = labels;
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: 0,
+    metrics: metrics,
+  );
+}
+
+Future<bool> _isBlankPage(
+  PdfEngine engine,
+  File source,
+  int pageIndex,
+  Directory work,
+  String? password,
+  JobRunContext context,
+) async {
+  final text = await engine.extractText(
+    source,
+    password: password,
+    pageIndex: pageIndex,
+    cancel: context.cancel,
+  );
+  if (text.replaceAll(RegExp(r'[\s\f]+'), '').isNotEmpty) return false;
+  final png = File(p.join(work.path, 'blank_$pageIndex.png'));
+  await engine.renderPage(
+    source,
+    pageIndex,
+    png,
+    dpi: 48,
+    password: password,
+    cancel: context.cancel,
+  );
+  final image = img.decodePng(await png.readAsBytes());
+  if (image == null) return false;
+  final threshold = math.max(8, (image.width * image.height * 0.0006).round());
+  var ink = 0;
+  for (var y = 0; y < image.height; y += 2) {
+    for (var x = 0; x < image.width; x += 2) {
+      final pixel = image.getPixel(x, y);
+      final luma = 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
+      if (luma < 235) {
+        ink++;
+        if (ink > threshold) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/* --------------------------------------------------------------- compress */
+
+Future<JobOutcome> _compress(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final presetRaw = (context.stringOption('preset') ?? 'office').toLowerCase();
+  final preset = switch (presetRaw) {
+    'screen' => PdfCompressionPreset.screen,
+    'office' || 'ebook' => PdfCompressionPreset.office,
+    'print' || 'prepress' => PdfCompressionPreset.print,
+    _ => throw EngineException(
+      'Неизвестный пресет сжатия «$presetRaw» (screen, office, print).',
+    ),
+  };
+  final targetBytes = context.intOption('targetBytes');
+  if (targetBytes != null && targetBytes <= 0) {
+    throw const EngineException(
+      'Целевой размер файла должен быть больше нуля.',
+    );
+  }
+  final jpegQuality = context.intOption('jpegQuality');
+  final dpi = context.intOption('dpi');
+  final bitonal = context.boolOption('bitonalOptimize');
+  final linearize = context.boolOption('linearize', fallback: true);
+  context.log(
+    'info',
+    'Сжатие ${p.basename(source.path)} ($presetRaw'
+        '${targetBytes != null ? ', цель ${_fmtBytes(targetBytes)}' : ''}'
+        '${bitonal ? ', битональная оптимизация' : ''})',
+  );
+  final staged = _stageFile(context, 'compressed.pdf');
+  final result = await engine.compress(
+    source,
+    staged,
+    PdfCompressOptions(
+      preset: preset,
+      targetBytes: targetBytes,
+      jpegQuality: jpegQuality,
+      dpi: dpi,
+      bitonalOptimize: bitonal,
+      linearize: linearize,
+    ),
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.02 + fraction * 0.88, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  if (targetBytes != null && result.outputBytes > targetBytes) {
+    throw EngineException(
+      'Результат ${_fmtBytes(result.outputBytes)} превысил цель '
+      '${_fmtBytes(targetBytes)}.',
+    );
+  }
+  context.progress(0.93, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_compressed',
+  );
+  final bytesOut = await File(committed).length();
+  context.log(
+    'info',
+    'Итог сжатия: ${_fmtBytes(result.originalBytes)} → ${_fmtBytes(bytesOut)} '
+        '(-${result.savedPercent.toStringAsFixed(1)}%, попыток ${result.attempts}, '
+        'качество ${result.quality}, ${result.dpi} DPI)',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: result.originalBytes,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'preset': preset.name,
+      'original_bytes': result.originalBytes,
+      'output_bytes': bytesOut,
+      'saved_percent': result.savedPercent,
+      'attempts': result.attempts,
+      'quality': result.quality,
+      'dpi': result.dpi,
+      'within_target': result.withinTarget,
+      'bitonal_optimize': bitonal,
+      'linearized': linearize,
+    },
+  );
+}
+
+/* --------------------------------------------------- encryption/decryption */
+
+bool _permission(
+  JobRunContext context,
+  Map<dynamic, dynamic>? nested,
+  String key,
+  bool fallback,
+) {
+  final raw = nested != null && nested.containsKey(key)
+      ? nested[key]
+      : context.input[key];
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  final text = '${raw ?? ''}'.trim().toLowerCase();
+  if (text == 'true' || text == '1') return true;
+  if (text == 'false' || text == '0') return false;
+  return fallback;
+}
+
+Future<JobOutcome> _encrypt(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final sourcePassword = _password(context);
+  final userPassword = context.stringOption('userPassword') ?? '';
+  final ownerPassword = context.stringOption('ownerPassword') ?? '';
+  if (userPassword.isEmpty && ownerPassword.isEmpty) {
+    throw const EngineException(
+      'Укажите пароль пользователя или владельца для шифрования PDF.',
+    );
+  }
+  final nested = context.input['permissions'];
+  final permissionsMap = nested is Map ? nested : null;
+  final print = _permission(context, permissionsMap, 'print', true);
+  final printHighQuality = _permission(
+    context,
+    permissionsMap,
+    'printHighQuality',
+    print,
+  );
+  final copy = _permission(context, permissionsMap, 'copy', true);
+  final modify = _permission(context, permissionsMap, 'modify', true);
+  final annotate = _permission(context, permissionsMap, 'annotate', true);
+  final forms = _permission(context, permissionsMap, 'forms', true);
+  final assemble = _permission(context, permissionsMap, 'assemble', true);
+  final accessibility = _permission(
+    context,
+    permissionsMap,
+    'accessibility',
+    true,
+  );
+  final permissions = PdfPermissions(
+    print: print,
+    printHighQuality: printHighQuality,
+    copy: copy,
+    modify: modify,
+    annotate: annotate,
+    forms: forms,
+    assemble: assemble,
+    accessibility: accessibility,
+  );
+  context.log(
+    'info',
+    'Шифрование AES-256 ${p.basename(source.path)}: '
+        '${userPassword.isNotEmpty ? 'с паролем пользователя' : 'без пароля пользователя'}'
+        ', права: печать=${print ? 'да' : 'нет'}, копирование=${copy ? 'да' : 'нет'}, '
+        'изменение=${modify ? 'да' : 'нет'}',
+  );
+  context.progress(0.2, stage: 'Шифрование AES-256');
+  final staged = _stageFile(context, 'encrypted.pdf');
+  await engine.encrypt(
+    source,
+    staged,
+    PdfEncryptOptions(
+      userPassword: userPassword,
+      ownerPassword: ownerPassword.isEmpty ? null : ownerPassword,
+      permissions: permissions,
+    ),
+    password: sourcePassword,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_encrypted',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'encryption': 'AES-256',
+      'user_password_set': userPassword.isNotEmpty,
+      'owner_password_set': ownerPassword.isNotEmpty,
+      'print': print,
+      'print_high_quality': printHighQuality,
+      'copy': copy,
+      'modify': modify,
+      'annotate': annotate,
+      'forms': forms,
+      'assemble': assemble,
+      'accessibility': accessibility,
+    },
+  );
+}
+
+Future<JobOutcome> _decrypt(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = context.stringOption('password');
+  if (password == null || password.isEmpty) {
+    throw const EngineException('Укажите пароль для снятия защиты PDF.');
+  }
+  context.log('info', 'Снятие пароля/защиты ${p.basename(source.path)}');
+  context.progress(0.2, stage: 'Расшифровка PDF');
+  final staged = _stageFile(context, 'decrypted.pdf');
+  await engine.decrypt(
+    source,
+    staged,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final info = await engine.info(staged, cancel: context.cancel);
+  if (info.encrypted) {
+    throw const EngineException('PDF остался зашифрованным после расшифровки.');
+  }
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_decrypted',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{'encrypted': false, 'pages': info.pageCount},
+  );
+}
+
+/* ----------------------------------------------------------------- redact */
+
+Set<PiiType>? _parsePiiTypes(JobRunContext context) {
+  final raw = context.input['piiTypes'];
+  if (raw == null) return null;
+  if (raw is! List) {
+    throw const EngineException('Список типов PII должен быть массивом.');
+  }
+  final names = raw.map((item) => '$item'.trim()).where((s) => s.isNotEmpty);
+  final result = <PiiType>{};
+  for (final name in names) {
+    final match = PiiType.values.where((type) => type.name == name);
+    if (match.isEmpty) {
+      throw EngineException('Неизвестный тип персональных данных: «$name».');
+    }
+    result.add(match.first);
+  }
+  return result.isEmpty ? null : result;
+}
+
+Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final autoPii = context.boolOption('autoPii');
+  final regions = <PdfRedactionRegion>[];
+  final countsByType = <String, int>{};
+  var matchedPii = 0;
+
+  if (autoPii) {
+    final structured = await engine.extractStructured(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    final plan = PdfRedactionPlanner.fromPii(
+      structured,
+      types: _parsePiiTypes(context),
+    );
+    regions.addAll(plan.regions);
+    matchedPii = plan.matches.length;
+    for (final entry in plan.countsByType.entries) {
+      countsByType[entry.key.name] = entry.value;
+    }
+    context.log(
+      'info',
+      plan.isEmpty
+          ? 'Автопоиск PII: совпадений не найдено'
+          : 'Автопоиск PII: ${plan.count} област(ей) — '
+                '${plan.countsByType.entries.map((e) => '${e.key.name}: ${e.value}').join(', ')}',
+    );
+  }
+
+  final manualRaw = context.input['regions'];
+  if (manualRaw is List) {
+    for (var i = 0; i < manualRaw.length; i++) {
+      final raw = manualRaw[i];
+      if (raw is! Map) {
+        throw EngineException(
+          'Область редакции №${i + 1} должна быть объектом.',
+        );
+      }
+      double numValue(String key) {
+        final value = raw[key];
+        if (value is num) return value.toDouble();
+        final parsed = double.tryParse('${value ?? ''}'.replaceAll(',', '.'));
+        if (parsed == null || !parsed.isFinite) {
+          throw EngineException(
+            'Область редакции №${i + 1}: некорректное поле «$key».',
+          );
+        }
+        return parsed;
+      }
+
+      final pageValue = raw['pageIndex'];
+      final page = pageValue is num
+          ? pageValue.toInt()
+          : int.tryParse('${pageValue ?? ''}');
+      if (page == null || page < 0) {
+        throw EngineException(
+          'Область редакции №${i + 1}: некорректный номер страницы.',
+        );
+      }
+      final fill = raw['fillArgb'];
+      regions.add(
+        PdfRedactionRegion(
+          pageIndex: page,
+          left: numValue('left'),
+          top: numValue('top'),
+          right: numValue('right'),
+          bottom: numValue('bottom'),
+          label: raw['label']?.toString(),
+          fillArgb: fill is num ? fill.toInt() : 0xFF000000,
+        ).normalized(),
+      );
+    }
+  }
+  if (regions.isEmpty) {
+    throw const EngineException(
+      'Не заданы области редакции и не найдено персональных данных для скрытия.',
+    );
+  }
+  context.log(
+    'info',
+    'Необратимая редакция ${p.basename(source.path)}: областей ${regions.length}',
+  );
+  final staged = _stageFile(context, 'redacted.pdf');
+  await engine.redact(
+    source,
+    staged,
+    regions,
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.05 + fraction * 0.82, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.92, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_redacted',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'regions_count': regions.length,
+      'auto_pii': autoPii,
+      'pii_matches': matchedPii,
+      'pii_counts': countsByType,
+    },
+  );
+}
+
+/* ----------------------------------------------------- metadata / PDF-A */
+
+Future<JobOutcome> _sanitizeMetadata(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final before = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.log(
+    'info',
+    'Очистка метаданных PDF: тегов ${before.metadata.length}, '
+        'вложений/закладок не затрагиваем',
+  );
+  context.progress(0.2, stage: 'Очистка Info/XMP/вложений');
+  final staged = _stageFile(context, 'sanitized.pdf');
+  await engine.sanitizeMetadata(
+    source,
+    staged,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final after = await engine.info(staged, cancel: context.cancel);
+  if (after.metadata.isNotEmpty) {
+    context.log(
+      'warn',
+      'После очистки остались метаданные: ${after.metadata.keys.join(', ')}',
+    );
+  }
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_sanitized',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'metadata_before': before.metadata.length,
+      'metadata_after': after.metadata.length,
+      'pages': after.pageCount,
+    },
+  );
+}
+
+Future<File> _resolveIcc(JobRunContext context, Directory work) async {
+  final explicit = context.stringOption('iccPath');
+  if (explicit != null) {
+    final file = File(explicit);
+    if (!await file.exists()) {
+      throw EngineException('ICC-профиль не найден: $explicit');
+    }
+    return file;
+  }
+  final candidates = <String>[
+    'assets/icc/sRGB2014.icc',
+    p.join(
+      p.dirname(Platform.resolvedExecutable),
+      'data',
+      'flutter_assets',
+      'assets',
+      'icc',
+      'sRGB2014.icc',
+    ),
+    p.join(
+      Directory.current.path,
+      'data',
+      'flutter_assets',
+      'assets',
+      'icc',
+      'sRGB2014.icc',
+    ),
+  ];
+  for (final candidate in candidates) {
+    final file = File(candidate);
+    if (await file.exists()) return file;
+  }
+  try {
+    final data = await rootBundle.load('assets/icc/sRGB2014.icc');
+    final bytes = data.buffer.asUint8List(
+      data.offsetInBytes,
+      data.lengthInBytes,
+    );
+    final file = File(p.join(work.path, 'sRGB2014.icc'));
+    await file.writeAsBytes(bytes, flush: true);
+    return file;
+  } on Object catch (error) {
+    AppLogger.debug('pdf', 'ICC-профиль из ресурсов недоступен: $error');
+  }
+  throw const EngineException(
+    'Не найден ICC-профиль sRGB (assets/icc/sRGB2014.icc).',
+  );
+}
+
+Future<JobOutcome> _toPdfA(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final conformance = (context.stringOption('conformance') ?? '2b')
+      .toLowerCase();
+  if (!RegExp(r'^[123][bu]$').hasMatch(conformance)) {
+    throw EngineException(
+      'Некорректный профиль PDF/A: «$conformance» (ожидается 1b, 2b, 2u, 3b).',
+    );
+  }
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_pdfa_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  final icc = await _resolveIcc(context, work);
+  context.log(
+    'info',
+    'Экспорт PDF/A-$conformance: ${p.basename(source.path)} '
+        '(ICC ${p.basename(icc.path)})',
+  );
+  context.progress(0.15, stage: 'Проверка шрифтов и ICC');
+  final staged = _stageFile(context, 'pdfa.pdf');
+  await engine.convertToPdfA(
+    source,
+    staged,
+    conformance: conformance,
+    iccProfile: icc,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final report = PdfAValidator.analyze(
+    await staged.readAsBytes(),
+    encrypted: (await engine.info(staged, cancel: context.cancel)).encrypted,
+  );
+  if (!report.valid) {
+    throw EngineException(
+      'PDF/A не прошёл структурную проверку: ${report.issues.join(' ')}',
+    );
+  }
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_pdfa_$conformance',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'conformance': conformance,
+      'pdfa_part': report.part,
+      'pdfa_conformance': report.conformance,
+      'structural_validation': report.valid,
+      'certified': false,
+    },
+  );
+}
+
+Future<JobOutcome> _validatePdfA(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  context.progress(0.15, stage: 'Чтение и анализ PDF');
+  String? openError;
+  PdfInfo? info;
+  try {
+    info = await engine.info(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+  } on AppException catch (error) {
+    openError = error.message;
+  }
+  final bytes = await source.readAsBytes();
+  var pdfValid = false;
+  PdfAValidationReport report;
+  if (info == null) {
+    report = PdfAValidator.analyze(
+      bytes,
+      encrypted: false,
+      knownIssue: <String>[
+        'PDF не открывается: ${openError ?? 'неизвестная ошибка'}.',
+      ],
+    );
+  } else {
+    pdfValid = await engine.validate(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    report = PdfAValidator.analyze(
+      bytes,
+      encrypted: info.encrypted,
+      knownIssue: <String>[
+        if (!pdfValid) 'Структурная проверка PDF выявила ошибки.',
+      ],
+    );
+  }
+  final lines = <String>[
+    'Проверка PDF/A (структурная, без сертификации veraPDF)',
+    'Файл: ${p.basename(source.path)}',
+    'Размер: ${_fmtBytes(bytes.length)}',
+    'Страниц: ${info?.pageCount ?? '—'}',
+    'PDF валиден: ${pdfValid ? 'да' : 'нет'}',
+    'Зашифрован: ${info?.encrypted == true ? 'да' : 'нет'}',
+    'Версия PDF/A: ${report.versionLabel}',
+    'XMP pdfaid: ${report.hasXmpMarker ? 'да' : 'нет'}',
+    'OutputIntent GTS_PDFA1: ${report.hasOutputIntent ? 'да' : 'нет'}',
+    'ICC DestOutputProfile: ${report.hasIccProfile ? 'да' : 'нет'}',
+    'Итог PDF/A: ${report.valid ? 'соответствует (структурно)' : 'не соответствует'}',
+  ];
+  if (report.issues.isNotEmpty) {
+    lines.add('Замечания:');
+    for (final issue in report.issues) {
+      lines.add('— $issue');
+    }
+  }
+  context.progress(0.75, stage: 'Сохранение отчёта');
+  final staged = _stageFile(context, 'validation_report.txt');
+  await staged.writeAsString(
+    '${lines.join('\n')}\n',
+    encoding: utf8,
+    flush: true,
+  );
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.txt',
+    suffix: '_check',
+  );
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytes.length,
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'pdf_valid': pdfValid,
+      'pdfa_valid': report.valid,
+      'pdfa_version': report.versionLabel,
+      'pdfa_part': report.part,
+      'pdfa_conformance': report.conformance,
+      'encrypted': info?.encrypted ?? false,
+      'issues': report.issues,
+    },
+  );
+}
+
+/* --------------------------------------------------------------- page plan */
+
+Future<JobOutcome> _applyPagePlan(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final rawPlan = context.input['plan'];
+  if (rawPlan is! List) {
+    throw const EngineException('Не передан план страниц PDF.');
+  }
+  final plan = parsePdfPagePlan(rawPlan);
+  final geometries = await engine.pageGeometries(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final sourcePages = plan
+      .where((item) => item.sourcePage != null)
+      .map((item) => item.sourcePage!)
+      .toList();
+  if (sourcePages.isNotEmpty &&
+      sourcePages.any((index) => index >= geometries.length)) {
+    throw EngineException(
+      'План ссылается на страницу вне диапазона PDF '
+      '(в документе ${geometries.length} стр.).',
+    );
+  }
+  context.log(
+    'info',
+    'Редактор страниц: ${plan.length} стр. результата '
+        '(пустых: ${plan.where((item) => item.isBlank).length}, '
+        'источник: ${geometries.length} стр.)',
+  );
+  final staged = _stageFile(context, 'edited.pdf');
+  await engine.applyPagePlan(
+    source,
+    staged,
+    plan,
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.03 + fraction * 0.87, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.93, stage: 'Проверка целостности');
+  final info = await engine.info(staged, cancel: context.cancel);
+  if (info.pageCount != plan.length) {
+    context.log(
+      'warn',
+      'Число страниц результата ${info.pageCount} не совпало с планом ${plan.length}',
+    );
+  }
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_edited',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'pages_in': geometries.length,
+      'pages_out': info.pageCount,
+      'blank_pages': plan.where((item) => item.isBlank).length,
+    },
+  );
+}
+
+/* --------------------------------------------------------------- overlays */
+
+Future<JobOutcome> _watermark(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final text = context.stringOption('text');
+  if (text == null) {
+    throw const EngineException('Укажите текст водяного знака.');
+  }
+  final fontSize = _doubleOption(
+    context,
+    'fontSize',
+    42,
+    label: 'размер шрифта',
+  );
+  final opacity = _doubleOption(
+    context,
+    'opacity',
+    0.18,
+    label: 'прозрачность',
+  );
+  final angle = _doubleOption(context, 'angle', -35, label: 'угол наклона');
+  final tile = context.boolOption('tile');
+  final color = _colorOption(context, 'colorArgb', 0xFF1565C0);
+  if (fontSize < 6 || fontSize > 400) {
+    throw const EngineException('Размер шрифта водяного знака: 6…400 pt.');
+  }
+  if (opacity <= 0 || opacity > 1) {
+    throw const EngineException('Прозрачность водяного знака: от 0.05 до 1.');
+  }
+  final sizes = await _pageSizes(
+    engine,
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.log(
+    'info',
+    'Водяной знак «$text» на ${sizes.length} стр. '
+        '(${tile ? 'плиткой' : 'по центру'}, прозрачность $opacity)',
+  );
+  context.progress(0.15, stage: 'Подготовка слоя');
+  final overlayBytes = await PdfOverlayBuilder.watermarkPdf(
+    pages: sizes,
+    text: text,
+    fontSize: fontSize,
+    opacity: opacity,
+    angleDegrees: angle,
+    tile: tile,
+    colorArgb: color,
+  );
+  final committed = await _applyOverlayBytes(
+    context,
+    engine,
+    source: source,
+    overlayBytes: overlayBytes,
+    suffix: '_watermark',
+    password: password,
+    overlayName: 'watermark.pdf',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'pages': sizes.length,
+      'text_length': text.length,
+      'opacity': opacity,
+      'angle': angle,
+      'tile': tile,
+      'font_size': fontSize,
+    },
+  );
+}
+
+Future<String> _applyOverlayBytes(
+  JobRunContext context,
+  PdfEngine engine, {
+  required File source,
+  required Uint8List overlayBytes,
+  required String suffix,
+  required String overlayName,
+  String? password,
+  int? fromPage,
+  int? toPage,
+}) async {
+  final overlayFile = _stageFile(context, overlayName);
+  await overlayFile.writeAsBytes(overlayBytes, flush: true);
+  final staged = _stageFile(
+    context,
+    'overlaid_${suffix.replaceAll('.', '_')}.pdf',
+  );
+  context.progress(0.55, stage: 'Наложение слоя на документ');
+  await engine.overlay(
+    source,
+    overlayFile,
+    staged,
+    fromPage: fromPage,
+    toPage: toPage,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: suffix,
+  );
+  return committed;
+}
+
+Future<JobOutcome> _pageNumbers(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final template =
+      context.stringOption('template') ?? 'Страница {page} из {total}';
+  if (!template.contains('{page}') && !template.contains('{total}')) {
+    context.log(
+      'warn',
+      'Шаблон нумерации не содержит {page}/{total} — номера будут одинаковыми',
+    );
+  }
+  final startNumber = context.intOption('startNumber') ?? 1;
+  if (startNumber < 0 || startNumber > 999999) {
+    throw const EngineException('Начальный номер страницы вне диапазона.');
+  }
+  final align = _parseAlign(context.stringOption('align'), PdfHAlign.center);
+  final fontSize = _doubleOption(
+    context,
+    'fontSize',
+    10,
+    label: 'размер шрифта',
+  );
+  final margin = _doubleOption(context, 'margin', 24, label: 'отступ');
+  final color = _colorOption(context, 'colorArgb', 0xFF424242);
+  if (fontSize < 4 || fontSize > 72) {
+    throw const EngineException('Размер шрифта нумерации: 4…72 pt.');
+  }
+  if (margin < 0 || margin > 200) {
+    throw const EngineException('Отступ нумерации: 0…200 pt.');
+  }
+  final sizes = await _pageSizes(
+    engine,
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.log(
+    'info',
+    'Нумерация страниц: «$template», старт $startNumber, '
+        'выравнивание ${align.name}, страниц ${sizes.length}',
+  );
+  context.progress(0.15, stage: 'Подготовка номеров');
+  final overlayBytes = await PdfOverlayBuilder.pageNumbersPdf(
+    pages: sizes,
+    template: template,
+    startNumber: startNumber,
+    align: align,
+    fontSize: fontSize,
+    margin: margin,
+    colorArgb: color,
+  );
+  final committed = await _applyOverlayBytes(
+    context,
+    engine,
+    source: source,
+    overlayBytes: overlayBytes,
+    suffix: '_numbered',
+    password: password,
+    overlayName: 'page_numbers.pdf',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'pages': sizes.length,
+      'start_number': startNumber,
+      'align': align.name,
+      'font_size': fontSize,
+    },
+  );
+}
+
+Future<JobOutcome> _bates(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final prefix = context.stringOption('prefix') ?? '';
+  final suffix = context.stringOption('suffix') ?? '';
+  final startNumber = context.intOption('startNumber') ?? 1;
+  if (startNumber < 0 || startNumber > 999999999) {
+    throw const EngineException('Начальный номер Бейтса вне диапазона.');
+  }
+  final digits = context.intOption('digits') ?? 6;
+  if (digits < 1 || digits > 12) {
+    throw const EngineException('Разрядность номера Бейтса: 1…12.');
+  }
+  final align = _parseAlign(context.stringOption('align'), PdfHAlign.right);
+  final fontSize = _doubleOption(
+    context,
+    'fontSize',
+    9,
+    label: 'размер шрифта',
+  );
+  final margin = _doubleOption(context, 'margin', 20, label: 'отступ');
+  final color = _colorOption(context, 'colorArgb', 0xFF212121);
+  if (fontSize < 4 || fontSize > 72) {
+    throw const EngineException('Размер шрифта Бейтса: 4…72 pt.');
+  }
+  if (margin < 0 || margin > 200) {
+    throw const EngineException('Отступ Бейтса: 0…200 pt.');
+  }
+  final sizes = await _pageSizes(
+    engine,
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final sample =
+      '$prefix${(startNumber + sizes.length - 1).toString().padLeft(digits, '0')}$suffix';
+  context.log(
+    'info',
+    'Нумерация Бейтса: старт $startNumber, разрядов $digits, '
+        'последний номер «$sample», страниц ${sizes.length}',
+  );
+  context.progress(0.15, stage: 'Подготовка номеров Бейтса');
+  final overlayBytes = await PdfOverlayBuilder.batesPdf(
+    pages: sizes,
+    prefix: prefix,
+    suffix: suffix,
+    startNumber: startNumber,
+    digits: digits,
+    align: align,
+    fontSize: fontSize,
+    margin: margin,
+    colorArgb: color,
+  );
+  final committed = await _applyOverlayBytes(
+    context,
+    engine,
+    source: source,
+    overlayBytes: overlayBytes,
+    suffix: '_bates',
+    password: password,
+    overlayName: 'bates.pdf',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'pages': sizes.length,
+      'start_number': startNumber,
+      'digits': digits,
+      'prefix': prefix,
+      'suffix': suffix,
+    },
+  );
+}
+
+Future<JobOutcome> _signatureStamp(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final sizes = await _pageSizes(
+    engine,
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final pageOption = context.intOption('page');
+  if (pageOption != null && (pageOption < 1 || pageOption > sizes.length)) {
+    throw EngineException(
+      'Страница для штампа вне диапазона PDF (1…${sizes.length}).',
+    );
+  }
+  final x = _doubleOption(context, 'x', 48, label: 'координата X');
+  final y = _doubleOption(context, 'y', 48, label: 'координата Y');
+  final width = _doubleOption(context, 'width', 280, label: 'ширина штампа');
+  final height = _doubleOption(context, 'height', 112, label: 'высота штампа');
+  if (x < 0 || y < 0) {
+    throw const EngineException(
+      'Координаты штампа не могут быть отрицательными.',
+    );
+  }
+  if (width < 8 || height < 8 || width > 2000 || height > 2000) {
+    throw const EngineException(
+      'Размер штампа должен быть в диапазоне 8…2000 pt.',
+    );
+  }
+  final title =
+      context.stringOption('title') ?? 'Документ подписан электронной подписью';
+  final imagePath = context.stringOption('imagePath');
+  final Uint8List? stampImage;
+  final lines = <String>[];
+  if (imagePath != null) {
+    final imageFile = File(imagePath);
+    if (!await imageFile.exists()) {
+      throw EngineException('Файл изображения штампа не найден: $imagePath');
+    }
+    final threshold = context.intOption('threshold') ?? 235;
+    final padding = context.intOption('padding') ?? 2;
+    stampImage = StampImageProcessor.removeWhiteBackground(
+      await imageFile.readAsBytes(),
+      threshold: threshold,
+      padding: padding,
+    );
+  } else {
+    final rawLines = context.input['lines'];
+    if (rawLines is List) {
+      lines.addAll(_stringList(rawLines));
+    } else if (rawLines is String) {
+      lines.addAll(
+        rawLines
+            .split(RegExp(r'\r?\n'))
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty),
+      );
+    }
+    if (lines.isEmpty) {
+      throw const EngineException(
+        'Для штампа ЭП укажите реквизиты (lines) или изображение (imagePath).',
+      );
+    }
+    stampImage = null;
+  }
+  final placement = PdfStampPlacement(x: x, y: y, width: width, height: height);
+  final indices = pageOption != null
+      ? <int>[pageOption - 1]
+      : <int>[for (var i = 0; i < sizes.length; i++) i];
+  context.log(
+    'info',
+    'Штамп ЭП на ${indices.length} стр.: '
+        '${stampImage != null ? 'факсимиле (фон удалён)' : 'реквизиты «${lines.first}»'} '
+        '(${width.round()}×${height.round()} pt @ $x,$y)',
+  );
+  context.progress(0.15, stage: 'Подготовка штампа');
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_stamp_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  final stampFiles = <File>[];
+  for (var i = 0; i < indices.length; i++) {
+    final pageIndex = indices[i];
+    final bytes = stampImage != null
+        ? await PdfOverlayBuilder.stampImagePdf(
+            pageSize: sizes[pageIndex],
+            placement: placement,
+            pngBytes: stampImage,
+          )
+        : await PdfOverlayBuilder.signatureStampPdf(
+            pageSize: sizes[pageIndex],
+            placement: placement,
+            title: title,
+            lines: lines,
+          );
+    final file = File(p.join(work.path, 'stamp_$i.pdf'));
+    await file.writeAsBytes(bytes, flush: true);
+    stampFiles.add(file);
+    context.progress(
+      0.15 + 0.25 * (i + 1) / indices.length,
+      stage: 'Страница ${pageIndex + 1}',
+    );
+  }
+  File overlayDoc = stampFiles.first;
+  if (stampFiles.length > 1) {
+    final merged = File(p.join(work.path, 'stamp_all.pdf'));
+    await engine.merge(stampFiles, merged, cancel: context.cancel);
+    overlayDoc = merged;
+  }
+  final overlayBytes = await overlayDoc.readAsBytes();
+  final stageFile = await _applyOverlayBytes(
+    context,
+    engine,
+    source: source,
+    overlayBytes: overlayBytes,
+    suffix: '_stamp',
+    password: password,
+    overlayName: 'stamp_overlay.pdf',
+    fromPage: pageOption != null ? pageOption - 1 : null,
+    toPage: pageOption != null ? pageOption - 1 : null,
+  );
+  return JobOutcome(
+    outputs: <String>[stageFile],
+    bytesIn: await source.length(),
+    bytesOut: await File(stageFile).length(),
+    metrics: <String, Object?>{
+      'pages_stamped': indices.length,
+      'single_page': pageOption,
+      'has_image': stampImage != null,
+      'width': width,
+      'height': height,
+      'x': x,
+      'y': y,
+    },
+  );
+}
+
+/* -------------------------------------------------------------- forms fill */
+
+Future<JobOutcome> _fillForm(
+  JobRunContext context,
+  PdfEngine engine,
+  SecureCardsService? secureCards,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final values = <String, String>{};
+  final cardId = context.stringOption('cardId');
+  var cardTitle = '';
+  if (cardId != null) {
+    if (secureCards == null) {
+      throw const EngineException(
+        'Сервис защищённых карточек реквизитов недоступен.',
+      );
+    }
+    final card = await secureCards.getCard(cardId);
+    if (card == null) {
+      throw EngineException('Карточка реквизитов не найдена: $cardId');
+    }
+    cardTitle = card.title;
+    values.addAll(card.fields);
+  }
+  final rawValues = context.input['values'];
+  if (rawValues != null && rawValues is! Map) {
+    throw const EngineException('Значения полей формы должны быть объектом.');
+  }
+  if (rawValues is Map) {
+    for (final entry in rawValues.entries) {
+      final name = '${entry.key}'.trim();
+      if (name.isEmpty) continue;
+      values[name] = entry.value == null ? '' : '${entry.value}';
+    }
+  }
+  if (values.isEmpty) {
+    throw const EngineException('Не заданы значения полей формы PDF.');
+  }
+  final flatten = context.boolOption('flatten', fallback: true);
+  context.log(
+    'info',
+    'Заполнение AcroForm ${p.basename(source.path)}: полей ${values.length}'
+        '${cardTitle.isNotEmpty ? ', карточка «$cardTitle»' : ''}'
+        ', ${flatten ? 'с объединением (flatten)' : 'с сохранением полей'}',
+  );
+  context.progress(0.2, stage: 'Заполнение полей');
+  final staged = _stageFile(context, 'filled_form.pdf');
+  await engine.fillForm(
+    source,
+    staged,
+    values,
+    flatten: flatten,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_filled',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{
+      'fields_set': values.length,
+      'flatten': flatten,
+      'card_id': cardId,
+    },
+  );
+}
+
+/* ------------------------------------------------------------------- diff */
+
+Future<JobOutcome> _diff(JobRunContext context, PdfEngine engine) async {
+  final rawSources = context.input['sources'];
+  final sources = _stringList(rawSources);
+  if (sources.length != 2) {
+    throw const EngineException('Для сравнения выберите ровно два PDF-файла.');
+  }
+  final fileA = File(sources[0]);
+  final fileB = File(sources[1]);
+  for (final file in <File>[fileA, fileB]) {
+    if (!await file.exists()) {
+      throw EngineException('Файл для сравнения не найден: ${file.path}');
+    }
+  }
+  final mode = (context.stringOption('mode') ?? 'both').toLowerCase();
+  if (mode != 'text' && mode != 'visual' && mode != 'both') {
+    throw EngineException(
+      'Неизвестный режим сравнения «$mode» (text, visual, both).',
+    );
+  }
+  final textMode =
+      (context.stringOption('textMode') ?? 'words').toLowerCase() == 'chars'
+      ? TextDiffMode.chars
+      : TextDiffMode.words;
+  final dpi = context.intOption('dpi') ?? 96;
+  if (dpi < 24 || dpi > 300) {
+    throw const EngineException('DPI визуального сравнения: 24…300.');
+  }
+  final passwordA = _password(context, 'passwordA') ?? _password(context);
+  final passwordB = _password(context, 'passwordB') ?? _password(context);
+  final bytesIn = await fileA.length() + await fileB.length();
+  final outputDir = context.stringOption('outputDir');
+  final outputs = <String>[];
+  final metrics = <String, Object?>{'mode': mode};
+
+  if (mode == 'text' || mode == 'both') {
+    context.progress(0.1, stage: 'Извлечение текста');
+    final textA = await engine.extractText(
+      fileA,
+      password: passwordA,
+      cancel: context.cancel,
+    );
+    final textB = await engine.extractText(
+      fileB,
+      password: passwordB,
+      cancel: context.cancel,
+    );
+    final diff = TextDiff.compare(textA, textB, mode: textMode);
+    final report = diff.toReport(
+      labelA: p.basename(fileA.path),
+      labelB: p.basename(fileB.path),
+    );
+    final staged = _stageFile(context, 'text_diff.txt');
+    await staged.writeAsString(report, encoding: utf8, flush: true);
+    final targetPath = planOutputPath(
+      sourcePath: fileA.path,
+      outputDir: outputDir,
+      extension: '.txt',
+      suffix: '_diff_report',
+    );
+    outputs.add(
+      await _commitResult(context, staged: staged, targetPath: targetPath),
+    );
+    metrics.addAll(<String, Object?>{
+      'text_identical': diff.identical,
+      'text_similarity': diff.similarity,
+      'added_chars': diff.addedChars,
+      'removed_chars': diff.removedChars,
+      'text_mode': textMode.name,
+    });
+  }
+
+  if (mode == 'visual' || mode == 'both') {
+    final infoA = await engine.info(
+      fileA,
+      password: passwordA,
+      cancel: context.cancel,
+    );
+    final infoB = await engine.info(
+      fileB,
+      password: passwordB,
+      cancel: context.cancel,
+    );
+    final countA = infoA.pageCount;
+    final countB = infoB.pageCount;
+    final maxPages = math.max(countA, countB);
+    if (maxPages <= 0) {
+      throw const EngineException('В сравниваемых PDF нет страниц.');
+    }
+    final geoA = await engine.pageGeometries(
+      fileA,
+      password: passwordA,
+      cancel: context.cancel,
+    );
+    final geoB = await engine.pageGeometries(
+      fileB,
+      password: passwordB,
+      cancel: context.cancel,
+    );
+    final work = Directory(
+      context.workspace.resolveInside(
+        context.workspace.outputDir,
+        '_diff_${DateTime.now().microsecondsSinceEpoch}',
+      ),
+    );
+    await work.create(recursive: true);
+    var removedTotal = 0;
+    var addedTotal = 0;
+    var totalPixels = 0;
+    final changedPages = <int>[];
+    for (var page = 0; page < maxPages; page++) {
+      context.progress(
+        0.2 + 0.7 * page / maxPages,
+        stage: 'Сравнение страницы ${page + 1} из $maxPages',
+      );
+      final hasA = page < countA;
+      final hasB = page < countB;
+      final pngA = File(p.join(work.path, 'a_$page.png'));
+      final pngB = File(p.join(work.path, 'b_$page.png'));
+      if (hasA) {
+        await engine.renderPage(
+          fileA,
+          page,
+          pngA,
+          dpi: dpi,
+          password: passwordA,
+          cancel: context.cancel,
+        );
+      } else {
+        await _writeBlankPng(pngA, geoB[page], dpi);
+      }
+      if (hasB) {
+        await engine.renderPage(
+          fileB,
+          page,
+          pngB,
+          dpi: dpi,
+          password: passwordB,
+          cancel: context.cancel,
+        );
+      } else {
+        await _writeBlankPng(pngB, geoA[page], dpi);
+      }
+      final diffPng = File(p.join(work.path, 'diff_$page.png'));
+      final result = await ImageDiff.compareFrames(pngA, pngB, diffPng);
+      removedTotal += result.removedPixels;
+      addedTotal += result.addedPixels;
+      totalPixels += result.totalPixels;
+      if (result.removedPixels > 0 || result.addedPixels > 0) {
+        changedPages.add(page + 1);
+      }
+      final targetPath = planOutputPath(
+        sourcePath: fileA.path,
+        outputDir: outputDir,
+        extension: '.png',
+        suffix: '_diff_p${page + 1}',
+      );
+      outputs.add(
+        await _commitResult(context, staged: diffPng, targetPath: targetPath),
+      );
+    }
+    metrics.addAll(<String, Object?>{
+      'pages_a': countA,
+      'pages_b': countB,
+      'visual_changed_pages': changedPages,
+      'removed_pixels': removedTotal,
+      'added_pixels': addedTotal,
+      'changed_fraction': totalPixels == 0
+          ? 0.0
+          : (removedTotal + addedTotal) / totalPixels,
+    });
+  }
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: 0,
+    metrics: metrics,
+  );
+}
+
+Future<void> _writeBlankPng(
+  File target,
+  PdfPageGeometry geometry,
+  int dpi,
+) async {
+  final width = math.max(1, (geometry.width / 72 * dpi).round());
+  final height = math.max(1, (geometry.height / 72 * dpi).round());
+  final image = img.Image(width: width, height: height, numChannels: 3);
+  img.fill(image, color: img.ColorRgb8(255, 255, 255));
+  await target.writeAsBytes(
+    Uint8List.fromList(img.encodePng(image)),
+    flush: true,
+  );
+}
+
+/* ------------------------------------------------------------ print layout */
+
+Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final layout = (context.stringOption('layout') ?? 'nUp').toLowerCase();
+  final dpi = context.intOption('dpi') ?? 96;
+  if (dpi < 36 || dpi > 200) {
+    throw const EngineException('DPI печатной раскладки: 36…200.');
+  }
+  final geometries = await engine.pageGeometries(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (geometries.isEmpty) {
+    throw const EngineException('В PDF нет страниц.');
+  }
+  final pageCount = geometries.length;
+
+  switch (layout) {
+    case 'nup':
+      final perSheet = context.intOption('perSheet') ?? 4;
+      final grid = PdfPrintLayout.gridFor(perSheet);
+      final landscape = context.boolOption('landscape');
+      final gap = context.intOption('gap') ?? 8;
+      final margin = context.intOption('margin') ?? 14;
+      final borders = context.boolOption('borders', fallback: true);
+      context.log(
+        'info',
+        'N-up ${grid.columns}×${grid.rows} ($perSheet стр./лист), '
+            '${landscape ? 'альбомная' : 'портретная'} ориентация, '
+            'страниц $pageCount, DPI $dpi',
+      );
+      final sheets = <Uint8List>[];
+      final chunkSize = perSheet * 4;
+      final work = Directory(
+        context.workspace.resolveInside(
+          context.workspace.outputDir,
+          '_nup_${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      await work.create(recursive: true);
+      for (var start = 0; start < pageCount; start += chunkSize) {
+        final end = math.min(start + chunkSize, pageCount);
+        final chunkPngs = <Uint8List>[];
+        for (var page = start; page < end; page++) {
+          final png = File(p.join(work.path, 'nup_page_$page.png'));
+          await engine.renderPage(
+            source,
+            page,
+            png,
+            dpi: dpi,
+            password: password,
+            cancel: context.cancel,
+          );
+          chunkPngs.add(await png.readAsBytes());
+          context.progress(
+            0.05 + 0.55 * (page + 1) / pageCount,
+            stage: 'Рендер страницы ${page + 1} из $pageCount',
+          );
+        }
+        sheets.addAll(
+          PdfPrintLayout.composeNUp(
+            pagePngs: chunkPngs,
+            perSheet: perSheet,
+            landscape: landscape,
+            dpi: dpi,
+            gap: gap,
+            margin: margin,
+            borders: borders,
+          ),
+        );
+        context.progress(
+          0.6 + 0.25 * end / pageCount,
+          stage: 'Сборка листов N-up',
+        );
+      }
+      return _commitPrintSheets(
+        context,
+        engine,
+        source: source,
+        sheets: sheets,
+        sheetSize: landscape
+            ? PrintSheetSize.a4Landscape
+            : PrintSheetSize.a4Portrait,
+        suffix: '_nup$perSheet',
+        metrics: <String, Object?>{
+          'layout': 'nUp',
+          'per_sheet': perSheet,
+          'sheets': sheets.length,
+          'source_pages': pageCount,
+          'dpi': dpi,
+          'landscape': landscape,
+        },
+      );
+
+    case 'booklet':
+      context.log(
+        'info',
+        'Буклет (2 стр./сторона, A4 landscape): страниц $pageCount, DPI $dpi',
+      );
+      final work = Directory(
+        context.workspace.resolveInside(
+          context.workspace.outputDir,
+          '_booklet_${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      await work.create(recursive: true);
+      final pagePngs = <Uint8List>[];
+      for (var page = 0; page < pageCount; page++) {
+        final png = File(p.join(work.path, 'booklet_page_$page.png'));
+        await engine.renderPage(
+          source,
+          page,
+          png,
+          dpi: dpi,
+          password: password,
+          cancel: context.cancel,
+        );
+        pagePngs.add(await png.readAsBytes());
+        context.progress(
+          0.05 + 0.55 * (page + 1) / pageCount,
+          stage: 'Рендер страницы ${page + 1} из $pageCount',
+        );
+      }
+      context.progress(0.65, stage: 'Спуск полос буклета');
+      final sides = PdfPrintLayout.composeBooklet(
+        pageCount: pageCount,
+        pageByOrder: (index) =>
+            index >= 0 && index < pagePngs.length ? pagePngs[index] : null,
+        dpi: dpi,
+      );
+      return _commitPrintSheets(
+        context,
+        engine,
+        source: source,
+        sheets: sides,
+        sheetSize: PrintSheetSize.a4Landscape,
+        suffix: '_booklet',
+        metrics: <String, Object?>{
+          'layout': 'booklet',
+          'sheets': sides.length,
+          'source_pages': pageCount,
+          'padded_pages': ((pageCount + 3) ~/ 4) * 4,
+          'dpi': dpi,
+        },
+      );
+
+    case 'spread':
+    case 'spreadsplit':
+      context.log(
+        'info',
+        'Разделение разворотов: страниц $pageCount → ${pageCount * 2}',
+      );
+      final spreadPlan = <PdfPagePlanItem>[];
+      for (var i = 0; i < pageCount; i++) {
+        final half = geometries[i].width / 2;
+        spreadPlan
+          ..add(PdfPagePlanItem.source(i, crop: PdfMargins(right: half)))
+          ..add(PdfPagePlanItem.source(i, crop: PdfMargins(left: half)));
+      }
+      final staged = _stageFile(context, 'spreads.pdf');
+      await engine.applyPagePlan(
+        source,
+        staged,
+        spreadPlan,
+        password: password,
+        cancel: context.cancel,
+        onProgress: (fraction, stage) =>
+            context.progress(0.1 + fraction * 0.8, stage: stage),
+      );
+      context.cancel.throwIfCancelled();
+      context.progress(0.93, stage: 'Проверка целостности');
+      final committed = await _commitPdf(
+        context,
+        source: source,
+        staged: staged,
+        suffix: '_spreads',
+      );
+      context.progress(1.0, stage: 'Готово');
+      return JobOutcome(
+        outputs: <String>[committed],
+        bytesIn: await source.length(),
+        bytesOut: await File(committed).length(),
+        metrics: <String, Object?>{
+          'layout': 'spread',
+          'source_pages': pageCount,
+          'pages_out': pageCount * 2,
+        },
+      );
+
+    default:
+      throw EngineException(
+        'Неизвестная печатная раскладка «$layout» (nUp, booklet, spread).',
+      );
+  }
+}
+
+Future<JobOutcome> _commitPrintSheets(
+  JobRunContext context,
+  PdfEngine engine, {
+  required File source,
+  required List<Uint8List> sheets,
+  required PrintSheetSize sheetSize,
+  required String suffix,
+  required Map<String, Object?> metrics,
+}) async {
+  if (sheets.isEmpty) {
+    throw const EngineException('Раскладка не создала ни одного листа.');
+  }
+  context.progress(0.8, stage: 'Упаковка листов в PDF');
+  final pdfBytes = await PdfOverlayBuilder.imagePagesPdf(
+    pages: <PdfRasterPage>[
+      for (final sheet in sheets)
+        PdfRasterPage(
+          pngBytes: sheet,
+          size: PdfSize(sheetSize.width, sheetSize.height),
+        ),
+    ],
+  );
+  final staged = _stageFile(context, 'print_layout.pdf');
+  await staged.writeAsBytes(pdfBytes, flush: true);
+  context.cancel.throwIfCancelled();
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: suffix,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{...metrics, 'output_bytes': bytesOut},
+  );
+}
+
+/* ------------------------------------------------------------------ QR */
+
+Future<JobOutcome> _qrSplit(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final info = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final pageCount = info.pageCount;
+  if (pageCount < 2) {
+    throw const EngineException(
+      'Для разделения по QR-листам нужно минимум 2 страницы.',
+    );
+  }
+  final dpi = context.intOption('dpi') ?? 120;
+  if (dpi < 72 || dpi > 300) {
+    throw const EngineException('DPI распознавания QR: 72…300.');
+  }
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_qr_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  final groups = <({String label, List<int> pages})>[];
+  var currentPages = <int>[];
+  String? activeLabel;
+  var qrCount = 0;
+  var fallbackCounter = 0;
+
+  for (var page = 0; page < pageCount; page++) {
+    context.progress(
+      0.05 + 0.65 * page / pageCount,
+      stage: 'Поиск QR-разделителя ${page + 1} из $pageCount',
+    );
+    final png = File(p.join(work.path, 'qr_page_$page.png'));
+    await engine.renderPage(
+      source,
+      page,
+      png,
+      dpi: dpi,
+      password: password,
+      cancel: context.cancel,
+    );
+    final payload = (await QrCodec.decodeImageFile(png))?.trim();
+    if (payload != null && payload.isNotEmpty) {
+      qrCount++;
+      if (currentPages.isEmpty) {
+        activeLabel = payload;
+      } else {
+        final label = activeLabel ?? payload;
+        groups.add((label: label, pages: List<int>.unmodifiable(currentPages)));
+        currentPages = <int>[];
+        activeLabel = null;
+      }
+    } else {
+      currentPages.add(page);
+    }
+  }
+  if (currentPages.isNotEmpty) {
+    final label = activeLabel ?? 'part_${++fallbackCounter}';
+    groups.add((label: label, pages: List<int>.unmodifiable(currentPages)));
+  }
+  if (qrCount == 0) {
+    throw const EngineException('В PDF не найдены QR-листы-разделители.');
+  }
+  if (groups.isEmpty) {
+    throw const EngineException(
+      'После исключения QR-листов-разделителей не осталось страниц.',
+    );
+  }
+  context.log(
+    'info',
+    'QR-разделителей: $qrCount, пачек: ${groups.length}, '
+        'страниц: ${groups.fold<int>(0, (sum, g) => sum + g.pages.length)}',
+  );
+  final outputs = <String>[];
+  final labels = <String>[];
+  final outputDir = context.stringOption('outputDir');
+  for (var i = 0; i < groups.length; i++) {
+    final group = groups[i];
+    final slug = pdfSafeFileSlug(group.label);
+    final staged = File(p.join(work.path, 'qr_part_$i.pdf'));
+    await engine.extractPages(
+      source,
+      group.pages,
+      staged,
+      password: password,
+      cancel: context.cancel,
+    );
+    final targetPath = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDir,
+      extension: '.pdf',
+      suffix: '_part${(i + 1).toString().padLeft(2, '0')}_$slug',
+    );
+    outputs.add(
+      await _commitResult(context, staged: staged, targetPath: targetPath),
+    );
+    labels.add(group.label);
+    context.progress(
+      0.72 + 0.25 * (i + 1) / groups.length,
+      stage: 'Сохранение пачки ${i + 1} из ${groups.length}',
+    );
+  }
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: await source.length(),
+    bytesOut: 0,
+    metrics: <String, Object?>{
+      'source_pages': pageCount,
+      'qr_pages': qrCount,
+      'groups': groups.length,
+      'labels': labels,
+    },
+  );
+}
+
+Future<JobOutcome> _qrSheets(JobRunContext context) async {
+  final outputDir = context.stringOption('outputDir');
+  if (outputDir == null) {
+    throw const EngineException('Укажите папку результатов для QR-листов.');
+  }
+  final payloads = <String>[];
+  final raw = context.input['payloads'];
+  if (raw is List) {
+    payloads.addAll(_stringList(raw));
+  } else if (raw is String) {
+    payloads.addAll(
+      raw
+          .split(RegExp(r'\r?\n'))
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty),
+    );
+  }
+  if (payloads.isEmpty) {
+    throw const EngineException(
+      'Укажите хотя бы одну метку (payload) для QR-листов.',
+    );
+  }
+  final title = context.stringOption('title') ?? 'QR-разделитель';
+  context.log('info', 'Генерация QR-листов: ${payloads.length} шт.');
+  context.progress(0.2, stage: 'Генерация QR-кодов');
+  final bytes = await QrCodec.buildSeparatorPdf(payloads, title: title);
+  final staged = _stageFile(context, 'qr_sheets.pdf');
+  await staged.writeAsBytes(bytes, flush: true);
+  final targetPath = planOutputPath(
+    sourcePath: p.join(outputDir, 'qr_sheets.pdf'),
+    outputDir: outputDir,
+    extension: '.pdf',
+    suffix: '',
+  );
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{'sheets': payloads.length, 'title': title},
+  );
+}
+
+/* ------------------------------------------------------ repair/linearize */
+
+Future<JobOutcome> _repair(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  context.log(
+    'info',
+    'Восстановление структуры PDF ${p.basename(source.path)}',
+  );
+  context.progress(0.2, stage: 'Пересборка XRef');
+  final staged = _stageFile(context, 'repaired.pdf');
+  await engine.repair(source, staged, cancel: context.cancel);
+  context.cancel.throwIfCancelled();
+  final info = await engine.info(staged, cancel: context.cancel);
+  context.progress(0.9, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_repaired',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{'pages': info.pageCount, 'repaired': true},
+  );
+}
+
+Future<JobOutcome> _linearize(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  context.log(
+    'info',
+    'Линеаризация PDF (fast web view) ${p.basename(source.path)}',
+  );
+  context.progress(0.2, stage: 'Линеаризация');
+  final staged = _stageFile(context, 'linearized.pdf');
+  await engine.linearize(
+    source,
+    staged,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final valid = await engine.validate(staged, cancel: context.cancel);
+  if (!valid) {
+    throw const EngineException('Линеаризованный PDF не прошёл проверку.');
+  }
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_linearized',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: await File(committed).length(),
+    metrics: <String, Object?>{'linearized': true},
+  );
+}
