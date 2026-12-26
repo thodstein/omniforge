@@ -155,8 +155,9 @@ abstract interface class TaskPipeline {
   запуска; `vX.Y.Z` — стабильный релиз по тегу), в ветку `updates` (raw + jsDelivr) и в `SHA256SUMS.txt`.
 - Клиент (`lib/features/updates/`) опрашивает источники манифеста **параллельно** (jsDelivr → raw.githubusercontent →
   GitHub Releases `auto-latest` → `latest`), выбирает самый свежий валидный; загрузка идёт по цепочке «основной URL →
-  зеркала из манифеста → шаблоны зеркал (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`)», с
-  проверкой размера и SHA-256.
+  зеркала из манифеста (CDN-ветка `dist`: jsDelivr для файлов ≤ 19 МиБ, части APK по 18 МиБ, raw.githack,
+  raw.githubusercontent) → gh-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`)», с
+  проверкой размера и SHA-256 (каждой части и итогового файла).
 - Платформы: **Windows** — сохранение проверенного ZIP в «Загрузки», открытие в Проводнике (portable-обновление поверх
   файлов); **Android** — APK → MethodChannel `com.thodstein.omniforge/updater` (`FileProvider` + системный установщик),
   fallback — ссылка на скачивание; подпись APK стабильным ключом из секретов репозитория.

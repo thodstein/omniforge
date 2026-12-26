@@ -11,6 +11,19 @@ class AppConfig {
   static const String updateManifestName = 'omniforge_update.json';
   static const String updateMirrorBranch = 'updates';
 
+  /// Ветка-зеркало CDN: целые файлы ≤ 19 МиБ и части больших файлов (jsDelivr/raw.githack/raw).
+  static const String cdnBranch = 'dist';
+
+  /// CDN-кандидаты для файла/части из ветки [cdnBranch] (jsDelivr → raw.githack → raw.githubusercontent).
+  static List<String> cdnUrlsFor(String fileName) {
+    final encoded = Uri.encodeComponent(fileName);
+    return <String>[
+      'https://cdn.jsdelivr.net/gh/$repoSlug@$cdnBranch/$encoded',
+      'https://raw.githack.com/$repoSlug/$cdnBranch/$encoded',
+      'https://raw.githubusercontent.com/$repoSlug/$cdnBranch/$encoded',
+    ];
+  }
+
   /// Порт локального REST/WebSocket API по умолчанию (INTEGRATION_API.md).
   static const int localApiPort = 48920;
 

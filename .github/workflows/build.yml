@@ -262,6 +262,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          rm -rf dist-cdn
           cp -r staging/android/. dist/
           cp -r staging/windows/. dist/
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -272,12 +273,15 @@ jobs:
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
           node scripts/generate_update_manifest.mjs \
             --dist dist \
+            --cdn-dir dist-cdn \
+            --cdn-branch dist \
             --version "$APP_VERSION" \
             --build "$APP_BUILD" \
             --tag "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --notes "OmniForge $APP_VERSION (сборка $APP_BUILD). Изменения: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_SHA"
           ls -lh dist
+          ls -lh dist-cdn
           echo "--- omniforge_update.json"
           cat dist/omniforge_update.json
       - name: Publish GitHub Release
@@ -320,7 +324,35 @@ jobs:
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/updates
           cd ..
           # Purge jsDelivr cache so the CDN manifest points to the fresh build immediately.
-          curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/omniforge_update.json" >/dev/null || true
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 30 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/omniforge_update.json" > purge.json; then
+              cat purge.json
+              break
+            fi
+            echo "purge jsDelivr (updates): attempt $attempt failed"
+            sleep 5
+          done
+      - name: Publish CDN mirror files to dist branch (jsDelivr / raw.githack)
+        run: |
+          set -euo pipefail
+          rm -rf cdn-publish
+          mkdir -p cdn-publish
+          cp -r dist-cdn/. cdn-publish/
+          cp dist/omniforge_update.json cdn-publish/omniforge_update.json
+          cd cdn-publish
+          git init -q -b dist
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "chore(dist): $RELEASE_TAG $APP_VERSION build $APP_BUILD"
+          # Orphan branch `dist` holds the latest CDN mirror files and APK parts for the updater.
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/dist
+          cd ..
+          # Purge jsDelivr cache for every mirrored file (ignore individual purge failures: raw.githack works without cache).
+          for f in cdn-publish/*; do
+            name="$(basename "$f")"
+            curl -fsS --max-time 20 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@dist/${name}" >/dev/null || true
+          done
       - name: Summary
         run: |
           {

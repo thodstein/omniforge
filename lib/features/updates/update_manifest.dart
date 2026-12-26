@@ -1,30 +1,30 @@
 import '../../core/app_version.dart';
 
-/// Один загружаемый артефакт из [UpdateManifest].
-class UpdateAsset {
-  const UpdateAsset({
+/// Часть большого файла, опубликованная в CDN-ветке `dist` (файлы ≤ 19 МиБ
+/// целиком помещаются в jsDelivr, большие APK режутся на части ≤ 18 МиБ).
+class UpdateAssetPart {
+  const UpdateAssetPart({
     required this.fileName,
     required this.size,
     required this.sha256,
-    required this.url,
-    this.mirrors = const <String>[],
+    this.urls = const <String>[],
   });
 
   final String fileName;
   final int size;
   final String sha256;
-  final String url;
-  final List<String> mirrors;
 
-  factory UpdateAsset.fromJson(Map<String, dynamic> json) {
-    final rawMirrors = json['mirrors'];
-    return UpdateAsset(
+  /// Готовые URL части из манифеста (jsDelivr → raw.githack → raw.githubusercontent).
+  final List<String> urls;
+
+  factory UpdateAssetPart.fromJson(Map<String, dynamic> json) {
+    final rawUrls = json['urls'];
+    return UpdateAssetPart(
       fileName: (json['file_name'] ?? '').toString(),
       size: (json['size'] as num?)?.toInt() ?? 0,
       sha256: (json['sha256'] ?? '').toString().toLowerCase(),
-      url: (json['url'] ?? '').toString(),
-      mirrors: rawMirrors is List
-          ? rawMirrors
+      urls: rawUrls is List
+          ? rawUrls
                 .map((item) => item.toString().trim())
                 .where((item) => item.isNotEmpty)
                 .toList(growable: false)
@@ -36,8 +36,67 @@ class UpdateAsset {
     'file_name': fileName,
     'size': size,
     'sha256': sha256,
+    'urls': urls,
+  };
+}
+
+/// Один загружаемый артефакт из [UpdateManifest].
+class UpdateAsset {
+  const UpdateAsset({
+    required this.fileName,
+    required this.size,
+    required this.sha256,
+    required this.url,
+    this.mirrors = const <String>[],
+    this.parts = const <UpdateAssetPart>[],
+  });
+
+  final String fileName;
+  final int size;
+  final String sha256;
+  final String url;
+  final List<String> mirrors;
+
+  /// Если не пусто — файл скачивается по частям из CDN и собирается локально.
+  final List<UpdateAssetPart> parts;
+
+  bool get isChunked => parts.isNotEmpty;
+
+  factory UpdateAsset.fromJson(Map<String, dynamic> json) {
+    final rawMirrors = json['mirrors'];
+    final rawParts = json['parts'];
+    return UpdateAsset(
+      fileName: (json['file_name'] ?? '').toString(),
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      sha256: (json['sha256'] ?? '').toString().toLowerCase(),
+      url: (json['url'] ?? '').toString(),
+      mirrors: rawMirrors is List
+          ? rawMirrors
+                .map((item) => item.toString().trim())
+                .where((item) => item.isNotEmpty)
+                .toList(growable: false)
+          : const <String>[],
+      parts: rawParts is List
+          ? rawParts
+                .whereType<Map>()
+                .map(
+                  (item) => UpdateAssetPart.fromJson(
+                    item.map((k, v) => MapEntry(k.toString(), v)),
+                  ),
+                )
+                .toList(growable: false)
+          : const <UpdateAssetPart>[],
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'file_name': fileName,
+    'size': size,
+    'sha256': sha256,
     'url': url,
     'mirrors': mirrors,
+    if (parts.isNotEmpty)
+      'parts': parts.map((part) => part.toJson()).toList(growable: false),
   };
 
   /// Кандидаты URL в порядке приоритета: основной GitHub URL → зеркала из

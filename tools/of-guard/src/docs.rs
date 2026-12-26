@@ -91,6 +91,8 @@ pub fn run(root: &Path) -> i32 {
             "omniforge_update.json",
             "auto-latest",
             "refs/heads/updates",
+            "refs/heads/dist",
+            "--cdn-dir",
             "ANDROID_KEYSTORE_BASE64",
             "generate_update_manifest.mjs",
             "SHA256SUMS.txt",

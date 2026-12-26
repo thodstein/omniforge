@@ -140,6 +140,22 @@ void main() {
         'https://ghfile.geekertao.top/{url}',
       ]);
     });
+
+    test(
+      'CDN-адреса ветки dist: jsDelivr → raw.githack → raw.githubusercontent',
+      () {
+        final urls = AppConfig.cdnUrlsFor('OmniForge-windows-x64.zip');
+        expect(urls, <String>[
+          'https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip',
+          'https://raw.githack.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip',
+          'https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip',
+        ]);
+        expect(
+          AppConfig.cdnUrlsFor('a b.bin').every((u) => !u.contains(' ')),
+          isTrue,
+        );
+      },
+    );
   });
 
   group('UpdateManifest / UpdateAsset', () {
@@ -576,6 +592,198 @@ void main() {
       expect(outcome.sourceUrl, primary);
       expect(outcome.usedMirror, isFalse);
       expect(installer.receivedBytes.single, bytes);
+    });
+
+    test('chunked-ассет: части скачиваются из CDN с фолбэком, собираются и проверяются по SHA-256', () async {
+      final part1 = utf8.encode('FIRST-PART-' * 100);
+      final part2 = utf8.encode('SECOND-PART-' * 120);
+      final whole = <int>[...part1, ...part2];
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'android': <String, Object?>{
+              'file_name': 'OmniForge-android-universal.apk',
+              'size': whole.length,
+              'sha256': sha256.convert(whole).toString(),
+              'url': 'https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk',
+              'mirrors': <String>[
+                'https://gh-proxy.com/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk',
+              ],
+              'parts': <Map<String, Object?>>[
+                <String, Object?>{
+                  'file_name': 'OmniForge-android-universal.apk.part01',
+                  'size': part1.length,
+                  'sha256': sha256.convert(part1).toString(),
+                  'urls': <String>[
+                    'https://cdn.example/part01',
+                    'https://cdn2.example/part01',
+                  ],
+                },
+                <String, Object?>{
+                  'file_name': 'OmniForge-android-universal.apk.part02',
+                  'size': part2.length,
+                  'sha256': sha256.convert(part2).toString(),
+                  'urls': <String>['https://cdn.example/part02'],
+                },
+              ],
+            },
+          },
+        ),
+      );
+      final asset = manifest.assets['android']!;
+      expect(asset.isChunked, isTrue);
+      expect(asset.parts, hasLength(2));
+      expect(
+        asset.parts.first.fileName,
+        'OmniForge-android-universal.apk.part01',
+      );
+      expect(asset.parts.first.urls, contains('https://cdn.example/part01'));
+      expect(asset.toJson()['parts'], isA<List<Object?>>());
+
+      final hits = <String>[];
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        hits.add(url);
+        if (url == 'https://cdn.example/part01') {
+          return http.Response('broken', 503);
+        }
+        if (url == 'https://cdn2.example/part01') {
+          return http.Response.bytes(part1, 200);
+        }
+        if (url == 'https://cdn.example/part02') {
+          return http.Response.bytes(part2, 200);
+        }
+        return http.Response('', 404);
+      });
+      final installer = _FakeInstaller();
+      final progress = <int>[];
+      final outcome =
+          await serviceWith(
+            client,
+            installer: installer,
+            platformKey: 'android',
+          ).downloadAndInstall(
+            manifest,
+            onProgress: (received, total) {
+              progress.add(received);
+              expect(total, whole.length);
+            },
+          );
+      expect(outcome.usedMirror, isTrue);
+      expect(outcome.sourceUrl, 'cdn:2 part(s)');
+      expect(outcome.install.installed, isTrue);
+      expect(installer.receivedBytes.single, whole);
+      expect(
+        installer.receivedPaths.single,
+        endsWith('OmniForge-android-universal.apk'),
+      );
+      // Прогресс монотонно растёт от размера первой части до общего размера.
+      expect(progress, isNotEmpty);
+      expect(progress.last, whole.length);
+      expect(
+        hits,
+        containsAllInOrder(<String>[
+          'https://cdn.example/part01',
+          'https://cdn2.example/part01',
+          'https://cdn.example/part02',
+        ]),
+      );
+      // Временные части и собранный файл удалены после установки.
+      final leftovers = sandbox
+          .listSync()
+          .whereType<File>()
+          .where((f) => p.basename(f.path).startsWith('omni_'))
+          .toList();
+      expect(leftovers, isEmpty);
+    });
+
+    test(
+      'chunked-ассет: несовпадение SHA-256 части на всех CDN → ошибка',
+      () async {
+        final part = utf8.encode('PART-DATA-0123456789');
+        final manifest = UpdateManifest.fromJson(
+          _manifest(
+            assets: <String, Object?>{
+              'windows': <String, Object?>{
+                'file_name': 'big.zip',
+                'size': part.length,
+                'sha256': sha256.convert(part).toString(),
+                'url': 'https://github.com/thodstein/omniforge/releases/download/auto-latest/big.zip',
+                'parts': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'file_name': 'big.zip.part01',
+                    'size': part.length,
+                    'sha256': 'f' * 64,
+                    'urls': <String>['https://cdn.example/part01'],
+                  },
+                ],
+              },
+            },
+          ),
+        );
+        final client = MockClient((request) async {
+          if (request.url.toString() == 'https://cdn.example/part01') {
+            return http.Response.bytes(part, 200);
+          }
+          return http.Response('', 404);
+        });
+        await expectLater(
+          serviceWith(client).downloadAndInstall(manifest),
+          throwsA(
+            isA<UpdateException>().having(
+              (e) => e.message,
+              'message',
+              contains('часть big.zip.part01'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('chunked-ассет: части валидны, но итоговый SHA-256 не совпал → ошибка сборки', () async {
+      final part = utf8.encode('PART-DATA-0123456789');
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': <String, Object?>{
+              'file_name': 'big.zip',
+              'size': part.length,
+              'sha256': '0' * 64,
+              'url': 'https://github.com/thodstein/omniforge/releases/download/auto-latest/big.zip',
+              'parts': <Map<String, Object?>>[
+                <String, Object?>{
+                  'file_name': 'big.zip.part01',
+                  'size': part.length,
+                  'sha256': sha256.convert(part).toString(),
+                  'urls': <String>['https://cdn.example/part01'],
+                },
+              ],
+            },
+          },
+        ),
+      );
+      final client = MockClient((request) async {
+        if (request.url.toString() == 'https://cdn.example/part01') {
+          return http.Response.bytes(part, 200);
+        }
+        return http.Response('', 404);
+      });
+      await expectLater(
+        serviceWith(client).downloadAndInstall(manifest),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('собранного файла'),
+          ),
+        ),
+      );
+      final leftovers = sandbox
+          .listSync()
+          .whereType<File>()
+          .where((f) => p.basename(f.path).startsWith('omni_'))
+          .toList();
+      expect(leftovers, isEmpty);
     });
   });
 }

@@ -16,7 +16,8 @@
 
 ## updates
 
-- 2026-12-26 · **updates** — Схема обновлений по кнопке взята из OmniCinema (`docs/08_UPDATES_AND_VPN.md`, `scripts/generate_update_manifest.mjs`, `lib/features/updates/`): манифест `omniforge_update.json` в Release + ветка `updates`, зеркала через шаблон `{url}`, SHA-256 + size. Рабочие зеркала (HEAD 200, размер совпадает, проверено 2026-12-26): `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`, резерв `v6.gh-proxy.com`; `ghfast.top` не резолвится (DNS) и исключён. Манифест с зеркал: jsDelivr `@updates` и raw `updates` — 200. (docs/08_UPDATES.md §8)
+- 2026-12-26 · **updates** — CDN-зеркало без VPN: ветка `dist` содержит целые файлы ≤ 19 МиБ и части APK по 18 МиБ (`parts[]` в манифесте format 2); части/файлы отдаются через jsDelivr (лимит 20 МиБ: 17 МиБ — 200, 24 МиБ — 403), raw.githack и raw.githubusercontent (оба работают и для 24 МиБ, range 206). Публичные gh-прокси из этого региона для больших файлов деградируют (HEAD 200, но загрузка ~17 КБ и обрыв) — оставлены резервом. Клиент: `UpdateService._downloadChunked` (фолбэк между CDN, SHA-256 каждой части + итогового файла). (docs/08_UPDATES.md §8)
+- 2026-12-26 · **updates** — Схема обновлений по кнопке взята из OmniCinema (`docs/08_UPDATES_AND_VPN.md`, `scripts/generate_update_manifest.mjs`, `lib/features/updates/`): манифест `omniforge_update.json` в Release + ветка `updates`, SHA-256 + size. Шаблоны gh-прокси по умолчанию: `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top` (`ghfast.top` не резолвится — исключён). (docs/08_UPDATES.md §8)
 
 ## ci
 

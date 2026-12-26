@@ -114,10 +114,12 @@
 - Источники манифеста: `cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` →
   `raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json` → Releases
   (`auto-latest/omniforge_update.json`, `latest/omniforge_update.json`); опрашиваются параллельно, берётся самый свежий.
-- Файлы: основной URL GitHub Releases + зеркала из манифеста + шаблоны `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`,
+- Файлы: основной URL GitHub Releases → зеркала из манифеста (CDN-ветка `dist`: jsDelivr для файлов ≤ 19 МиБ, части
+  APK по 18 МиБ, raw.githack и raw.githubusercontent) → gh-прокси `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`,
   `ghfile.geekertao.top`
   (переопределяются `UPDATE_MIRROR_TEMPLATES` / `--dart-define=OMNIFORGE_UPDATE_MIRROR_TEMPLATES`).
-- Целостность: `size` + `sha256` каждого ассета; при ошибке — следующее зеркало. Формат и логика — `docs/08_UPDATES.md`.
+- Целостность: `size` + `sha256` каждого ассета (и каждой части в `parts[]`); при ошибке — следующее зеркало. Формат и
+  логика — `docs/08_UPDATES.md`.
 
 ## 7. Инструменты агента (`.opencode/`)
 

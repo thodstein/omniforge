@@ -30,7 +30,9 @@ description: "Релиз и обновления OmniForge: версиониро
   `publish=true` по умолчанию).
 - Job'ы: `meta` (версия/build), `guards` (`of-guard all`, синтаксис плагинов, prettier), `flutter-test` (format/analyze/
   test), `android` (подпись из секретов, universal + split APK, `apksigner verify`), `windows` (release + zip + движки),
-  `publish` (Release + `omniforge_update.json` + `SHA256SUMS.txt` + ветка `updates` + purge jsDelivr).
+  `publish` (Release + `omniforge_update.json` format 2 + `SHA256SUMS.txt` + ветка `updates` с манифестом + ветка
+  `dist` с CDN-файлами и частями APK по 18 МиБ + purge jsDelivr). Манифест: файлы ≤ 19 МиБ — целиком в `dist` с
+  CDN-зеркалами (jsDelivr → raw.githack → raw.githubusercontent), большие файлы — `parts[]` с SHA-256 каждой части.
 - Ветка `auto-latest` — rolling prerelease для `main` и ручного запуска; тег `vX.Y.Z` — стабильный Release (`--latest`).
 - Секреты Android: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
   `ANDROID_KEY_PASSWORD`; локальный бэкап ключа — `C:\Users\thods\.config\omniforge\` (вне git). Без постоянного ключа
