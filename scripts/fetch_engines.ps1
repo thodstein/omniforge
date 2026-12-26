@@ -495,32 +495,30 @@ $modelSpecs = @(
          "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx",
          "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
        ) },
-    @{ Name = "cyrillic_PP-OCRv4_rec_infer.onnx";    Key = "model_cyrillic_v4_rec";
+    @{ Name = "cyrillic_PP-OCRv3_rec_infer.onnx";    Key = "model_cyrillic_v3_rec";
        Urls = @(
-         "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/cyrillic_PP-OCRv4_rec_infer.onnx",
-         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx",
-         "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/cyrillic_PP-OCRv4_rec_infer.onnx"
+         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx"
        ) },
     @{ Name = "en_PP-OCRv4_rec_infer.onnx";          Key = "model_en_v4_rec";
        Urls = @(
-         "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/en_PP-OCRv3_rec_infer.onnx",
-         "https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ch_PP-OCRv4_rec_infer.onnx"
+         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx"
        ) },
     @{ Name = "slanet_plus.onnx";                    Key = "model_slanet_plus";
        Urls = @(
-         "https://huggingface.co/SWHL/RapidOCR/resolve/main/slanet_plus.onnx",
-         "https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/slanet_plus.onnx"
+         "https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx"
        ) },
     @{ Name = "cyrillic_dict.txt";                   Key = "dict_cyrillic";
        Urls = @(
-         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt",
-         "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr_paddle/models/cyrillic_dict.txt"
+         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt"
+       ) },
+    @{ Name = "en_dict.txt";                         Key = "dict_en";
+       Urls = @(
+         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt"
        ) },
     @{ Name = "ppocr_keys_v1.txt";                   Key = "dict_ppocr_keys";
        Urls = @(
          "https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ppocr_keys_v1.txt",
-         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/ch_PP-OCRv4_rec_mobile/ppocr_keys_v1.txt",
-         "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr_paddle/models/ppocr_keys_v1.txt"
+         "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/ch_PP-OCRv4_rec_mobile/ppocr_keys_v1.txt"
        ) }
 )
 

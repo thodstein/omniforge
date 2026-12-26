@@ -52,13 +52,15 @@
     `onnxruntime.dll`, модели в `engines/models/`), `whisper-cli.exe` (b5907), модель Whisper `ggml-small-q5_1.bin`
     (190 085 487 байт) в `models/whisper/`;
   - загружены ONNX-модели в `models/`: `ch_PP-OCRv4_det_infer.onnx`, `ch_ppocr_mobile_v2.0_cls_infer.onnx`,
-    `cyrillic_PP-OCRv4_rec_infer.onnx` (фактически cyrillic PP-OCRv3 mobile из `ml-resources/RapidOCR` — уточнить на
-    этапе 4), `en_PP-OCRv4_rec_infer.onnx` (фактически `ch_PP-OCRv4_rec` из `ph99/rapidocr-ppocrv4-mobile` — заменить
-    на английскую модель этапе 4), словари `cyrillic_dict.txt`, `ppocr_keys_v1.txt`;
-  - **не установлены**: `ddjvu.exe` (SourceForge 404 — зеркало/альтернатива на этапе 5), `slanet_plus.onnx`
-    (нет в доступных HF-репозиториях — этап 4), LibreOffice (опционально, этап 5).
+    `cyrillic_PP-OCRv3_rec_infer.onnx` (ml-resources/RapidOCR, onnx), `en_PP-OCRv4_rec_infer.onnx`
+    (ml-resources/RapidOCR, onnx), `slanet_plus.onnx` (opticsWolf/slanet-plus-onnx), словари `cyrillic_dict.txt`,
+    `en_dict.txt`, `ppocr_keys_v1.txt`;
+  - **не установлены**: `ddjvu.exe` (SourceForge 404 — зеркало/альтернатива на этапе 5), LibreOffice
+    (опционально, этап 5);
   - SHA-256 и источники зафиксированы в `scripts/engines.lock.json`.
-- `scripts/fetch_android_models.sh` создан (не запускался: ассеты Android-моделей подключаются на этапе 4).
+- `scripts/fetch_android_models.sh` создан и проверен (`--reuse-local --update-lock` → 8 файлов, 28 МБ в
+  `android/app/src/main/assets/models/`, `manifest.json`, `models.sha256`; каталог ассетов git-ignored).
+- `scripts/fetch_engines.ps1` (verify-режим) подтвердил SHA-256 всех 17 записей `engines.lock.json`, включая новые модели.
 
 **Flutter-приложение (Этап 1)**
 
@@ -100,17 +102,26 @@
 
 **Проверки (локально, 2026-12-26)**
 
-| Проверка             | Команда                                                                                                      | Результат                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| Guard CLI            | `node scripts/of-guard.mjs all`                                                                              | PASS (6/6: structure, no-python, stubs, secrets, skills, docs) |
-| Синтаксис плагинов   | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                              | PASS (3/3)                                                     |
-| Prettier             | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md` | PASS                                                           |
-| Форматирование Dart  | `dart format lib test --output=none --set-exit-if-changed`                                                   | PASS                                                           |
-| Статический анализ   | `flutter analyze --no-pub`                                                                                   | PASS (No issues found)                                         |
-| Тесты                | `flutter test --no-pub`                                                                                      | PASS (93/93)                                                   |
-| Windows release      | `flutter build windows --release`                                                                            | см. журнал CI/локальный результат ниже                         |
-| Android release      | `flutter build apk --release` (локально/CI)                                                                  | см. журнал CI                                                  |
-| CI `Build & Release` | `gh run list -R thodstein/omniforge`                                                                         | см. журнал CI                                                  |
+| Проверка              | Команда                                                                                                      | Результат                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guard CLI             | `node scripts/of-guard.mjs all`                                                                              | PASS (6/6: structure, no-python, stubs, secrets, skills, docs)                                                                                                                           |
+| Синтаксис плагинов    | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                              | PASS (3/3)                                                                                                                                                                               |
+| Prettier              | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md` | PASS                                                                                                                                                                                     |
+| Форматирование Dart   | `dart format lib test --output=none --set-exit-if-changed`                                                   | PASS                                                                                                                                                                                     |
+| Статический анализ    | `flutter analyze --no-pub`                                                                                   | PASS (No issues found)                                                                                                                                                                   |
+| Тесты                 | `flutter test --no-pub`                                                                                      | PASS (93/93)                                                                                                                                                                             |
+| Windows release       | `flutter build windows --release`                                                                            | PASS (68,9 с; `Release\omniforge.exe`, `sqlcipher4.dll`, плагины)                                                                                                                        |
+| Smoketest Windows exe | запуск `omniforge.exe` 6 с                                                                                   | PASS: процесс жив; создана зашифрованная `%APPDATA%\com.thodstein\omniforge\omniforge\omniforge.sqlite` (90 112 Б, заголовок не `SQLite format 3`), записан `flutter_secure_storage.dat` |
+| Android debug APK     | `flutter build apk --debug --no-pub`                                                                         | см. журнал CI/локально                                                                                                                                                                   |
+| CI `Build & Release`  | `gh run list -R thodstein/omniforge`                                                                         | см. журнал CI                                                                                                                                                                            |
+
+**Локальные патчи Windows-плагинов (в `packages/`, через `dependency_overrides`)**
+
+- `flutter_secure_storage_windows 4.2.2`: upstream требует ATL (`atlstr.h`), которого нет в VS Build Tools 2022 →
+  `CA2W/CW2A` заменены на `MultiByteToWideChar/WideCharToMultiByte` (`OMNIFORGE_PATCH.md`).
+- `local_auth_windows 2.0.2`: в VS 2026 на GitHub `windows-latest` `<experimental/coroutine>` + `/await` даёт ошибку
+  C2338 → добавлен макрос `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` в `CMakeLists.txt`.
+- Вендорные копии лежат в `packages/` (лицензии сохранены), подключены через `dependency_overrides` в `pubspec.yaml`.
 
 ### Чек-лист Этапа 1 (`AGENT_PLAYBOOK.md` §5)
 

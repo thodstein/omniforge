@@ -53,6 +53,8 @@ app.*.map.json
 *.tmp
 temp_out.txt
 temp_err.txt
+# Android assets моделей генерируются scripts/fetch_android_models.sh
+/android/app/src/main/assets/models/
 
 # Secrets and local env
 .env

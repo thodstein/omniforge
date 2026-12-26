@@ -34,12 +34,16 @@ log_ok()   { echo -e "  ${CLR_GREEN}[OK] $1${CLR_RESET}"; }
 log_warn() { echo -e "  ${CLR_YELLOW}[WARN] $1${CLR_RESET}"; }
 log_err()  { echo -e "  ${CLR_RED}[ERR] $1${CLR_RESET}"; }
 
-for cmd in curl unzip; do
-  if ! command -v "$cmd" &> /dev/null; then
-    log_err "Требуемая утилита '$cmd' не найдена в PATH."
+if [ "$REUSE_LOCAL" = false ]; then
+  if ! command -v curl &> /dev/null; then
+    log_err "Требуемая утилита 'curl' не найдена в PATH."
     exit 1
   fi
-done
+fi
+if [ "$WITH_OPENCV" = true ] && ! command -v unzip &> /dev/null; then
+  log_err "Для --with-opencv требуется утилита 'unzip' в PATH."
+  exit 1
+fi
 
 if command -v sha256sum &> /dev/null; then
   SHA_CMD="sha256sum"
@@ -57,10 +61,11 @@ log_step "Подготовка ONNX-моделей PP-OCRv4 для Android ас�
 MODELS=(
   "ch_PP-OCRv4_det_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
   "ch_ppocr_mobile_v2.0_cls_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
-  "cyrillic_PP-OCRv4_rec_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/cyrillic_PP-OCRv4_rec_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/cyrillic_PP-OCRv4_rec_infer.onnx"
-  "en_PP-OCRv4_rec_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/en_PP-OCRv3_rec_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/en_PP-OCRv3_rec_infer.onnx"
-  "slanet_plus.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/slanet_plus.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/slanet_plus.onnx"
-  "cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt|https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr_paddle/models/cyrillic_dict.txt"
+  "cyrillic_PP-OCRv3_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx"
+  "en_PP-OCRv4_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx"
+  "slanet_plus.onnx|https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx|https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx"
+  "cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt"
+  "en_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt"
   "ppocr_keys_v1.txt|https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ppocr_keys_v1.txt|https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr_paddle/models/ppocr_keys_v1.txt"
 )
 
@@ -114,8 +119,8 @@ cat > "${MANIFEST_FILE}" << 'EOF'
   "detection": { "model": "ch_PP-OCRv4_det_infer.onnx", "description": "Text detection backbone (DBNet)" },
   "classifier": { "model": "ch_ppocr_mobile_v2.0_cls_infer.onnx", "description": "Orientation classification (0/180)" },
   "languages": [
-    { "code": "cyrillic", "model": "cyrillic_PP-OCRv4_rec_infer.onnx", "dictionary": "cyrillic_dict.txt", "label": "Russian / Cyrillic" },
-    { "code": "en", "model": "en_PP-OCRv4_rec_infer.onnx", "dictionary": "ppocr_keys_v1.txt", "label": "English / Latin" }
+    { "code": "cyrillic", "model": "cyrillic_PP-OCRv3_rec_infer.onnx", "dictionary": "cyrillic_dict.txt", "label": "Russian / Cyrillic" },
+    { "code": "en", "model": "en_PP-OCRv4_rec_infer.onnx", "dictionary": "en_dict.txt", "label": "English / Latin" }
   ],
   "table_structure": { "model": "slanet_plus.onnx", "description": "Table layout recognition (SLANet+)" }
 }

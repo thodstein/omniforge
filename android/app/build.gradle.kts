@@ -69,6 +69,8 @@ kotlin {
 dependencies {
     // FileProvider для установки APK-обновлений и выдачи файлов Share Intent.
     implementation("androidx.core:core:1.20.0")
+    // AppCompat-темы для BiometricPrompt (local_auth) на Android 8.
+    implementation("androidx.appcompat:appcompat:1.7.1")
 }
 
 flutter {
