@@ -82,6 +82,47 @@ doAngle/numThread`; work-loop stdin/stdout для пакетов (уточняе
 - **UI:** OCR-студия в хабе «Инструменты» (язык RU/EN/смешанный, предобработка, режимы экспорта, превью
   блоков/таблиц, пакетный запуск через `JobQueueService`, состояния загрузки/ошибок).
 
+**Уточнённые решения исследования (2026-12-27):**
+
+- **RapidOCR-json:** установлен v1.1.0 (SHA-256 `616bd43a…`, тот же exe в Umi-OCR 2.1.5; `fetch_engines` тянет
+  старый v0.2.0 — закрепить v1.1.0 + MIT). Два режима: одноразовый `--image_path` и work-loop (JSON-строки
+  stdin `image_path`/`image_base64` → одна JSON-строка, `100`/`101`, ошибки `200–203/299/300`); **EOF stdin не
+  завершает процесс** — обязателен kill дерева, per-request таймаут; `--version` пуст, `--help` содержит
+  `--ensureLogger`/`--GPU`; модели брать из канонического `models/` (`det v4` + `cls` + `rec cyrillic v3` /
+  `en v4`), `maxSideLen=2048/4096`, `--ensureAscii=1 --ensureLogger=0`; PP-OCRv5 rec в v1.1.0 падает
+  `0xC0000409` — не использовать; словари содержат обе азбуки → нужен собственный `ScriptNormalizer` (омоглифы
+  - цифробуквенные вставки) и CER-фикстуры; Umi-OCR плагин `rapidocr.py` — протокол/коды.
+- **Searchable PDF:** Dart `pdf` 3.14 `PdfTextRenderingMode.invisible` (`3 Tr`) + `PdfTtfFont(Roboto)` subset/
+  ToUnicode + `PdfImage.file` JPEG passthrough (`/DCTDecode`) — проверено `mutool -F stext.json`; эталон
+  SnapOtter `ocr_pdf_layer.py` (scale 72/dpi, font `min(h*0.85, w/natural)`, baseline) и Umi PyMuPDF
+  (`insert_text opacity=0`); в `mutool run` JS метода вставки текста нет — строим на Dart `pdf`.
+- **Таблицы/XLSX:** эвристика сетки (проекции линий/bbox OCR, пороги Stirling `RULE_COVERAGE=0.5`, `minRows/Cols=2`,
+  отсев прозы, кроп ячеек с padding/upscale) + контракт `slanet_plus.onnx` (вход `[1,3,488,488]`, выходы
+  `scale_0 [1,40,8]`, `scale_1 [1,40,50]`, 48 токенов metadata `character`; без ORT в Dart — эвристика);
+  XLSX вручную через `archive 4.8` + `xml 7.4` (пакет `excel` конфликтует по версиям), CSV RFC4180 UTF-8 BOM.
+- **Реквизиты:** своих парсеров в донорах нет; вынести валидаторы (`rf_validators.dart`) из `PiiDetector`,
+  добавить ИНН/ОГРН (первая цифра), СНИЛС, КПП (формат `NNNNPPXXX`, без контрольной суммы), БИК `04…`, ключ
+  20-значного счёта по БИК (ЦБ РФ №515: веса `7,1,3` на 23 позициях, РКЦ — разряды 5–6 с ведущим нулём,
+  407/408 — разряды 7–9), даты ISO/русские, номера договоров/актов/приказов/счетов, суммы/НДС/валюты, ООО/АО/ИП
+  и ФИО по якорям; `.omniforge.json` по `INTEGRATION_API.md`.
+- **FTS5/dHash:** FTS5 в SQLCipher-сборке есть (`ENABLE_FTS5`, `SQLITE_DQS=0` → raw SQL в одинарных кавычках),
+  русского стеммера нет (`unicode61 remove_diacritics 2`, prefix `2 3`, нормализация `lower/ё→е`, свои стемы
+  позже); Drift `schemaVersion=2`: `ocr_documents/pages/blocks/entities`, внешний `ocr_fts` + триггеры; dHash 9×8
+  64-бит (ImageToolbox: серый 299/587/114, hamming, sensitivity 0–16 default 6, aspect 8%).
+- **Screen OCR/буфер:** нативный C++ в `windows/runner` — `RegisterHotKey`/`WM_HOTKEY`, `BitBlt`+topmost-оверлей
+  (`WS_POPUP|WS_EX_TOPMOST|WS_EX_LAYERED`), буфер `CF_DIBV5`/`CF_HDROP` + `AddClipboardFormatListener`; Dart —
+  `QrCodec`, OCR, `Clipboard.setData`, temp-wipe; UI хоткеев с ошибкой конфликта. Реальный захват — ручной smoke
+  (`BLOCKED` в CI без интерактивного десктопа).
+- **Android OCR:** OneBox использует LiteRT/`.tflite` и облачную загрузку моделей → только справочник
+  пре/постобработки (det/CTC/180°/кроп); правильный путь — `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`
+  - Kotlin `OcrController` по образцу `PdfToolsController` + те же ONNX-модели из `assets/models` (копировать
+    в `filesDir`), keep-rule R8; пайплайн постобработки/реквизитов — в Dart; CI android-job должен получать модели
+    (`fetch_android_models.sh`), иначе OCR в APK недоступен; runtime на устройстве — `BLOCKED`.
+- **Фикстуры/CER:** синтетические `test/fixtures/ocr/*` (ImageMagick + Roboto; mixed RU/EN, реквизиты, таблица
+  3×4, skew/quality/empty) + `scripts/make_ocr_fixtures.ps1` (UTF-8 BOM) + README; CER = `(S+D+I)/N` по рунам до и
+  после нормализатора; `<100 мс` поиск FTS5 на синтетическом корпусе; `.omniforge.json` — настройка/предупреждение
+  о приватности (пишется рядом в открытом виде).
+
 ### Этап 5 — конвертация, книги, медиа, архивы
 
 - **Матрица конвертаций по мотивам ConvertX (`donors/ConvertX`, AGPL-3.0, `4f74327`/0.20.0):** декларативный
