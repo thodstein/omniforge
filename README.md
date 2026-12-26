@@ -29,7 +29,7 @@
   `omniforge_update.json` и `SHA256SUMS.txt`.
 - Push тега `vX.Y.Z` создаёт стабильный GitHub Release.
 - Манифест обновлений дублируется в ветку `updates` (raw.githubusercontent + jsDelivr); файлы доступны через
-  зеркала-прокси (`gh-proxy.com`, `ghproxy.net`, `ghfast.top`).
+  зеркала-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`).
 
 ## Обновление по кнопке
 

@@ -55,7 +55,8 @@ description: "Релиз и обновления OmniForge: версиониро
 ## Проверка обновления в приложении
 
 «Настройки → Обновления → Проверить обновления»: проверка идёт параллельно по всем источникам манифеста; загрузка —
-по цепочке «GitHub Releases → зеркала из манифеста → шаблоны `gh-proxy.com`, `ghproxy.net`, `ghfast.top`» с проверкой
+по цепочке «GitHub Releases → зеркала из манифеста → шаблоны `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`,
+`ghfile.geekertao.top`» с проверкой
 размера и SHA-256. На Windows файл сохраняется в «Загрузки» и открывается Проводником; на Android — APK передаётся в
 системный установщик через MethodChannel `com.thodstein.omniforge/updater` (FileProvider). Фоновых проверок нет.
 

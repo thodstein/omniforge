@@ -18,7 +18,8 @@ import { join, resolve } from "node:path";
 const DEFAULT_MIRROR_TEMPLATES = [
   "https://gh-proxy.com/{url}",
   "https://ghproxy.net/{url}",
-  "https://ghfast.top/{url}",
+  "https://gh-proxy.org/{url}",
+  "https://ghfile.geekertao.top/{url}",
 ];
 
 // Asset key in omniforge_update.json -> file name inside --dist.

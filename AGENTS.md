@@ -114,7 +114,8 @@
 - Источники манифеста: `cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` →
   `raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json` → Releases
   (`auto-latest/omniforge_update.json`, `latest/omniforge_update.json`); опрашиваются параллельно, берётся самый свежий.
-- Файлы: основной URL GitHub Releases + зеркала из манифеста + шаблоны `gh-proxy.com`, `ghproxy.net`, `ghfast.top`
+- Файлы: основной URL GitHub Releases + зеркала из манифеста + шаблоны `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`,
+  `ghfile.geekertao.top`
   (переопределяются `UPDATE_MIRROR_TEMPLATES` / `--dart-define=OMNIFORGE_UPDATE_MIRROR_TEMPLATES`).
 - Целостность: `size` + `sha256` каждого ассета; при ошибке — следующее зеркало. Формат и логика — `docs/08_UPDATES.md`.
 

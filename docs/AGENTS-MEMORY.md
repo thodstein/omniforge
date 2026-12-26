@@ -16,7 +16,7 @@
 
 ## updates
 
-- 2026-12-26 · **updates** — Схема обновлений по кнопке взята из OmniCinema (`docs/08_UPDATES_AND_VPN.md`, `scripts/generate_update_manifest.mjs`, `lib/features/updates/`): манифест `omniforge_update.json` в Release + ветка `updates`, зеркала `gh-proxy.com`, `ghproxy.net`, `ghfast.top` через шаблон `{url}`, SHA-256 + size. (D:\OmniCinema\scripts\generate_update_manifest.mjs)
+- 2026-12-26 · **updates** — Схема обновлений по кнопке взята из OmniCinema (`docs/08_UPDATES_AND_VPN.md`, `scripts/generate_update_manifest.mjs`, `lib/features/updates/`): манифест `omniforge_update.json` в Release + ветка `updates`, зеркала через шаблон `{url}`, SHA-256 + size. Рабочие зеркала (HEAD 200, размер совпадает, проверено 2026-12-26): `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`, резерв `v6.gh-proxy.com`; `ghfast.top` не резолвится (DNS) и исключён. Манифест с зеркал: jsDelivr `@updates` и raw `updates` — 200. (docs/08_UPDATES.md §8)
 
 ## ci
 

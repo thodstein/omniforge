@@ -50,7 +50,8 @@ class AppConfig {
     return const [
       'https://gh-proxy.com/{url}',
       'https://ghproxy.net/{url}',
-      'https://ghfast.top/{url}',
+      'https://gh-proxy.org/{url}',
+      'https://ghfile.geekertao.top/{url}',
     ];
   }
 
