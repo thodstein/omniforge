@@ -150,9 +150,9 @@ class WindowsOcrEngine implements OcrEngine {
     void Function(double fraction, String? stage)? onProgress,
   }) async {
     cancel?.throwIfCancelled();
-    _ensureAvailable();
     options.validate();
     final bytes = await _validateImage(image, cancel);
+    _ensureAvailable();
     onProgress?.call(0.2, 'Запуск RapidOCR');
     cancel?.throwIfCancelled();
     final stopwatch = Stopwatch()..start();
