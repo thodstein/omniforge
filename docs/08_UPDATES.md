@@ -9,12 +9,16 @@
   установок нет: сеть используется исключительно после нажатия пользователя (инвариант Offline-First). Widget-тест
   подтверждает: до нажатия кнопки — 0 сетевых запросов.
 - **Работает без VPN.** Манифест публикуется в несколько независимых источников, которые опрашиваются **параллельно**
-  (jsDelivr → raw.githubusercontent → GitHub Releases `auto-latest` → `latest`). Файлы скачиваются по цепочке:
+  (raw.githack → raw.githubusercontent → jsDelivr → GitHub Releases `auto-latest` → `latest`). Файлы скачиваются по
+  цепочке:
   1. основной URL GitHub Releases;
-  2. зеркала из манифеста: CDN-ветка `dist` (jsDelivr → raw.githack → raw.githubusercontent, если файл ≤ 19 МиБ)
-     и публичные gh-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top` по шаблону `{url}`);
+  2. зеркала из манифеста: CDN-ветка `dist` (raw.githack → raw.githubusercontent → jsDelivr для файлов ≤ 19 МиБ) и
+     публичные gh-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top` по шаблону `{url}`);
   3. шаблоны зеркал из `AppConfig.mirrorTemplates` (переопределяются `UPDATE_MIRROR_TEMPLATES` /
      `--dart-define=OMNIFORGE_UPDATE_MIRROR_TEMPLATES`).
+     `raw.githack.com` (Cloudflare) отдаёт свежее содержимое веток сразу, тогда как jsDelivr может задерживать обновление
+     branch-alias после force-push — поэтому jsDelivr идёт последним, а несовпадение SHA-256 автоматически переключает
+     клиент на следующего кандидата.
 - **Большие файлы — по частям через CDN.** jsDelivr отдаёт файлы из GitHub-веток до 20 МиБ. Поэтому APK > 19 МиБ
   публикуются в ветке `dist` **частями по 18 МиБ** (`OmniForge-android-universal.apk.part01`, `.part02`, …), каждая
   часть доступна через jsDelivr, raw.githack и raw.githubusercontent. Приложение скачивает части (с фолбэком между
@@ -57,9 +61,9 @@ CDN-ветку `dist` и `SHA256SUMS.txt`:
           "size": 18874368,
           "sha256": "…",
           "urls": [
-            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part01",
             "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part01",
-            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part01"
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part01",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part01"
           ]
         }
       ]
@@ -72,9 +76,9 @@ CDN-ветку `dist` и `SHA256SUMS.txt`:
       "sha256": "…",
       "url": "https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip",
       "mirrors": [
-        "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip",
         "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip",
         "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip",
+        "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip",
         "https://gh-proxy.com/https://github.com/…"
       ]
     }
@@ -92,11 +96,13 @@ CDN-ветку `dist` и `SHA256SUMS.txt`:
 Опрашиваются параллельно, таймаут 8 с на источник, выбирается самый свежий валидный манифест (semver, при равенстве —
 числовой `build`):
 
-1. `https://cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` (CDN; после публикации CI вызывает
-   purge jsDelivr с повторами);
+1. `https://raw.githack.com/thodstein/omniforge/updates/omniforge_update.json` (Cloudflare, свежий контент ветки сразу);
 2. `https://raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json`;
-3. `https://github.com/thodstein/omniforge/releases/download/auto-latest/omniforge_update.json`;
-4. `https://github.com/thodstein/omniforge/releases/latest/download/omniforge_update.json` (работает после появления
+3. `https://cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` (jsDelivr; после публикации CI вызывает
+   purge с повторами, но branch-alias кэш может обновляться с задержкой — устаревший манифест проигрывает более свежему
+   из других источников);
+4. `https://github.com/thodstein/omniforge/releases/download/auto-latest/omniforge_update.json`;
+5. `https://github.com/thodstein/omniforge/releases/latest/download/omniforge_update.json` (работает после появления
    стабильного релиза `vX.Y.Z`).
 
 Переопределение: `--dart-define=OMNIFORGE_UPDATE_MANIFEST_URLS=url1,url2` (через запятую или перевод строки).
@@ -112,7 +118,7 @@ CDN-ветку `dist` и `SHA256SUMS.txt`:
     - обычный ассет — перебор кандидатов URL (основной → зеркала манифеста → шаблоны), потоковая загрузка на диск с
       прогрессом, проверка `size` и `sha256`, передача установщику;
     - chunked-ассет — последовательная загрузка частей с фолбэком `urls` части → `AppConfig.cdnUrlsFor(fileName)`
-      (jsDelivr → raw.githack → raw.githubusercontent), проверка размера и SHA-256 каждой части, склейка в один файл,
+      (raw.githack → raw.githubusercontent → jsDelivr), проверка размера и SHA-256 каждой части, склейка в один файл,
       проверка итогового размера и SHA-256, передача установщику; временные части и сборка удаляются в `finally`.
 - `UpdateController` — состояния `idle → checking → available | upToDate | error; available → downloading → done | error`,
   русские сообщения, прогресс в процентах.
@@ -189,5 +195,12 @@ curl.exe -sI https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-
 | `raw.githubusercontent.com/.../updates/omniforge_update.json` | GET                                       | 200, свежий build                                                                 |
 
 Вывод: публичные gh-прокси из этого региона ненадёжны для больших файлов, поэтому основной «зеркальный» контур без VPN —
-CDN-ветка `dist` (jsDelivr для файлов ≤ 19 МиБ, raw.githack/raw.githubusercontent для любых размеров, включая части APK).
+CDN-ветка `dist` (raw.githack и raw.githubusercontent для любых размеров и частей APK; jsDelivr для файлов ≤ 19 МиБ).
 Список gh-прокси остаётся дополнительным резервом и настраивается через `UPDATE_MIRROR_TEMPLATES`.
+
+**Наблюдение по свежести (релиз `v0.1.0`, build 5):** после публикации тега `raw.githack.com`, `raw.githubusercontent.com`
+и `github.com/.../raw/updates/...` сразу отдавали build 5 (`tag=v0.1.0`), тогда как
+`cdn.jsdelivr.net/gh/...@updates/omniforge_update.json` продолжал отдавать build 4 (`tag=auto-latest`) даже после
+повторного purge (branch-alias кэш jsDelivr обновляется с задержкой). Поэтому порядок источников изменён:
+raw.githack → raw.githubusercontent → jsDelivr; аналогично для файлов/частей `dist` первыми идут raw.githack и
+raw.githubusercontent, jsDelivr — последним (устаревший файл всё равно отсеивается проверкой SHA-256).

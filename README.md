@@ -28,9 +28,10 @@
   split `arm64-v8a`/`armeabi-v7a`) и публикует rolling-prerelease **`auto-latest`** с манифестом
   `omniforge_update.json` и `SHA256SUMS.txt`.
 - Push тега `vX.Y.Z` создаёт стабильный GitHub Release.
-- Манифест обновлений дублируется в ветку `updates` (raw.githubusercontent + jsDelivr), файлы — в CDN-ветку `dist`
-  (jsDelivr для файлов ≤ 19 МиБ; большие APK — частями по 18 МиБ; raw.githack и raw.githubusercontent для любых
-  размеров); публичные gh-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`) — резерв.
+- Манифест обновлений дублируется в ветки `updates` и `dist` (raw.githack + raw.githubusercontent — свежий контент сразу;
+  jsDelivr — дополнительное CDN с возможной задержкой branch-кэша, устаревшее отсеивается по SHA-256); большие APK —
+  частями по 18 МиБ; публичные gh-прокси (`gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`, `ghfile.geekertao.top`) —
+  резерв.
 
 ## Обновление по кнопке
 

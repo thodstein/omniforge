@@ -136,11 +136,13 @@
 
 ### Журнал CI/CD (GitHub Actions, репозиторий `thodstein/omniforge`)
 
-| Run           | Коммит    | Итог                      | Что проверено                                                                                                                                                                                                    |
-| ------------- | --------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `51927888829` | `4229923` | отменён после диагностики | guards PASS; flutter-test: 1 падение (POSIX-цикл теста вывода); windows: ошибка C2338 `local_auth_windows` в VS 2026                                                                                             |
-| `51928571402` | `987ac46` | ✅ success (7м46с)        | guards, flutter-test (ubuntu, 90+ тестов, SQLCipher hooks), android (universal+split APK, apksigner), windows (ZIP), publish: Release `auto-latest` + `omniforge_update.json` + ветка `updates` + purge jsDelivr |
-| `51930015306` | `82cc591` | ✅ success                | повторная полная сборка с обновлёнными зеркалами; манифест в `updates` (build 3, 4 зеркала) — raw 200; jsDelivr в run обновился с задержкой (purge добавлен с ретраями)                                          |
+| Run           | Коммит       | Итог                      | Что проверено                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------- | ------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `51927888829` | `4229923`    | отменён после диагностики | guards PASS; flutter-test: 1 падение (POSIX-цикл теста вывода); windows: ошибка C2338 `local_auth_windows` в VS 2026                                                                                                                                                                                                                                                                 |
+| `51928571402` | `987ac46`    | ✅ success (7м46с)        | guards, flutter-test (ubuntu, 90+ тестов, SQLCipher hooks), android (universal+split APK, apksigner), windows (ZIP), publish: Release `auto-latest` + `omniforge_update.json` + ветка `updates` + purge jsDelivr                                                                                                                                                                     |
+| `51930015306` | `82cc591`    | ✅ success                | повторная полная сборка с обновлёнными зеркалами; манифест в `updates` (build 3, 4 зеркала) — raw 200; jsDelivr в run обновился с задержкой (purge добавлен с ретраями)                                                                                                                                                                                                              |
+| `51932637843` | `3ad8467`    | ✅ success (8м1с)         | манифест format 2 (build 4): `android` — 4 части по 18 МиБ (`parts[]` с SHA-256 и 3 CDN URL), `windows` — 7 зеркал (первое — jsDelivr `@dist`); publish пушит ветки `updates` и `dist`, purge jsDelivr манифеста и файлов `dist`                                                                                                                                                     |
+| `51933647181` | тег `v0.1.0` | ✅ success (7м51с)        | стабильный Release `v0.1.0` (`Latest`): все ассеты + манифест; `updates` → build 5 (tag `v0.1.0`, format 2, 4 части APK), `dist` обновлён; `releases/latest/download/omniforge_update.json` — 200. Выявлено отставание jsDelivr branch-alias (`@updates` отдавал build 4 при свежих raw/raw.githack/github raw → build 5) → порядок источников изменён: raw.githack → raw → jsDelivr |
 
 **Проверка релиза `auto-latest` (run 51928571402/51930015306):** ассеты `OmniForge-android-universal.apk` (70,1 МБ),
 `OmniForge-android-arm64-v8a.apk` (24,6 МБ), `OmniForge-android-armeabi-v7a.apk` (21,4 МБ),
@@ -153,3 +155,12 @@ raw.githack и raw.githubusercontent отдают 24 МиБ; публичные 
 клиент `_downloadChunked` качает части с фолбэком jsDelivr → raw.githack → raw.githubusercontent, проверяет каждую
 часть и итоговый SHA-256. Покрыто тестами `UpdateService.downloadAndInstall` (chunked: фолбэк, ошибка части, ошибка
 сборки, очистка temp).
+
+**Фактическая проверка загрузки без VPN (run 51932637843, build 4):**
+
+| Файл                                                    | Источник                                                 | Результат                                          |
+| ------------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------- |
+| `OmniForge-windows-x64.zip` (15 326 433 Б)              | `cdn.jsdelivr.net/gh/thodstein/omniforge@dist/...`       | PASS: 4,0 с, размер и SHA-256 совпали с манифестом |
+| `OmniForge-android-universal.apk.part01` (18 874 368 Б) | `cdn.jsdelivr.net/gh/thodstein/omniforge@dist/...part01` | PASS: 10,4 с, размер и SHA-256 совпали             |
+| `OmniForge-android-universal.apk.part04` (13 556 657 Б) | `raw.githack.com/thodstein/omniforge/dist/...part04`     | PASS: 8,8 с, размер и SHA-256 совпали              |
+| `omniforge_update.json`                                 | jsDelivr `@updates` и raw `updates`                      | PASS: оба отдают build 4 (format 2)                |

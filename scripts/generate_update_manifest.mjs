@@ -104,17 +104,18 @@ if (cdnDir) mkdirSync(cdnDir, { recursive: true });
 const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
 const encodePath = (name) => encodeURIComponent(name);
 
-/** CDN URLs for a file stored in the `dist` branch (jsDelivr → raw.githack → raw.githubusercontent). */
+// CDN URLs for a file/part in the `dist` branch: raw.githack (fresh branch content) →
+// raw.githubusercontent → jsDelivr (≤ 20 MiB, branch-alias cache may lag behind force-pushes,
+// so it is tried last; the app verifies SHA-256 and falls back on mismatch).
 function cdnUrlsFor(fileName, size) {
   const encoded = encodePath(fileName);
-  const urls = [];
+  const urls = [
+    `https://raw.githack.com/${repo}/${cdnBranch}/${encoded}`,
+    `https://raw.githubusercontent.com/${repo}/${cdnBranch}/${encoded}`,
+  ];
   if (size <= CDN_PART_THRESHOLD) {
     urls.push(`https://cdn.jsdelivr.net/gh/${repo}@${cdnBranch}/${encoded}`);
   }
-  urls.push(`https://raw.githack.com/${repo}/${cdnBranch}/${encoded}`);
-  urls.push(
-    `https://raw.githubusercontent.com/${repo}/${cdnBranch}/${encoded}`,
-  );
   return urls;
 }
 

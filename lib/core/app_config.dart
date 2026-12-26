@@ -14,13 +14,18 @@ class AppConfig {
   /// Ветка-зеркало CDN: целые файлы ≤ 19 МиБ и части больших файлов (jsDelivr/raw.githack/raw).
   static const String cdnBranch = 'dist';
 
-  /// CDN-кандидаты для файла/части из ветки [cdnBranch] (jsDelivr → raw.githack → raw.githubusercontent).
+  /// CDN-кандидаты для файла/части из ветки [cdnBranch]:
+  /// raw.githack → raw.githubusercontent → jsDelivr.
+  ///
+  /// raw.githack отдаёт свежее содержимое ветки сразу, а jsDelivr может некоторое
+  /// время отдавать закэшированный branch alias (устаревший файл отсеивается по
+  /// SHA-256, и клиент переходит к следующему кандидату).
   static List<String> cdnUrlsFor(String fileName) {
     final encoded = Uri.encodeComponent(fileName);
     return <String>[
-      'https://cdn.jsdelivr.net/gh/$repoSlug@$cdnBranch/$encoded',
       'https://raw.githack.com/$repoSlug/$cdnBranch/$encoded',
       'https://raw.githubusercontent.com/$repoSlug/$cdnBranch/$encoded',
+      'https://cdn.jsdelivr.net/gh/$repoSlug@$cdnBranch/$encoded',
     ];
   }
 
@@ -48,8 +53,12 @@ class AppConfig {
       return _splitList(_manifestUrlsDefine);
     }
     return [
-      'https://cdn.jsdelivr.net/gh/$repoSlug@$updateMirrorBranch/$updateManifestName',
+      // raw.githack (Cloudflare) отдаёт свежий контент ветки сразу; jsDelivr кэширует
+      // branch-alias дольше, поэтому оставлен дополнительным источником (клиент выбирает
+      // самый свежий манифест из всех ответивших).
+      'https://raw.githack.com/$repoSlug/$updateMirrorBranch/$updateManifestName',
       'https://raw.githubusercontent.com/$repoSlug/$updateMirrorBranch/$updateManifestName',
+      'https://cdn.jsdelivr.net/gh/$repoSlug@$updateMirrorBranch/$updateManifestName',
       'https://github.com/$repoSlug/releases/download/auto-latest/$updateManifestName',
       'https://github.com/$repoSlug/releases/latest/download/$updateManifestName',
     ];

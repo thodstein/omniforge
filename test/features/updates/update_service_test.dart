@@ -103,18 +103,15 @@ void main() {
   group('AppConfig', () {
     test('источники манифеста и зеркала по умолчанию соответствуют docs/08_UPDATES.md', () {
       final urls = AppConfig.manifestUrls;
+      // raw.githack и raw.githubusercontent — первыми (свежий контент ветки updates сразу).
+      expect(urls.take(2).toList(), <String>[
+        'https://raw.githack.com/thodstein/omniforge/updates/omniforge_update.json',
+        'https://raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json',
+      ]);
       expect(
         urls.any(
           (u) => u.startsWith(
             'https://cdn.jsdelivr.net/gh/thodstein/omniforge@updates/',
-          ),
-        ),
-        isTrue,
-      );
-      expect(
-        urls.any(
-          (u) => u.startsWith(
-            'https://raw.githubusercontent.com/thodstein/omniforge/updates/',
           ),
         ),
         isTrue,
@@ -142,13 +139,13 @@ void main() {
     });
 
     test(
-      'CDN-адреса ветки dist: jsDelivr → raw.githack → raw.githubusercontent',
+      'CDN-адреса ветки dist: raw.githack → raw.githubusercontent → jsDelivr',
       () {
         final urls = AppConfig.cdnUrlsFor('OmniForge-windows-x64.zip');
         expect(urls, <String>[
-          'https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip',
           'https://raw.githack.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip',
           'https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip',
+          'https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip',
         ]);
         expect(
           AppConfig.cdnUrlsFor('a b.bin').every((u) => !u.contains(' ')),

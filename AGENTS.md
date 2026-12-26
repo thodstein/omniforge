@@ -111,8 +111,9 @@
 ## 6. Обновления по кнопке и зеркала
 
 - Кнопка «Проверить обновления» в «Настройки → Обновления» (все версии: Windows, Android). Проверка — только по клику.
-- Источники манифеста: `cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` →
-  `raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json` → Releases
+- Источники манифеста: `raw.githack.com/thodstein/omniforge/updates/omniforge_update.json` →
+  `raw.githubusercontent.com/thodstein/omniforge/updates/omniforge_update.json` →
+  `cdn.jsdelivr.net/gh/thodstein/omniforge@updates/omniforge_update.json` → Releases
   (`auto-latest/omniforge_update.json`, `latest/omniforge_update.json`); опрашиваются параллельно, берётся самый свежий.
 - Файлы: основной URL GitHub Releases → зеркала из манифеста (CDN-ветка `dist`: jsDelivr для файлов ≤ 19 МиБ, части
   APK по 18 МиБ, raw.githack и raw.githubusercontent) → gh-прокси `gh-proxy.com`, `ghproxy.net`, `gh-proxy.org`,
