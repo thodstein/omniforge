@@ -92,7 +92,8 @@ Dev-зависимости: `flutter_test`, `flutter_lints 6.0.0`, `drift_dev 2.
 ## 4. Схема БД Drift (`lib/core/storage/app_database.dart`)
 
 SQLite + SQLCipher (ключ генерируется CSPRNG и хранится в `flutter_secure_storage`; при недоступности шифрованного
-провайдера БД не открывается в продакшене — только явный dev-режим). `schemaVersion = 1`.
+провайдера БД не открывается в продакшене — только явный dev-режим). `schemaVersion = 2` (v1→v2: таблицы OCR и
+внешний FTS5-индекс; миграция проверена на зашифрованном файле в `test/core/database_test.dart`).
 
 | Таблица                | Колонки                                                                                                                                                                                                                                                                                                                                                                | Назначение                                                                                   |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -101,12 +102,21 @@ SQLite + SQLCipher (ключ генерируется CSPRNG и хранится
 | `compression_profiles` | `id TEXT PK`, `name TEXT`, `kind TEXT` (pdf/image/video/audio), `params_json TEXT`, `is_builtin BOOL`, `created_at INT`                                                                                                                                                                                                                                                | Профили сжатия (Screen/Office/Print, «до X МБ», видео 2-pass)                                |
 | `jobs`                 | `id TEXT PK`, `kind TEXT`, `pipeline_id TEXT NULL`, `status TEXT` (queued/running/paused/done/failed/cancelled), `priority INT`, `progress REAL`, `stage TEXT NULL`, `input_json TEXT`, `output_json TEXT NULL`, `error TEXT NULL`, `created_at INT`, `started_at INT NULL`, `finished_at INT NULL`, `duration_ms INT NULL`, `bytes_in INT NULL`, `bytes_out INT NULL` | Очередь и журнал задач                                                                       |
 | `job_logs`             | `id INTEGER PK AUTOINCREMENT`, `job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE`, `level TEXT`, `message TEXT`, `created_at INT`                                                                                                                                                                                                                                     | Структурированные логи задач (ротация — 5×10 МБ в файлах + БД)                               |
-| `file_hash_cache`      | `path TEXT PK`, `size INT`, `mtime_ms INT`, `sha256 TEXT`, `phash TEXT NULL`, `updated_at INT`                                                                                                                                                                                                                                                                         | LRU-кэш SHA-256 (и dHash на этапе 4), инвалидация по size/mtime                              |
+| `file_hash_cache`      | `path TEXT PK`, `size INT`, `mtime_ms INT`, `sha256 TEXT`, `phash TEXT NULL`, `updated_at INT`                                                                                                                                                                                                                                                                         | LRU-кэш SHA-256 и dHash (этап 4), инвалидация по size/mtime                                  |
+| `ocr_documents`        | `id INTEGER PK AUTOINCREMENT`, `path TEXT UNIQUE`, `sha256 TEXT NULL`, `title TEXT NULL`, `mime TEXT NULL`, `engine TEXT NULL`, `language TEXT NULL`, `page_count INT DEFAULT 0`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`, `created_at INT`, `updated_at INT`                                                                                            | Проиндексированные OCR-документы (полный и нормализованный текст для FTS5)                   |
+| `ocr_pages`            | `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `width INT`, `height INT`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`; PK `(doc_id, page_no)`                                                                                                                                                                                   | Страницы OCR-документа                                                                       |
+| `ocr_blocks`           | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `line_no INT`, `x0/y0/x1/y1 REAL`, `text TEXT`, `score REAL DEFAULT 0`                                                                                                                                                                                      | Строки/блоки OCR с координатами исходного изображения                                        |
+| `ocr_entities`         | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT NULL`, `kind TEXT`, `value TEXT`, `normalized TEXT NULL`, `context TEXT NULL`, `confidence REAL NULL`                                                                                                                                                         | Извлечённые реквизиты (`inn`, `kpp`, `bik`, `account`, `date`, `amount`, `org`, `fio`, …)    |
 | `watch_folders`        | `id TEXT PK`, `source_dir TEXT`, `extension_filter TEXT`, `pipeline_id TEXT REFERENCES pipelines(id)`, `dest_dir TEXT`, `settle_ms INT DEFAULT 1500`, `enabled BOOL`, `last_event_at INT NULL`                                                                                                                                                                         | Правила горячих папок (этап 6–7)                                                             |
 | `secure_cards`         | `id TEXT PK`, `title TEXT`, `kind TEXT`, `fields_enc BLOB`, `created_at INT`, `updated_at INT`                                                                                                                                                                                                                                                                         | Карточки реквизитов (шифруются AES-GCM ключом из secure storage; доступ после биометрии/PIN) |
 | `audit_log`            | `id INTEGER PK AUTOINCREMENT`, `ts INT`, `interface TEXT` (REST/CLI/INTENT/UI), `client TEXT`, `operation TEXT`, `paths TEXT`, `status TEXT`                                                                                                                                                                                                                           | Локальный аудит внешних вызовов (интеграционный слой)                                        |
 
-Индексы: `jobs(status, priority)`, `jobs(created_at)`, `job_logs(job_id)`, `watch_folders(enabled)`.
+Индексы: `jobs(status, priority)`, `jobs(created_at)`, `job_logs(job_id)`, `watch_folders(enabled)`,
+`ocr_documents(sha256)`, `ocr_blocks(doc_id, page_no)`, `ocr_entities(doc_id, kind)`; `PRAGMA foreign_keys = ON` в
+`beforeOpen`. Виртуальная таблица `ocr_fts` — внешнее содержимое `ocr_documents` (`text_norm`,
+`tokenize='unicode61 remove_diacritics 2'`, `prefix='2 3'`), синхронизируется триггерами
+`AFTER INSERT/DELETE/UPDATE`; raw SQL только с одинарными кавычками (`SQLITE_DQS=0`). Нормализация индекса/запроса —
+`RuTextNormalizer` (lower, `ё→е`, пунктуация → пробелы); русского стеммера нет, поиск по префиксам 2–3 символов.
 
 ## 5. Абстрактные интерфейсы движков и пайплайнов
 
@@ -142,12 +152,14 @@ abstract interface class TaskPipeline {
 ## 6. Скрипты развёртывания
 
 - `scripts/fetch_engines.ps1` — Windows x64: 7-Zip CLI, MuPDF (`mutool.exe`), QPDF, FFmpeg/FFprobe, ImageMagick,
-  Pandoc, DjVuLibre, RapidOCR-json (+ONNX Runtime), whisper.cpp CLI, ONNX-модели PP-OCRv4 и GGML-модель Whisper.
-  Скачивание с ретраями и резервными зеркалами (в т.ч. `hf-mirror.com`), проверка SHA-256 по `scripts/engines.lock.json`,
-  режимы `-Force`, `-UpdateLock`, `-SkipSmokeTest`, `-Proxy`, `-WhisperModel`.
+  Pandoc, DjVuLibre, RapidOCR-json v1.1.0 (из Umi-OCR Rapid 2.1.5, SHA-256 exe `616bd43a…`), whisper.cpp CLI,
+  ONNX-модели PP-OCRv4 и GGML-модель Whisper. Скачивание с ретраями и резервными зеркалами (в т.ч. `hf-mirror.com`),
+  проверка SHA-256 по `scripts/engines.lock.json`, режимы `-Force`, `-UpdateLock`, `-SkipSmokeTest`, `-Proxy`,
+  `-WhisperModel`.
 - `scripts/fetch_android_models.sh` — копирует/загружает ONNX-модели в `android/app/src/main/assets/models/`,
   формирует `manifest.json` и `models.sha256`; опции `--reuse-local`, `--update-lock`, `--force`, `--with-opencv`,
-  `--with-whisper`.
+  `--with-whisper`. В CI job `android` запускает скрипт с `--update-lock` и падает, если обязательные модели
+  (`det`, `cls`, `cyrillic rec`, `en rec`, словари, `manifest.json`) отсутствуют.
 - `scripts/fetch_donors.ps1` / `.sh` — shallow-clone 9 проектов-доноров в `donors/` (каталог в `.gitignore`).
 - Актуальные источники и версии движков фиксируются в `scripts/engines.lock.json` (см. `FETCH_SCRIPTS.md` и
   примечания в `docs/AGENTS-MEMORY.md`).
@@ -456,3 +468,171 @@ TrimBox/ArtBox`; сохраняются векторы и текст. Автоо
   на Android — встроенные PDFBox-Android/PdfRenderer (без внешних приложений). Runtime-проверки Android-движка
   на физическом устройстве/эмуляторе не выполнялись; JVM-интеграционные тесты PDFBox-Android и mocked-channel
   тесты Dart-адаптера проходят локально/в CI.
+
+## 11. Этап 4 — офлайн OCR, реквизиты, Searchable PDF, поиск и дедупликация
+
+### 11.1. Контракт OCR и общие модели
+
+- `lib/core/ocr/ocr_models.dart`: `OcrPoint`, `OcrTextBlock` (`text,left,top,right,bottom,score,pageIndex,polygon`),
+  `OcrPageResult` (`width,height,blocks,pageIndex,durationMs`, `text` — блоки сверху вниз/слева направо),
+  `OcrDocumentResult` (`pages,engineId,language,text,blockCount`). Координаты — пиксели исходного изображения,
+  начало — левый верхний угол.
+- `lib/engines/ocr/ocr_engine.dart`: `enum OcrLanguage { cyrillic, english, mixed }`, `OcrOptions`
+  (`language`, `maxSideLen` 640…4096 в заданиях/UI, `numThread`, `doAngle`, `padding`, `boxScoreThresh`,
+  `boxThresh`, `unClipRatio`, `timeout`), `abstract class OcrEngine implements ProcessingEngineAdapter`
+  (`isInstalled`, `recognizeImage(File, {options, cancel, onProgress})`). Выбор адаптера — `ocrEngineProvider`
+  (Windows — `WindowsOcrEngine`, Android — `AndroidOcrEngine`); реестр движков показывает платформенный OCR-адаптер.
+
+### 11.2. Windows: RapidOCR-json v1.1.0 (work-loop)
+
+- `scripts/fetch_engines.ps1` и `scripts/engines.lock.json`: `RapidOCR-json.exe` v1.1.0 (16 849 920 Б,
+  SHA-256 `616bd43a4672ee9fcf4d1ca607d7d9ec413b45d489482064d97e00a7efa9d76e`) извлекается из
+  `Umi-OCR_Rapid_v2.1.5.7z.exe` (архив SHA-256 `659c5589…`), модели — в `models/` (`ch_PP-OCRv4_det_infer.onnx`,
+  `ch_ppocr_mobile_v2.0_cls_infer.onnx`, `cyrillic_PP-OCRv3_rec_infer.onnx`, `en_PP-OCRv4_rec_infer.onnx`,
+  `cyrillic_dict.txt`, `en_dict.txt`, `ppocr_keys_v1.txt`). PP-OCRv5 rec в этом exe падает `0xC0000409` — не
+  используется.
+- `lib/core/process/process_runner.dart`: сессионный API `ProcessRunner.openSession` → `ProcessSession`
+  (`stdoutLines/stderrLines`, `writeLine/write`, `waitForStdoutLine/waitForStderrLine`, per-wait timeout/cancel,
+  kill дерева процессов `taskkill /F /T /PID`; закрытие stdin процесс не завершает).
+- `lib/engines/ocr/rapidocr_protocol.dart` + `rapidocr_session.dart` + `windows_ocr_engine.dart`: ленивый
+  work-loop по JSON-строкам stdin (`image_path`/`image_base64` для не-ASCII путей), ответ одной JSON-строкой
+  (`code` 100/101, ошибки 200–203/299/300 → `EngineException`), handshake `RapidOCR-json v…` + `OCR init completed.`,
+  профили `cyrillic`/`english`/`mixed`, сериализация запросов, таймаут/отмена/`dispose()` с убийством процесса.
+  `--ensureAscii=1 --ensureLogger=0`, `maxSideLen` по умолчанию 2048 (A4 300 dpi не режется).
+- `lib/core/ocr/script_normalizer.dart`: контекстная пост-коррекция омоглифов латиница↔кириллица (`Привет`/`ИНН`/
+  `НДС`/`руб.`, числоподобные реквизиты), не портит англоязычные строки/бренды; CER-фикстуры и метрика —
+  `test/support/ocr_cer.dart`, `test/fixtures/ocr/*` (`scripts/make_ocr_fixtures.ps1`), скрипт генерации — UTF-8 BOM.
+- **Предобработка:** опция `preprocess` выполняет `ImageEngine.deskew` + `ImageEngine.binarize` (ImageMagick на
+  Windows, нативные кодеки Android) над временной копией в `.omniforge/temp/<job>/work/`; `doAngle` включает
+  классификатор 0°/180°.
+
+### 11.3. Android: ONNX Runtime + Kotlin-мост
+
+- `android/app/build.gradle.kts`: `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`; модели — в
+  `android/app/src/main/assets/models` (git-ignored, CI-шаг `fetch_android_models.sh --update-lock` с проверкой
+  обязательных файлов). APK содержит ONNX Runtime `.so` для arm64-v8a/armeabi-v7a/x86/x86_64; релиз собирается с
+  `--split-per-abi` и R8.
+- `android/app/src/main/kotlin/com/thodstein/omniforge/ocr/`:
+  - `OcrController.kt` — MethodChannel `com.thodstein.omniforge/ocr`: `ping` → `{version, engine, modelsAvailable}`;
+    `recognize` (`path, language, maxSideLen, numThread, doAngle, boxThresh, boxScoreThresh, unclipRatio, token`) →
+    JSON `{code:100|101,width,height,durationMs,blocks:[{text,score,box:[[x0,y0]…]}]}`; `cancel {token}`; один
+    фоновый поток, отмена по токенам, идемпотентный `dispose()`, ошибки `BAD_ARGS/MODELS_MISSING/CANCELLED/
+ENGINE_ERROR/UNSUPPORTED`.
+  - `OcrModels.kt` — ленивое копирование/верификация моделей из `assets/models` в `filesDir/ocr_models` (tmp →
+    SHA-256 → atomic move), кэш словарей, сессия ORT с `SessionOptions` (intra-op потоки, `ALL_OPT`, без NNAPI/
+    XNNPACK); перед инициализацией `ORT_DISABLE_TELEMETRY=1`, `setTelemetry(false)`; `AndroidManifest.xml` удаляет
+    `ai.onnxruntime.TelemetryInitializer` и `ACCESS_NETWORK_STATE` через `tools:node="remove"`; `proguard-rules.pro`
+    сохраняет `ai.onnxruntime.**` и native-методы.
+  - `OcrPipeline.kt` + чистые Kotlin-помощники `OcrGeometry.kt`, `OcrPreprocessMath.kt`, `CtcDecoder.kt`,
+    `OcrJson.kt`, `OcrModelManifest.kt`: EXIF-ориентации 1–8, downscale до 4096, детектор DBNet (`det v4`, BGR +
+    ImageNet mean/std, вход кратен 32), маски/компоненты/выпуклая оболочка/minAreaRect/unclip, классификатор
+    `cls` (192×48) при `doAngle`, распознавание строк cyrillic v3 / en v4 (h=48, ширина ≤960, CTC greedy,
+    multi-char токены, словарь + доп. пробел), сортировка блоков, clamp координат; `Bitmap`/`OnnxTensor`/сессии
+    освобождаются в `finally`.
+- `lib/engines/ocr/android_ocr_engine.dart`: Dart-адаптер `OcrEngine` (JSON-разбор, `ScriptNormalizer`, токены
+  отмены, ошибки → `EngineException`/`CancelledException`), JVM-тесты 45, mocked-channel тесты Dart-адаптера.
+- Публичный smoke на устройстве — `BLOCKED` (нет устройства/эмулятора): качество/каналы pre/post-обработки и
+  потребление памяти требуют проверки на реальном APK.
+
+### 11.4. Экспорт, таблицы и Searchable PDF (чистый Dart)
+
+- `lib/core/ocr/text_layout.dart` (`TextLayoutEngine.reflow`, `normalizeParagraphs`): сборка строк/абзацев по
+  геометрии блоков, склейка мягких переносов и дефисов (`из-за`, `по-моему`, `Санкт-Петербург`, `8-800-…`
+  сохраняются), списки/пустые строки, чистка пробелов.
+- `lib/core/ocr/markdown_writer.dart`: Markdown h1–h4 по высоте/позиции, абзацы, списки, цитаты, pipe-таблицы.
+- `lib/core/ocr/table_extractor.dart`: проекции тёмных пикселей для сетки (склейка линий, покрытие ≥50%,
+  разбиение нескольких таблиц), кластеризация безлинейных таблиц по bbox, назначение блоков по центру/пересечению,
+  минимум 2×2, отсев прозы; `slanet_plus.onnx` не вызывается (без ONNX Runtime в Dart).
+- `lib/core/ocr/xlsx_writer.dart`: OOXML вручную (`[Content_Types].xml`, `workbook.xml`, `styles.xml`,
+  `sheetN.xml`, `inlineStr`), ZIP через `archive`; `csv_writer.dart` — RFC 4180, UTF-8 BOM, CRLF.
+- `lib/core/ocr/searchable_pdf_builder.dart`: `pdf 3.14`, JPEG passthrough `/DCTDecode` (`PdfImage.file`),
+  `PdfTtfFont(Roboto)` + невидимый текст `PdfTextRenderingMode.invisible` (`3 Tr`), кегль
+  `max(2, min(h*0.85, w/natural))`, baseline `bottom − 0.15h`, несколько строк в блоке; валидирован в тестах
+  (включая извлечение текста `mutool draw -F stext.json`).
+
+### 11.5. Реквизиты и `.omniforge.json`
+
+- `lib/core/extract/rf_validators.dart`: ИНН 10/12, ОГРН 13/15 (первая цифра), СНИЛС, Луна/карты, паспорт РФ,
+  телефон РФ, КПП (`NNNNPPSSS`, `PP` 01–99, `SSS` 001–999, без контрольной суммы), БИК `04\d{7}`, контрольный
+  ключ 20-значного счёта по БИК (ЦБ РФ №515: веса `7,1,3` на 23 позициях; РКЦ — разряды 5–6 БИК с ведущим 0,
+  банк — разряды 7–9 для 407/408; режимы `rkc`/`bank`). `PiiDetector` делегирует проверки в `RfValidators`.
+- `lib/core/extract/requisites_extractor.dart`: даты ISO/русские (`DD.MM.YYYY`, `14/05/2024`, «24 октября 2024 г.»,
+  типы `issue_date`/`valid_until`/`document_date`), номера договоров/актов/приказов/счетов/накладных/доверенностей/
+  полисов, суммы/валюты/НДС (итог, НДС, привязка ставки/суммы НДС), банковские реквизиты и счета, организации
+  (ООО/АО/ИП/…), ФИО, категория документа, ключевые слова; плоский список `entities` для БД/UI.
+- `lib/core/extract/metadata_writer.dart`: `OmniforgeJsonBuilder.build/write` — контракт `INTEGRATION_API.md`
+  (`$schema`, `schema_version`, `job_id`, `processed_at`, `pipeline_used`, `source`, `output`, `ocr`,
+  `extracted_entities` + аддитивные `amounts/vat_rate/vat_amount/bank_details/organizations/persons/entities`),
+  атомарная запись UTF-8 с кириллицей без `\u`-экранирования; `suggestedSidecarPath` — рядом с исходником.
+
+### 11.6. FTS5-поиск и dHash-дедупликация
+
+- `lib/core/search/ru_text_normalizer.dart`: `normalizeIndex`/`normalizeQuery`/`buildFtsMatchQuery` (lower, `ё→е`,
+  токены-префиксы `term*`, санитизация операторов FTS5); `lib/core/search/ocr_models.dart` — `OcrPageRecord`,
+  `OcrBlockRecord`, `OcrEntityRecord`, `OcrSearchHit`.
+- `AppDatabase`: `upsertOcrDocument(...)` (транзакция: документ + страницы + блоки + сущности), `searchOcrDocuments`
+  (`snippet` + `bm25`, лимит), `listOcrEntities`, `deleteOcrDocument`, `putCachedHash`/`cachedHash`/`saveFileDHash`.
+  Бенчмарк на 1000 документов: индексация ~934 мс, поиск ~3 мс.
+- `lib/core/dedup/dhash.dart`: dHash 9×8 → 64 бита (серый 299/587/114, среднее по ячейкам, row-major старший бит),
+  Hamming, сравнение aspect ratio (допуск 8%), `clusterEntries`; `duplicate_finder.dart` — `entryFromImage`,
+  `findSimilarGroups`; `DuplicateFinder` сохраняет SHA-256 + dHash в `file_hashes` (`putCachedHash`).
+
+### 11.7. Быстрый захват Windows (Screen OCR / буфер обмена)
+
+- `windows/runner/quick_capture.{h,cpp}` + `flutter_window.cpp`/`win32_window.cpp`/`CMakeLists.txt`:
+  `RegisterHotKey` (`screenOcr`, `clipboardOcr`) + `WM_HOTKEY` → `onHotkey`, `AddClipboardFormatListener`,
+  скриншот `BitBlt(SRCCOPY|CAPTUREBLT)` всего виртуального экрана до показа topmost layered-оверлея
+  (`WS_POPUP|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_LAYERED`): затемнение 35% вне выделения, оригинал внутри,
+  рамка 2 px; мышь/ESC/ПКМ/потеря фокуса, отмена <4×4 px, multi-monitor/DPI физические координаты; возврат — 24-бит
+  BMP (top-down пиксели → bottom-up BGR); RAII-очистка DC/GDI/буфера; повторный вход → `BUSY`.
+- Буфер: `readClipboardImage` (`CF_DIBV5`/`CF_DIB`: BI_RGB 8/16/24/32, BI_BITFIELDS, top-down/bottom-up, заголовки
+  40/108/124; сжатые RLE/JPEG/PNG/1–4 бит → `UNSUPPORTED_CLIPBOARD_IMAGE`), `readClipboardFiles` (`CF_HDROP`,
+  UTF-8), `readClipboardText` (`CF_UNICODETEXT`), `clipboardFormats`; занятый буфер → `CLIPBOARD_BUSY`.
+- `lib/platform/windows_quick_capture.dart`: `QuickCaptureHotkey.parse/displayLabel`, `QuickCapturedImage.toPng()`,
+  `WindowsQuickCapture` (методы канала, `configureHotkeys` → `HotkeyRegistration{ok,error,failed,registered}`,
+  `hotkeys` stream, политика non-Windows `isSupported == false`), `QuickCaptureException`; 29 unit-тестов.
+- Runtime-проверка интерактивного захвата/хоткеев/буфера — `BLOCKED` (CI/агент без интерактивного рабочего стола),
+  есть C++-компиляция `/W4 /WX`, сборка Windows, Dart-тесты с mock-каналом.
+
+### 11.8. Задания и UI OCR-студии
+
+- `lib/features/ocr/ocr_jobs.dart`: `registerOcrJobHandlers(queue, ocrEngine, pdfEngine, imageEngine)`:
+  - `ocr.recognize` — TXT (reflow) + Markdown, опционально `.omniforge.json` (`extractRequisites`) и FTS5-индекс
+    (`index`), реквизиты/сущности в БД; `ocr.requisites` — только sidecar; `ocr.tables` — XLSX (все таблицы
+    листами) + CSV (первая `_tables.csv`, остальные `_tables_N.csv`), ошибка при отсутствии таблиц;
+    `ocr.searchablePdf` — PDF с текстовым слоем (изображения/PDF), опционально sidecar и индекс.
+  - **Selective OCR PDF:** `PdfEngine.extractStructured` даёт строки текстового слоя; страницы с ≥20 символами
+    пропускают OCR (строки переводятся в пиксельные `OcrTextBlock` по dpi/геометрии), сканируются только страницы
+    без слоя; для Searchable PDF фоновое изображение рендерится для всех страниц.
+  - Все результаты — в `.omniforge/temp/<job>/`, SHA-256 и `commitFile`; прогресс/логи/отмена; поддержка `password`
+    для PDF на уровне API заданий (UI пока без поля пароля — ограничение).
+- `lib/features/ocr/ocr_tools_screen.dart`: 6 режимов (распознать, Searchable PDF, таблицы, реквизиты, поиск,
+  дубликаты), выбор изображений/PDF, язык/`maxSideLen`/`doAngle`/предобработка/индексация/sidecar/DPI/папка
+  результатов, баннер недоступного движка, очередь заданий, FTS5-поиск с сниппетами, дубликаты dHash с
+  чувствительностью 0–16 и сохранением hashes, раскрываемый блок «Быстрый захват» (кнопки, хоткеи, диалог
+  результата с копированием). Хаб «Инструменты» → карточка «OCR и реквизиты»; все строки в `strings_ru/en`.
+- `lib/core/providers.dart`: `ocrEngineProvider`, `windowsQuickCaptureProvider`, регистрация OCR-обработчиков в
+  `jobQueueProvider`, включение платформенного OCR-адаптера в `engineRegistryProvider`.
+
+### 11.9. Ограничения и осознанные решения этапа 4
+
+- **Предобработка:** deskew + бинаризация + классификатор 180° (`doAngle`); деварпинг/разворот книг и
+  автоматическая ориентация 90°/270° не реализованы (ручной поворот — «Изображения»). Binarization — существующий
+  алгоритм этапа 2, без адаптивной Sauvola/подавления теней.
+- **Модели:** используется PP-OCRv4 det + cls + cyrillic PP-OCRv3 rec + en PP-OCRv4 rec; PP-OCRv5 rec в
+  RapidOCR-json v1.1.0 падает (`0xC0000409`); нормализация омоглифов эвристическая (CER на фикстурах ~0,10 после
+  нормализатора против ~0,29 до), без словарного контекста.
+- **Таблицы:** эвристика сетки/bbox без `slanet_plus.onnx`; объединённые ячейки, наклонные линии и сложные
+  безлинейные таблицы могут извлекаться неточно; XLSX — только значения (`inlineStr`), без стилей/формул.
+- **Searchable PDF:** только JPEG-фон (PNG перекодируется в JPEG q85), шрифт Roboto (кириллица/латиница;
+  эмодзи/символы вне шрифта пропускаются — счётчик `skippedBlocks`), геометрия многострочного блока делится
+  равномерно; на Android PDF-страницы рендерятся через существующий `AndroidPdfEngine`.
+- **FTS5:** без русского стеммера; префиксный поиск 2–3 символа, нормализация `ё→е`; `bm25`-ранжирование.
+- **Android OCR:** сборка/тесты/JVM-мост проходят, но реальный инференс ONNX Runtime, качество детекции/CTC,
+  EXIF-повороты, память на 4096 px и распаковка моделей требуют smoke на устройстве (`BLOCKED`); на очень длинных
+  строках rec-ширина ограничена 960 без нарезки; отмена прерывает между стадиями/строками, не внутри `OrtSession.run`.
+- **Быстрый захват:** только Windows; DIB-форматы без сжатия, альфа отбрасывается; снимки защищённых
+  рабочих столов/UAC могут дать чёрный кадр; реальный интерактивный smoke — `BLOCKED`.
+- **Реквизиты:** эвристики без реестров ФНС (КПП `NNNN` не сверяется), только перечисленные форматы дат/ОПФ,
+  отрицательные суммы/прочие падежи месяцев не поддерживаются; sidecar пишется в открытом виде рядом с файлом —
+  это явное действие пользователя (настройка/предупреждение в UI).

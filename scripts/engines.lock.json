@@ -21,11 +21,11 @@
                               "source_url":  "https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx"
                           },
     "rapidocr_json":  {
-                          "updated_at":  "2026-12-26T08:32:17Z",
-                          "sha256":  "7ad9b283d03436c6cd0296723188699299cb4e5cf9140b410c59543aa5793c40",
-                          "size_bytes":  "73461693",
-                          "source_url":  "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z",
-                          "file":  "rapidocr.7z"
+                          "updated_at":  "2026-12-27T00:00:00Z",
+                          "sha256":  "659c55896c32a5e019dc7bde1713d0e5c73186a2c653bed84c4480fa1795b722",
+                          "size_bytes":  "103369422",
+                          "source_url":  "https://github.com/hiroi-sora/Umi-OCR/releases/download/v2.1.5/Umi-OCR_Rapid_v2.1.5.7z.exe",
+                          "file":  "Umi-OCR_Rapid_v2.1.5.7z.exe"
                       },
     "7zip_cli":  {
                      "updated_at":  "2026-12-26T08:29:18Z",

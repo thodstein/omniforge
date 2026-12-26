@@ -1,3 +1,5 @@
+import '../extract/rf_validators.dart';
+
 /// Тип персональных данных для редакции PDF.
 enum PiiType {
   email,
@@ -156,44 +158,56 @@ abstract final class PiiDetector {
     addNumeric(
       _card,
       PiiType.bankCard,
-      _validLuhn,
+      RfValidators.validateBankCard,
       minLength: 16,
       maxLength: 19,
     );
     addNumeric(
       _ogrn13,
       PiiType.ogrn,
-      _validOgrn13,
+      RfValidators.validateOgrn13,
       minLength: 13,
       maxLength: 13,
     );
     addNumeric(
       _ogrn15,
       PiiType.ogrn,
-      _validOgrn15,
+      RfValidators.validateOgrn15,
       minLength: 15,
       maxLength: 15,
     );
-    addNumeric(_inn10, PiiType.inn, _validInn10, minLength: 10, maxLength: 10);
-    addNumeric(_inn12, PiiType.inn, _validInn12, minLength: 12, maxLength: 12);
+    addNumeric(
+      _inn10,
+      PiiType.inn,
+      RfValidators.validateInn10,
+      minLength: 10,
+      maxLength: 10,
+    );
+    addNumeric(
+      _inn12,
+      PiiType.inn,
+      RfValidators.validateInn12,
+      minLength: 12,
+      maxLength: 12,
+    );
     addNumeric(
       _snils,
       PiiType.snils,
-      _validSnils,
+      RfValidators.validateSnils,
       minLength: 11,
       maxLength: 11,
     );
     addNumeric(
       _phone,
       PiiType.phone,
-      _validPhone,
+      RfValidators.validatePhoneRf,
       minLength: 11,
       maxLength: 11,
     );
     addNumeric(
       _passport,
       PiiType.passportRf,
-      _validPassport,
+      RfValidators.validatePassportRf,
       minLength: 10,
       maxLength: 10,
     );
@@ -282,102 +296,6 @@ abstract final class PiiDetector {
       (code >= 0x410 && code <= 0x44F) ||
       code == 0x451 ||
       code == 0x401;
-
-  static bool _validLuhn(String digits) {
-    if (digits.length < 16 || digits.length > 19) return false;
-    var sum = 0;
-    var doubleIt = false;
-    for (var i = digits.length - 1; i >= 0; i--) {
-      var value = digits.codeUnitAt(i) - 0x30;
-      if (doubleIt) {
-        value *= 2;
-        if (value > 9) value -= 9;
-      }
-      sum += value;
-      doubleIt = !doubleIt;
-    }
-    return sum % 10 == 0 && _notAllSame(digits);
-  }
-
-  static bool _notAllSame(String digits) {
-    final first = digits[0];
-    for (var i = 1; i < digits.length; i++) {
-      if (digits[i] != first) return true;
-    }
-    return false;
-  }
-
-  static bool _validInn10(String digits) {
-    const weights = <int>[2, 4, 10, 3, 5, 9, 4, 6, 8];
-    var sum = 0;
-    for (var i = 0; i < 9; i++) {
-      sum += (digits.codeUnitAt(i) - 0x30) * weights[i];
-    }
-    final check = (sum % 11) % 10;
-    return check == digits.codeUnitAt(9) - 0x30;
-  }
-
-  static bool _validInn12(String digits) {
-    const weights1 = <int>[7, 2, 4, 10, 3, 5, 9, 4, 6, 8];
-    const weights2 = <int>[3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8];
-    var sum1 = 0;
-    for (var i = 0; i < 10; i++) {
-      sum1 += (digits.codeUnitAt(i) - 0x30) * weights1[i];
-    }
-    final check1 = (sum1 % 11) % 10;
-    if (check1 != digits.codeUnitAt(10) - 0x30) return false;
-    var sum2 = 0;
-    for (var i = 0; i < 11; i++) {
-      sum2 += (digits.codeUnitAt(i) - 0x30) * weights2[i];
-    }
-    final check2 = (sum2 % 11) % 10;
-    return check2 == digits.codeUnitAt(11) - 0x30;
-  }
-
-  static bool _validOgrn13(String digits) {
-    final body = int.tryParse(digits.substring(0, 12));
-    if (body == null) return false;
-    final control = (body % 11) % 10;
-    return control == digits.codeUnitAt(12) - 0x30;
-  }
-
-  static bool _validOgrn15(String digits) {
-    final body = int.tryParse(digits.substring(0, 14));
-    if (body == null) return false;
-    final control = (body % 13) % 10;
-    return control == digits.codeUnitAt(14) - 0x30;
-  }
-
-  static bool _validSnils(String digits) {
-    var sum = 0;
-    for (var i = 0; i < 9; i++) {
-      sum += (digits.codeUnitAt(i) - 0x30) * (9 - i);
-    }
-    int check;
-    if (sum < 100) {
-      check = sum;
-    } else if (sum == 100 || sum == 101) {
-      check = 0;
-    } else {
-      final mod = sum % 101;
-      check = mod == 100 ? 0 : mod;
-    }
-    final actual = int.parse(digits.substring(9));
-    return check == actual;
-  }
-
-  static bool _validPhone(String digits) {
-    if (digits.length != 11) return false;
-    final first = digits.codeUnitAt(0) - 0x30;
-    return first == 7 || first == 8;
-  }
-
-  static bool _validPassport(String digits) {
-    if (digits.length != 10) return false;
-    // Серия паспорта РФ: 4 цифры (первые две — код региона 01..99).
-    final region = int.parse(digits.substring(0, 2));
-    return region >= 1 && region <= 99;
-  }
 }
 
 class _RawMatch {

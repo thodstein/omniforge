@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../image_tools/image_tools_screen.dart';
+import '../ocr/ocr_tools_screen.dart';
 import '../pdf_tools/pdf_tools_screen.dart';
 import '../scanner/scanner_screen.dart';
 
@@ -48,6 +49,13 @@ class ToolsHomeScreen extends ConsumerWidget {
       titleKey: 'tools.scanner.title',
       descriptionKey: 'tools.scanner.desc',
       builder: (_) => const ScannerScreen(),
+    ),
+    _ToolEntry(
+      id: 'ocr',
+      icon: Icons.text_snippet_outlined,
+      titleKey: 'tools.ocr.title',
+      descriptionKey: 'tools.ocr.desc',
+      builder: (_) => const OcrToolsScreen(),
     ),
   ];
 

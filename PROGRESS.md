@@ -5,16 +5,16 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                     | Комментарий                                         |
-| ---------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------- |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                               | См. журнал ниже                                     |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)       | См. чек-лист этапа 1                                |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)          | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10) | См. журнал и чек-лист этапа 3                       |
-| 4. Офлайн OCR и извлечение данных                    | ⏳ ожидает                                                 |                                                     |
-| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                 |                                                     |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                 |                                                     |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                 |                                                     |
+| Этап                                                 | Статус                                                           | Комментарий                                                              |
+| ---------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                     | См. журнал ниже                                                          |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)             | См. чек-лист этапа 1                                                     |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)                | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)       | См. журнал и чек-лист этапа 3                                            |
+| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin; сборки Win/Android PASS) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
+| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                       |                                                                          |
+| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                       |                                                                          |
+| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                       |                                                                          |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
@@ -29,6 +29,13 @@
   (`-dontwarn com.gemalto.jp2.**`, коммит `2adad35`). Этап 4 — следующий.
 
 ### Этап 4 — офлайн OCR, реквизиты, Searchable PDF, поиск и дедупликация
+
+- **Закрыт.** Реализация и доказательства — в журнале «2026-12-27 — Этап 4. Офлайн OCR…»: Windows
+  `RapidOCR-json.exe` v1.1.0 (work-loop, `ScriptNormalizer`, CER-фикстуры), Android `onnxruntime-android:1.32.0`
+  - Kotlin `OcrController`/DBNet/CTC, экспорт TXT/Markdown/XLSX/CSV, Searchable PDF, реквизиты `.omniforge.json`,
+    Drift v2 + FTS5 + dHash, Win32 Screen OCR/буфер, OCR-студия и хаб. 510 Flutter-тестов, 103 Kotlin-теста,
+    `flutter analyze` 0, guard 6/6, Windows release + smoke, Android release split (R8 + ONNX + модели). Ниже
+    сохранены решения исследования (Rust-OCR доноры, протоколы, ограничения) как справка для этапов 5–7.
 
 - **Движок OCR.** Windows: `OcrEngine` поверх `RapidOCR-json.exe` (v1.1.0, уже установлен; протокол проверен:
   `--models=engines/models --det=ch_PP-OCRv4_det_infer.onnx --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx
@@ -530,3 +537,134 @@ raw.githack и raw.githubusercontent отдают 24 МиБ; публичные 
   ГОСТ-алгоритмы → `unsupported`; штамп ЭП/факсимиле — графический оверлей.
 - QR — только QR-код (zxing2); N-up/буклет — растровые листы (96 DPI), разделение разворотов — векторное.
 - Runtime-проверка Android PDF-движка на устройстве/эмуляторе остаётся `BLOCKED`.
+
+### 2026-12-27 — Этап 4. Офлайн OCR и извлечение структурированных данных (реализация)
+
+**Что реализовано**
+
+- **Контракт OCR и модели.** `lib/core/ocr/ocr_models.dart` (`OcrPoint`, `OcrTextBlock`, `OcrPageResult`,
+  `OcrDocumentResult`), `lib/engines/ocr/ocr_engine.dart` (`OcrLanguage {cyrillic,english,mixed}`, `OcrOptions`,
+  `OcrEngine implements ProcessingEngineAdapter`). `ocrEngineProvider` — `WindowsOcrEngine` / `AndroidOcrEngine`,
+  `engineRegistryProvider` включает платформенный OCR-адаптер вместо generic sidecar.
+- **Windows RapidOCR-json v1.1.0.** `lib/core/process/process_runner.dart` — сессионный API (`openSession`,
+  `ProcessSession`: построчные потоки, `writeLine/waitForStdoutLine`, per-wait timeout/cancel, kill дерева
+  процессов вкл. `taskkill /F /T /PID`, EOF stdin не завершает процесс). `lib/engines/ocr/rapidocr_protocol.dart`,
+  `rapidocr_session.dart`, `windows_ocr_engine.dart`: work-loop JSON-строки stdin (`image_path`/`image_base64`),
+  коды 100/101/200–203/299/300 → `EngineException`, handshake `OCR init completed.`, профили cyrillic/english/mixed,
+  сериализация запросов, таймаут/отмена/`dispose()`. `lib/core/ocr/script_normalizer.dart` — контекстная
+  коррекция омоглифов латиница↔кириллица (`ИНН`/`НДС`/`руб.`, числоподобные реквизиты, бренды/английские строки
+  не портятся). CER-инструменты (`test/support/ocr_cer.dart`) и синтетические фикстуры
+  `test/fixtures/ocr/*` (`scripts/make_ocr_fixtures.ps1`, UTF-8 BOM): `mixed_ru_en.png` (CER 0,0973 после
+  нормализатора против 0,2886 до), `requisites_doc.png`, `table_3x4.png`, `skew_2deg.jpg`, `low_quality.jpg`,
+  `empty.png`. `scripts/fetch_engines.ps1` и `scripts/engines.lock.json` закрепляют v1.1.0 из Umi-OCR Rapid 2.1.5
+  (exe SHA-256 `616bd43a…` проверяется после распаковки SFX-архива `659c5589…`).
+- **Android ONNX Runtime.** `onnxruntime-android:1.32.0`; `OcrController` (канал
+  `com.thodstein.omniforge/ocr`: `ping`, `recognize`, `cancel`; фоновый поток, токены отмены), `OcrPipeline`
+  (EXIF-ориентации 1–8, downscale ≤4096, DBNet det v4 BGR+ImageNet, маски/выпуклая оболочка/minAreaRect/unclip,
+  cls 180° по `doAngle`, rec cyrillic PP-OCRv3/en PP-OCRv4 h=48 ширина ≤960, CTC greedy, вертикальные строки),
+  `OcrModels` (ленивое копирование `assets/models` → `filesDir/ocr_models` с SHA-256, сессии ORT, потоки,
+  `ORT_DISABLE_TELEMETRY=1`/`setTelemetry(false)`), чистые Kotlin-помощники (`OcrGeometry`, `OcrPreprocessMath`,
+  `CtcDecoder`, `OcrJson`, `OcrModelManifest`). `AndroidManifest.xml` удаляет телеметрию ORT
+  (`ai.onnxruntime.TelemetryInitializer`) и `ACCESS_NETWORK_STATE`; `proguard-rules.pro` хранит `ai.onnxruntime.**`
+  и native-методы. `lib/engines/ocr/android_ocr_engine.dart` — Dart-адаптер (JSON → `OcrPageResult`,
+  `ScriptNormalizer`, ошибки/отмена). CI job `android` запускает `scripts/fetch_android_models.sh --update-lock`
+  и проверяет наличие обязательных моделей/словарей/manifest; fallback HF-источников дополнен `hf-mirror.com`.
+- **Экспорт.** `lib/core/ocr/text_layout.dart` (reflow абзацев, склейка `-`-переносов с сохранением составных
+  слов/заглавных/цифровых, списки, пробелы); `markdown_writer.dart` (h1–h4, списки, цитаты, pipe-таблицы);
+  `table_extractor.dart` (сетка по проекциям тёмных пикселей + безлинейная кластеризация bbox, деление таблиц,
+  отсев прозы, минимум 2×2); `xlsx_writer.dart` (OOXML вручную: workbook/styles/sheets, `inlineStr`, ZIP через
+  `archive`); `csv_writer.dart` (RFC 4180, UTF-8 BOM, CRLF); `searchable_pdf_builder.dart` (Dart `pdf 3.14`:
+  JPEG passthrough `/DCTDecode`, `PdfTtfFont(Roboto)`, `PdfTextRenderingMode.invisible`, кегль
+  `max(2, min(h*0.85, w/natural))`, baseline, многострочные блоки, валидация/`skippedBlocks`).
+- **Реквизиты и `.omniforge.json`.** `lib/core/extract/rf_validators.dart` (ИНН 10/12, ОГРН 13/15, СНИЛС,
+  Луна/карты, паспорт РФ, телефон, КПП `NNNNPPSSS` без контрольной суммы, БИК `04\d{7}`, контрольный ключ
+  20-значного счёта по БИК — ЦБ РФ №515: веса `7,1,3`, РКЦ vs банк); `pii_detector.dart` делегирует проверки.
+  `requisites_extractor.dart` — даты ISO/русские/slash, номера договоров/актов/приказов/счетов/накладных/
+  доверенностей/полисов, суммы/валюты/НДС (итог, НДС, ставка/сумма), банковские реквизиты/счета, организации
+  (ООО/АО/ИП…), ФИО, категория, ключевые слова, плоские `entities`; `metadata_writer.dart` — контракт
+  `INTEGRATION_API.md` (`$schema`, `schema_version`, `job_id`, `processed_at`, `pipeline_used`, `source`,
+  `output`, `ocr`, `extracted_entities` + аддитивные секции), атомарная запись UTF-8.
+- **Drift v2 / FTS5 / дедупликация.** `app_database.dart` (+`.g.dart`): `schemaVersion=2`, `ocr_documents`,
+  `ocr_pages`, `ocr_blocks`, `ocr_entities`, внешний `ocr_fts` (`unicode61 remove_diacritics 2`, prefix `2 3`) с
+  триггерами AI/AD/AU, реальная миграция v1→v2, `PRAGMA foreign_keys=ON`; API `upsertOcrDocument`,
+  `searchOcrDocuments` (snippet/bm25), `listOcrEntities`, `deleteOcrDocument`, `putCachedHash/cachedHash/
+saveFileDHash`. `ru_text_normalizer.dart` (lower, `ё→е`, токены-префиксы), `lib/core/dedup/dhash.dart`
+  (9×8→64 бит, Hamming, aspect 8%, кластеры) и `duplicate_finder.dart`. Бенчмарк: 1000 документов — индексация
+  934 мс, поиск 3 мс; миграция проверена на зашифрованном файле.
+- **Быстрый захват Windows.** `windows/runner/quick_capture.{h,cpp}` + правки `flutter_window`/`win32_window`/
+  `CMakeLists`: `RegisterHotKey`/`WM_HOTKEY` (`screenOcr`/`clipboardOcr`), `AddClipboardFormatListener`, GDI
+  `BitBlt` всего виртуального экрана до показа topmost layered-оверлея (затемнение 35%, оригинал в выделении,
+  рамка 2 px, multi-monitor/DPI, ESC/ПКМ/потеря фокуса/<4×4 px → отмена), возврат BMP 24-бит; чтение буфера
+  (`CF_DIBV5`/`CF_DIB` BI_RGB 8/16/24/32, BI_BITFIELDS, top-down/bottom-up, заголовки 40/108/124; сжатые форматы →
+  `UNSUPPORTED_CLIPBOARD_IMAGE`; `CF_HDROP`, `CF_UNICODETEXT`, `clipboardFormats`), RAII-очистка, `BUSY`.
+  `lib/platform/windows_quick_capture.dart` — `QuickCaptureHotkey.parse/displayLabel`, `QuickCapturedImage.toPng()`,
+  `WindowsQuickCapture`, `QuickCaptureException`; политика non-Windows.
+- **Задания и OCR-студия.** `lib/features/ocr/ocr_jobs.dart`: `registerOcrJobHandlers` —
+  `ocr.recognize` (TXT + Markdown + опционально `.omniforge.json`/FTS5-индекс), `ocr.searchablePdf`
+  (двухслойный PDF, опционально sidecar/индекс), `ocr.tables` (XLSX все таблицы + CSV), `ocr.requisites`
+  (sidecar); PDF selective OCR через `PdfEngine.extractStructured` (страницы с ≥20 символов слоя пропускают OCR,
+  строки масштабируются в пиксельные блоки по dpi/геометрии); всё через `.omniforge/temp/<job>/` + SHA-256
+  commit, прогресс/логи/отмена. `lib/features/ocr/ocr_tools_screen.dart` — 6 режимов, выбор изображений/PDF,
+  язык/maxSideLen/doAngle/предобработка/sidecar/индексация/DPI/папка результатов, баннер недоступного движка,
+  пакетная постановка в очередь, FTS5-поиск со сниппетами, dHash-дубликаты с чувствительностью 0–16 и
+  сохранением SHA-256+dHash в `file_hashes`, раскрываемый «Быстрый захват» (кнопки, хоткеи, ошибка конфликта,
+  диалог результата с копированием, обработка `onHotkey`). Карточка «OCR и реквизиты» в хабе «Инструменты»;
+  строки в `strings_ru.dart`/`strings_en.dart`.
+- **Документация/память:** `ARCHITECTURE.md` §4 (Drift v2/FTS5), §6 (скрипты), §11 (OCR-этап 4);
+  `README.md` (возможности, OCR-студия, команды Android-моделей); `docs/AGENTS-MEMORY.md` (Android-мост,
+  selective OCR/dHash, CI-модели, тестовые ловушки); `test/fixtures/ocr/README.md`.
+
+**Проверки (локально, 2026-12-27)**
+
+| Проверка              | Команда                                                                                       | Результат                                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Форматирование Dart   | `dart format --output=none --set-exit-if-changed lib test`                                    | PASS (163 файла, 0 changed)                                                                                            |
+| Статический анализ    | `flutter analyze --no-pub`                                                                    | PASS (No issues found)                                                                                                 |
+| Flutter-тесты         | `flutter test --no-pub`                                                                       | PASS (**510/510**; +224 к этапу 3: OCR-движки/экспорт/реквизиты/FTS5/dHash/быстрый захват/OCR-студия/Android-адаптер)  |
+| Kotlin JVM-тесты      | `cd android && ./gradlew :app:testDebugUnitTest --console=plain --rerun-tasks`                | PASS (BUILD SUCCESSFUL, **103/103** в 12 классах: +45 OCR-мост/геометрия/CTC/JSON/манифест)                            |
+| Guard-проверки        | `node scripts/of-guard.mjs all`                                                               | PASS (6/6; 2 ожидаемых WARN о локальных keystore в `.gitignore`)                                                       |
+| Синтаксис плагинов    | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                               | PASS (`keep-awake.ts`, `learning.ts`, `omniforge-tools.ts`)                                                            |
+| Prettier              | `npx --yes prettier@3 --write "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md` | PASS (без изменений после форматирования)                                                                              |
+| Windows release       | `flutter build windows --release --no-pub`                                                    | PASS (79,0 с; `omniforge.exe` 192 512 Б; quick_capture.cpp скомпилирован MSVC)                                         |
+| Smoke Windows exe     | запуск `omniforge.exe`, 8 с                                                                   | PASS (процесс жив; завершён)                                                                                           |
+| Android release split | `flutter build apk --release --no-pub --split-per-abi`                                        | PASS (229,7 с; R8 + ONNX Runtime + модели: 84,7 / 96,4 / 107,0 МБ для armeabi-v7a/arm64-v8a/x86_64)                    |
+| Android-модели в APK  | `android/app/src/main/assets/models`                                                          | 10 файлов, 29 743 065 Б (8 ONNX/словарей + manifest/models.sha256); в CI скачиваются и проверяются шагом job `android` |
+
+**Чек-лист Этапа 4 (SPEC §7 Этап 4)**
+
+| Критерий                                                                         | Статус          | Доказательство                                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ONNX Runtime (Windows native / `onnxruntime-android`) и модели PP-OCRv4/v5 RU/EN | PASS            | `windows_ocr_engine_test.dart` (21, реальный exe + модели, CER 0,0973), `rapidocr_protocol_test.dart` (16), Android `OcrEngine` + 45 JVM; PP-OCRv5 rec в v1.1.0 падает — используются v4/v3 (ограничение)        |
+| Предобработка: deskew, ориентация, бинаризация                                   | PASS (частично) | `preprocess`: ImageEngine deskew + бинаризация; `doAngle`: cls 0/180 (Windows/Android); деварпинг и авто-90/270 не реализованы (ограничение)                                                                     |
+| Текст с нормализацией переносов, таблицы XLSX/CSV, Markdown                      | PASS            | `ocr_text_layout_test.dart`, `ocr_markdown_writer_test.dart`, `ocr_table_extractor_test.dart`, `ocr_xlsx_writer_test.dart`, `ocr_csv_writer_test.dart`, `ocr_jobs_test.dart` (XLSX ZIP, CSV BOM/CRLF), UI-режимы |
+| Двухслойный Searchable PDF (невидимый слой)                                      | PASS            | `ocr_searchable_pdf_builder_test.dart` (извлечение текста `mutool -F stext.json`, `/DCTDecode`, bbox), `ocr_jobs_test.dart` (JPEG passthrough, PDF selective OCR), UI-режим                                      |
+| Извлечение реквизитов и `.omniforge.json`                                        | PASS            | `rf_validators_test.dart` (49 суммарно с extractor/metadata), `requisites_extractor_test.dart`, `metadata_writer_test.dart`, `ocr_jobs_test.dart` (sidecar/сущности), UI-режим                                   |
+| Быстрый захват: Screen OCR по хоткею и буфер обмена (Windows)                    | PASS / BLOCKED  | C++ `/W4 /WX` компиляция, `windows_quick_capture_test.dart` (29), `ocr_tools_test.dart` (захват/хоткей-конфликт/буфер); реальный интерактивный smoke — `BLOCKED`                                                 |
+| FTS5-поиск и дедупликация SHA-256 + dHash                                        | PASS            | `fts_search_test.dart`, `ru_text_normalizer_test.dart`, `dhash_test.dart`, миграция v1→v2 (`database_test.dart`), бенчмарк 1000 док./3 мс, `ocr_tools_test.dart` (поиск/дубликаты/`phash`)                       |
+| Задания `ocr.*`, пакетный запуск, адаптивные состояния UI                        | PASS            | `ocr_jobs_test.dart` (8: recognize/requisites/tables/searchable/PDF selective/валидация), `ocr_tools_test.dart` (7), хаб/`app_test.dart`, `strings_ru/en` паритет                                                |
+
+**Ограничения этапа**
+
+- **Предобработка:** deskew + бинаризация + классификатор 180° (`doAngle`); деварпинг/разворот книг и
+  авто-ориентация 90°/270° не реализованы (ручной поворот — в «Изображениях»); бинаризация этапа 2 без
+  адаптивной Sauvola/подавления теней.
+- **Модели/нормализация:** PP-OCRv4 det + cls + cyrillic PP-OCRv3 rec + en PP-OCRv4 rec; PP-OCRv5 rec в
+  RapidOCR-json v1.1.0 падает `0xC0000409`; `ScriptNormalizer` эвристический (без словаря) — CER ~0,10 на
+  фикстуре. Rust-OCR (`rusto-rs`) — кандидат на пилот после RU-CER-бенчмарка, не интегрирован.
+- **Таблицы:** эвристика сетки/bbox без `slanet_plus.onnx` (объединённые ячейки/наклонные линии/сложные
+  безлинейные таблицы — возможны неточности); XLSX только значения (`inlineStr`), без стилей/формул.
+- **Searchable PDF:** только JPEG-фон (PNG перекодируется q85), шрифт Roboto (кириллица/латиница; символы вне
+  шрифта пропускаются — `skippedBlocks`), многострочный блок делится по высоте равномерно.
+- **FTS5:** без русского стеммера; нормализация lower/`ё→е`, префикс 2–3; `bm25`-ранжирование.
+- **Зашифрованные PDF в OCR:** API заданий принимает `password`, UI OCR-студии поле пароля не показывает —
+  зашифрованный PDF нужно сначала расшифровать в PDF-студии.
+- **Android OCR:** сборка/тесты/JVM-мост проходят; реальный инференс ONNX Runtime, качество детекции/CTC,
+  EXIF-повороты, память на 4096 px и распаковка моделей — smoke на устройстве `BLOCKED`; rec-ширина ≤960 без
+  нарезки длинных строк; отмена прерывает между стадиями/строками, не внутри `OrtSession.run`.
+- **Размер APK:** ONNX Runtime AAR + модели (~29,7 МБ) увеличили split release APK до 84,7–107,0 МБ (было
+  34–36 МБ без них); универсальный APK также вырастет, in-app обновление использует части по 18 МиБ.
+- **Быстрый захват:** только Windows; читаются DIB без сжатия (альфа отбрасывается); защищённые рабочие столы/UAC
+  могут дать чёрный кадр; интерактивный smoke — `BLOCKED`.
+- **Реквизиты:** без реестров ФНС (КПП `NNNN` не сверяется), только перечисленные форматы дат/ОПФ; отрицательные
+  суммы/иные падежи месяцев не поддерживаются; sidecar `.omniforge.json` пишется рядом с файлом в открытом виде
+  по явному действию пользователя.

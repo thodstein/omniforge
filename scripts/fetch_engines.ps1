@@ -408,22 +408,27 @@ if ($Force -or (-not (Test-Path $ddjvuExe))) {
 } else { Write-Ok "ddjvu.exe уже установлен." }
 
 # ==============================================================================
-# 8. RapidOCR-json (ONNX Runtime + C++ runner, .7z)
+# 8. RapidOCR-json v1.1.0 (ONNX Runtime + C++ runner из Umi-OCR Rapid 2.1.5)
 # ==============================================================================
-Write-Step "8/12: RapidOCR-json Native Runner & ONNX Runtime"
+Write-Step "8/12: RapidOCR-json v1.1.0 Native Runner & ONNX Runtime"
 $rapidOcrExe = Join-Path $EnginesDir "RapidOCR-json.exe"
 if ($Force -or (-not (Test-Path $rapidOcrExe))) {
-    $rapidUrl = "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z"
-    $rapidArchive = Join-Path $TmpDir "rapidocr.7z"
+    $rapidUrl = "https://github.com/hiroi-sora/Umi-OCR/releases/download/v2.1.5/Umi-OCR_Rapid_v2.1.5.7z.exe"
+    $rapidArchive = Join-Path $TmpDir "Umi-OCR_Rapid_v2.1.5.7z.exe"
     Invoke-DownloadFile -Url $rapidUrl -OutFile $rapidArchive
-    Test-OrUpdateSha256 -Key "rapidocr_json" -FilePath $rapidArchive -SourceUrl $rapidUrl -File "rapidocr.7z"
+    Test-OrUpdateSha256 -Key "rapidocr_json" -FilePath $rapidArchive -SourceUrl $rapidUrl -File "Umi-OCR_Rapid_v2.1.5.7z.exe"
     $rapidDir = Join-Path $TmpDir "rapidocr"
     Expand-SevenZip -SevenZaExe $sevenZaExe -ArchivePath $rapidArchive -DestDir $rapidDir
     $roFound = Find-FirstFile -Dir $rapidDir -Filter "RapidOCR-json.exe"
     if ($roFound) {
-        Copy-DirectoryContents -SourceDir $roFound.DirectoryName -DestDir $EnginesDir
-        Write-Ok "RapidOCR-json и слинкованный onnxruntime.dll установлены."
-    } else { throw "RapidOCR-json.exe не найден в скачанном пакете." }
+        $roHash = (Get-FileHash -Path $roFound.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedExeHash = "616bd43a4672ee9fcf4d1ca607d7d9ec413b45d489482064d97e00a7efa9d76e"
+        if ($roHash -ne $expectedExeHash) {
+            throw "Неожиданный SHA-256 RapidOCR-json.exe: $roHash (ожидалось $expectedExeHash)"
+        }
+        Copy-Item -Path $roFound.FullName -Destination $rapidOcrExe -Force
+        Write-Ok "RapidOCR-json v1.1.0 установлен (SHA-256 616bd43a…)."
+    } else { throw "RapidOCR-json.exe не найден в скачанном пакете Umi-OCR Rapid 2.1.5." }
 } else { Write-Ok "RapidOCR-json уже установлен." }
 
 # ==============================================================================

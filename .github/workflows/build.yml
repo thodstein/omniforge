@@ -109,6 +109,16 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: Prepare on-device OCR models (PP-OCRv4 ONNX assets)
+        run: |
+          set -euo pipefail
+          bash scripts/fetch_android_models.sh --update-lock
+          for f in ch_PP-OCRv4_det_infer.onnx ch_ppocr_mobile_v2.0_cls_infer.onnx \
+                   cyrillic_PP-OCRv3_rec_infer.onnx en_PP-OCRv4_rec_infer.onnx \
+                   cyrillic_dict.txt en_dict.txt manifest.json; do
+            test -s "android/app/src/main/assets/models/$f" || { echo "::error::Missing Android OCR model: $f"; exit 1; }
+          done
+          du -sh android/app/src/main/assets/models
       - name: Configure release signing (from repository secrets)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

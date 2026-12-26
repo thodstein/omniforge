@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.thodstein.omniforge.image.NativeImageProcessor
+import com.thodstein.omniforge.ocr.OcrController
 import com.thodstein.omniforge.pdf.PdfToolsController
 import com.thodstein.omniforge.scanner.ScannerController
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -29,7 +30,9 @@ import java.util.UUID
  *  - `com.thodstein.omniforge/share` — приём файлов из Share Intent (ACTION_SEND / ACTION_SEND_MULTIPLE)
  *    с копированием в кэш приложения и возвратом путей в Dart;
  *  - `com.thodstein.omniforge/image_tools` и `com.thodstein.omniforge/pdf_tools` —
- *    нативные обработчики изображений и PDF (регистрируются контроллерами).
+ *    нативные обработчики изображений и PDF (регистрируются контроллерами);
+ *  - `com.thodstein.omniforge/ocr` — нативный OCR на ONNX Runtime (детекция DBNet,
+ *    классификатор 0°/180°, распознавание строк cyrillic/english; контроллер OcrController).
  *
  * Наследует FlutterFragmentActivity (требование local_auth / BiometricPrompt).
  */
@@ -46,6 +49,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var scannerController: ScannerController? = null
     private var imageProcessor: NativeImageProcessor? = null
     private var pdfToolsController: PdfToolsController? = null
+    private var ocrController: OcrController? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,6 +57,7 @@ class MainActivity : FlutterFragmentActivity() {
         PDFBoxResourceLoader.init(applicationContext)
         imageProcessor = NativeImageProcessor(flutterEngine.dartExecutor.binaryMessenger)
         pdfToolsController = PdfToolsController(flutterEngine.dartExecutor.binaryMessenger)
+        ocrController = OcrController(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         scannerController = ScannerController(this, flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
@@ -111,6 +116,8 @@ class MainActivity : FlutterFragmentActivity() {
         imageProcessor = null
         pdfToolsController?.dispose()
         pdfToolsController = null
+        ocrController?.dispose()
+        ocrController = null
         super.onDestroy()
     }
 

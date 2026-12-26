@@ -4224,6 +4224,2285 @@ class AuditLogsCompanion extends UpdateCompanion<AuditLog> {
   }
 }
 
+class $OcrDocumentsTable extends OcrDocuments
+    with TableInfo<$OcrDocumentsTable, OcrDocumentRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OcrDocumentsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _pathMeta = const VerificationMeta('path');
+  @override
+  late final GeneratedColumn<String> path = GeneratedColumn<String>(
+    'path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'),
+  );
+  static const VerificationMeta _sha256Meta = const VerificationMeta('sha256');
+  @override
+  late final GeneratedColumn<String> sha256 = GeneratedColumn<String>(
+    'sha256',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _mimeMeta = const VerificationMeta('mime');
+  @override
+  late final GeneratedColumn<String> mime = GeneratedColumn<String>(
+    'mime',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _engineMeta = const VerificationMeta('engine');
+  @override
+  late final GeneratedColumn<String> engine = GeneratedColumn<String>(
+    'engine',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _languageMeta = const VerificationMeta(
+    'language',
+  );
+  @override
+  late final GeneratedColumn<String> language = GeneratedColumn<String>(
+    'language',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _pageCountMeta = const VerificationMeta(
+    'pageCount',
+  );
+  @override
+  late final GeneratedColumn<int> pageCount = GeneratedColumn<int>(
+    'page_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _contentMeta = const VerificationMeta(
+    'content',
+  );
+  @override
+  late final GeneratedColumn<String> content = GeneratedColumn<String>(
+    'text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _textNormMeta = const VerificationMeta(
+    'textNorm',
+  );
+  @override
+  late final GeneratedColumn<String> textNorm = GeneratedColumn<String>(
+    'text_norm',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _confidenceMeta = const VerificationMeta(
+    'confidence',
+  );
+  @override
+  late final GeneratedColumn<double> confidence = GeneratedColumn<double>(
+    'confidence',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    path,
+    sha256,
+    title,
+    mime,
+    engine,
+    language,
+    pageCount,
+    content,
+    textNorm,
+    confidence,
+    createdAt,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'ocr_documents';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OcrDocumentRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('path')) {
+      context.handle(
+        _pathMeta,
+        path.isAcceptableOrUnknown(data['path']!, _pathMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pathMeta);
+    }
+    if (data.containsKey('sha256')) {
+      context.handle(
+        _sha256Meta,
+        sha256.isAcceptableOrUnknown(data['sha256']!, _sha256Meta),
+      );
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    }
+    if (data.containsKey('mime')) {
+      context.handle(
+        _mimeMeta,
+        mime.isAcceptableOrUnknown(data['mime']!, _mimeMeta),
+      );
+    }
+    if (data.containsKey('engine')) {
+      context.handle(
+        _engineMeta,
+        engine.isAcceptableOrUnknown(data['engine']!, _engineMeta),
+      );
+    }
+    if (data.containsKey('language')) {
+      context.handle(
+        _languageMeta,
+        language.isAcceptableOrUnknown(data['language']!, _languageMeta),
+      );
+    }
+    if (data.containsKey('page_count')) {
+      context.handle(
+        _pageCountMeta,
+        pageCount.isAcceptableOrUnknown(data['page_count']!, _pageCountMeta),
+      );
+    }
+    if (data.containsKey('text')) {
+      context.handle(
+        _contentMeta,
+        content.isAcceptableOrUnknown(data['text']!, _contentMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_contentMeta);
+    }
+    if (data.containsKey('text_norm')) {
+      context.handle(
+        _textNormMeta,
+        textNorm.isAcceptableOrUnknown(data['text_norm']!, _textNormMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_textNormMeta);
+    }
+    if (data.containsKey('confidence')) {
+      context.handle(
+        _confidenceMeta,
+        confidence.isAcceptableOrUnknown(data['confidence']!, _confidenceMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  OcrDocumentRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OcrDocumentRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      path: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}path'],
+      )!,
+      sha256: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sha256'],
+      ),
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      ),
+      mime: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mime'],
+      ),
+      engine: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}engine'],
+      ),
+      language: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}language'],
+      ),
+      pageCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}page_count'],
+      )!,
+      content: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}text'],
+      )!,
+      textNorm: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}text_norm'],
+      )!,
+      confidence: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}confidence'],
+      ),
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_at'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $OcrDocumentsTable createAlias(String alias) {
+    return $OcrDocumentsTable(attachedDatabase, alias);
+  }
+}
+
+class OcrDocumentRow extends DataClass implements Insertable<OcrDocumentRow> {
+  final int id;
+  final String path;
+  final String? sha256;
+  final String? title;
+  final String? mime;
+  final String? engine;
+  final String? language;
+  final int pageCount;
+
+  /// Полный распознанный текст (SQL-колонка `text`; имя `content` выбрано,
+  /// чтобы не конфликтовать с методом `Table.text()` Drift).
+  final String content;
+
+  /// Нормализованный текст ([RuTextNormalizer.normalizeIndex]) — колонка FTS5.
+  final String textNorm;
+
+  /// Средняя уверенность OCR (0..1), если известна.
+  final double? confidence;
+  final int createdAt;
+  final int updatedAt;
+  const OcrDocumentRow({
+    required this.id,
+    required this.path,
+    this.sha256,
+    this.title,
+    this.mime,
+    this.engine,
+    this.language,
+    required this.pageCount,
+    required this.content,
+    required this.textNorm,
+    this.confidence,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['path'] = Variable<String>(path);
+    if (!nullToAbsent || sha256 != null) {
+      map['sha256'] = Variable<String>(sha256);
+    }
+    if (!nullToAbsent || title != null) {
+      map['title'] = Variable<String>(title);
+    }
+    if (!nullToAbsent || mime != null) {
+      map['mime'] = Variable<String>(mime);
+    }
+    if (!nullToAbsent || engine != null) {
+      map['engine'] = Variable<String>(engine);
+    }
+    if (!nullToAbsent || language != null) {
+      map['language'] = Variable<String>(language);
+    }
+    map['page_count'] = Variable<int>(pageCount);
+    map['text'] = Variable<String>(content);
+    map['text_norm'] = Variable<String>(textNorm);
+    if (!nullToAbsent || confidence != null) {
+      map['confidence'] = Variable<double>(confidence);
+    }
+    map['created_at'] = Variable<int>(createdAt);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  OcrDocumentsCompanion toCompanion(bool nullToAbsent) {
+    return OcrDocumentsCompanion(
+      id: Value(id),
+      path: Value(path),
+      sha256: sha256 == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sha256),
+      title: title == null && nullToAbsent
+          ? const Value.absent()
+          : Value(title),
+      mime: mime == null && nullToAbsent ? const Value.absent() : Value(mime),
+      engine: engine == null && nullToAbsent
+          ? const Value.absent()
+          : Value(engine),
+      language: language == null && nullToAbsent
+          ? const Value.absent()
+          : Value(language),
+      pageCount: Value(pageCount),
+      content: Value(content),
+      textNorm: Value(textNorm),
+      confidence: confidence == null && nullToAbsent
+          ? const Value.absent()
+          : Value(confidence),
+      createdAt: Value(createdAt),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory OcrDocumentRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OcrDocumentRow(
+      id: serializer.fromJson<int>(json['id']),
+      path: serializer.fromJson<String>(json['path']),
+      sha256: serializer.fromJson<String?>(json['sha256']),
+      title: serializer.fromJson<String?>(json['title']),
+      mime: serializer.fromJson<String?>(json['mime']),
+      engine: serializer.fromJson<String?>(json['engine']),
+      language: serializer.fromJson<String?>(json['language']),
+      pageCount: serializer.fromJson<int>(json['pageCount']),
+      content: serializer.fromJson<String>(json['content']),
+      textNorm: serializer.fromJson<String>(json['textNorm']),
+      confidence: serializer.fromJson<double?>(json['confidence']),
+      createdAt: serializer.fromJson<int>(json['createdAt']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'path': serializer.toJson<String>(path),
+      'sha256': serializer.toJson<String?>(sha256),
+      'title': serializer.toJson<String?>(title),
+      'mime': serializer.toJson<String?>(mime),
+      'engine': serializer.toJson<String?>(engine),
+      'language': serializer.toJson<String?>(language),
+      'pageCount': serializer.toJson<int>(pageCount),
+      'content': serializer.toJson<String>(content),
+      'textNorm': serializer.toJson<String>(textNorm),
+      'confidence': serializer.toJson<double?>(confidence),
+      'createdAt': serializer.toJson<int>(createdAt),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  OcrDocumentRow copyWith({
+    int? id,
+    String? path,
+    Value<String?> sha256 = const Value.absent(),
+    Value<String?> title = const Value.absent(),
+    Value<String?> mime = const Value.absent(),
+    Value<String?> engine = const Value.absent(),
+    Value<String?> language = const Value.absent(),
+    int? pageCount,
+    String? content,
+    String? textNorm,
+    Value<double?> confidence = const Value.absent(),
+    int? createdAt,
+    int? updatedAt,
+  }) => OcrDocumentRow(
+    id: id ?? this.id,
+    path: path ?? this.path,
+    sha256: sha256.present ? sha256.value : this.sha256,
+    title: title.present ? title.value : this.title,
+    mime: mime.present ? mime.value : this.mime,
+    engine: engine.present ? engine.value : this.engine,
+    language: language.present ? language.value : this.language,
+    pageCount: pageCount ?? this.pageCount,
+    content: content ?? this.content,
+    textNorm: textNorm ?? this.textNorm,
+    confidence: confidence.present ? confidence.value : this.confidence,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  OcrDocumentRow copyWithCompanion(OcrDocumentsCompanion data) {
+    return OcrDocumentRow(
+      id: data.id.present ? data.id.value : this.id,
+      path: data.path.present ? data.path.value : this.path,
+      sha256: data.sha256.present ? data.sha256.value : this.sha256,
+      title: data.title.present ? data.title.value : this.title,
+      mime: data.mime.present ? data.mime.value : this.mime,
+      engine: data.engine.present ? data.engine.value : this.engine,
+      language: data.language.present ? data.language.value : this.language,
+      pageCount: data.pageCount.present ? data.pageCount.value : this.pageCount,
+      content: data.content.present ? data.content.value : this.content,
+      textNorm: data.textNorm.present ? data.textNorm.value : this.textNorm,
+      confidence: data.confidence.present
+          ? data.confidence.value
+          : this.confidence,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrDocumentRow(')
+          ..write('id: $id, ')
+          ..write('path: $path, ')
+          ..write('sha256: $sha256, ')
+          ..write('title: $title, ')
+          ..write('mime: $mime, ')
+          ..write('engine: $engine, ')
+          ..write('language: $language, ')
+          ..write('pageCount: $pageCount, ')
+          ..write('content: $content, ')
+          ..write('textNorm: $textNorm, ')
+          ..write('confidence: $confidence, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    path,
+    sha256,
+    title,
+    mime,
+    engine,
+    language,
+    pageCount,
+    content,
+    textNorm,
+    confidence,
+    createdAt,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OcrDocumentRow &&
+          other.id == this.id &&
+          other.path == this.path &&
+          other.sha256 == this.sha256 &&
+          other.title == this.title &&
+          other.mime == this.mime &&
+          other.engine == this.engine &&
+          other.language == this.language &&
+          other.pageCount == this.pageCount &&
+          other.content == this.content &&
+          other.textNorm == this.textNorm &&
+          other.confidence == this.confidence &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt);
+}
+
+class OcrDocumentsCompanion extends UpdateCompanion<OcrDocumentRow> {
+  final Value<int> id;
+  final Value<String> path;
+  final Value<String?> sha256;
+  final Value<String?> title;
+  final Value<String?> mime;
+  final Value<String?> engine;
+  final Value<String?> language;
+  final Value<int> pageCount;
+  final Value<String> content;
+  final Value<String> textNorm;
+  final Value<double?> confidence;
+  final Value<int> createdAt;
+  final Value<int> updatedAt;
+  const OcrDocumentsCompanion({
+    this.id = const Value.absent(),
+    this.path = const Value.absent(),
+    this.sha256 = const Value.absent(),
+    this.title = const Value.absent(),
+    this.mime = const Value.absent(),
+    this.engine = const Value.absent(),
+    this.language = const Value.absent(),
+    this.pageCount = const Value.absent(),
+    this.content = const Value.absent(),
+    this.textNorm = const Value.absent(),
+    this.confidence = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+  });
+  OcrDocumentsCompanion.insert({
+    this.id = const Value.absent(),
+    required String path,
+    this.sha256 = const Value.absent(),
+    this.title = const Value.absent(),
+    this.mime = const Value.absent(),
+    this.engine = const Value.absent(),
+    this.language = const Value.absent(),
+    this.pageCount = const Value.absent(),
+    required String content,
+    required String textNorm,
+    this.confidence = const Value.absent(),
+    required int createdAt,
+    required int updatedAt,
+  }) : path = Value(path),
+       content = Value(content),
+       textNorm = Value(textNorm),
+       createdAt = Value(createdAt),
+       updatedAt = Value(updatedAt);
+  static Insertable<OcrDocumentRow> custom({
+    Expression<int>? id,
+    Expression<String>? path,
+    Expression<String>? sha256,
+    Expression<String>? title,
+    Expression<String>? mime,
+    Expression<String>? engine,
+    Expression<String>? language,
+    Expression<int>? pageCount,
+    Expression<String>? content,
+    Expression<String>? textNorm,
+    Expression<double>? confidence,
+    Expression<int>? createdAt,
+    Expression<int>? updatedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (path != null) 'path': path,
+      if (sha256 != null) 'sha256': sha256,
+      if (title != null) 'title': title,
+      if (mime != null) 'mime': mime,
+      if (engine != null) 'engine': engine,
+      if (language != null) 'language': language,
+      if (pageCount != null) 'page_count': pageCount,
+      if (content != null) 'text': content,
+      if (textNorm != null) 'text_norm': textNorm,
+      if (confidence != null) 'confidence': confidence,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+    });
+  }
+
+  OcrDocumentsCompanion copyWith({
+    Value<int>? id,
+    Value<String>? path,
+    Value<String?>? sha256,
+    Value<String?>? title,
+    Value<String?>? mime,
+    Value<String?>? engine,
+    Value<String?>? language,
+    Value<int>? pageCount,
+    Value<String>? content,
+    Value<String>? textNorm,
+    Value<double?>? confidence,
+    Value<int>? createdAt,
+    Value<int>? updatedAt,
+  }) {
+    return OcrDocumentsCompanion(
+      id: id ?? this.id,
+      path: path ?? this.path,
+      sha256: sha256 ?? this.sha256,
+      title: title ?? this.title,
+      mime: mime ?? this.mime,
+      engine: engine ?? this.engine,
+      language: language ?? this.language,
+      pageCount: pageCount ?? this.pageCount,
+      content: content ?? this.content,
+      textNorm: textNorm ?? this.textNorm,
+      confidence: confidence ?? this.confidence,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (path.present) {
+      map['path'] = Variable<String>(path.value);
+    }
+    if (sha256.present) {
+      map['sha256'] = Variable<String>(sha256.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (mime.present) {
+      map['mime'] = Variable<String>(mime.value);
+    }
+    if (engine.present) {
+      map['engine'] = Variable<String>(engine.value);
+    }
+    if (language.present) {
+      map['language'] = Variable<String>(language.value);
+    }
+    if (pageCount.present) {
+      map['page_count'] = Variable<int>(pageCount.value);
+    }
+    if (content.present) {
+      map['text'] = Variable<String>(content.value);
+    }
+    if (textNorm.present) {
+      map['text_norm'] = Variable<String>(textNorm.value);
+    }
+    if (confidence.present) {
+      map['confidence'] = Variable<double>(confidence.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrDocumentsCompanion(')
+          ..write('id: $id, ')
+          ..write('path: $path, ')
+          ..write('sha256: $sha256, ')
+          ..write('title: $title, ')
+          ..write('mime: $mime, ')
+          ..write('engine: $engine, ')
+          ..write('language: $language, ')
+          ..write('pageCount: $pageCount, ')
+          ..write('content: $content, ')
+          ..write('textNorm: $textNorm, ')
+          ..write('confidence: $confidence, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $OcrPagesTable extends OcrPages
+    with TableInfo<$OcrPagesTable, OcrPageRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OcrPagesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _docIdMeta = const VerificationMeta('docId');
+  @override
+  late final GeneratedColumn<int> docId = GeneratedColumn<int>(
+    'doc_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES ocr_documents (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _pageNoMeta = const VerificationMeta('pageNo');
+  @override
+  late final GeneratedColumn<int> pageNo = GeneratedColumn<int>(
+    'page_no',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _widthMeta = const VerificationMeta('width');
+  @override
+  late final GeneratedColumn<int> width = GeneratedColumn<int>(
+    'width',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _heightMeta = const VerificationMeta('height');
+  @override
+  late final GeneratedColumn<int> height = GeneratedColumn<int>(
+    'height',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _contentMeta = const VerificationMeta(
+    'content',
+  );
+  @override
+  late final GeneratedColumn<String> content = GeneratedColumn<String>(
+    'text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _textNormMeta = const VerificationMeta(
+    'textNorm',
+  );
+  @override
+  late final GeneratedColumn<String> textNorm = GeneratedColumn<String>(
+    'text_norm',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _confidenceMeta = const VerificationMeta(
+    'confidence',
+  );
+  @override
+  late final GeneratedColumn<double> confidence = GeneratedColumn<double>(
+    'confidence',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    docId,
+    pageNo,
+    width,
+    height,
+    content,
+    textNorm,
+    confidence,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'ocr_pages';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OcrPageRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('doc_id')) {
+      context.handle(
+        _docIdMeta,
+        docId.isAcceptableOrUnknown(data['doc_id']!, _docIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_docIdMeta);
+    }
+    if (data.containsKey('page_no')) {
+      context.handle(
+        _pageNoMeta,
+        pageNo.isAcceptableOrUnknown(data['page_no']!, _pageNoMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pageNoMeta);
+    }
+    if (data.containsKey('width')) {
+      context.handle(
+        _widthMeta,
+        width.isAcceptableOrUnknown(data['width']!, _widthMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_widthMeta);
+    }
+    if (data.containsKey('height')) {
+      context.handle(
+        _heightMeta,
+        height.isAcceptableOrUnknown(data['height']!, _heightMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_heightMeta);
+    }
+    if (data.containsKey('text')) {
+      context.handle(
+        _contentMeta,
+        content.isAcceptableOrUnknown(data['text']!, _contentMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_contentMeta);
+    }
+    if (data.containsKey('text_norm')) {
+      context.handle(
+        _textNormMeta,
+        textNorm.isAcceptableOrUnknown(data['text_norm']!, _textNormMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_textNormMeta);
+    }
+    if (data.containsKey('confidence')) {
+      context.handle(
+        _confidenceMeta,
+        confidence.isAcceptableOrUnknown(data['confidence']!, _confidenceMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {docId, pageNo};
+  @override
+  OcrPageRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OcrPageRow(
+      docId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}doc_id'],
+      )!,
+      pageNo: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}page_no'],
+      )!,
+      width: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}width'],
+      )!,
+      height: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}height'],
+      )!,
+      content: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}text'],
+      )!,
+      textNorm: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}text_norm'],
+      )!,
+      confidence: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}confidence'],
+      ),
+    );
+  }
+
+  @override
+  $OcrPagesTable createAlias(String alias) {
+    return $OcrPagesTable(attachedDatabase, alias);
+  }
+}
+
+class OcrPageRow extends DataClass implements Insertable<OcrPageRow> {
+  final int docId;
+  final int pageNo;
+  final int width;
+  final int height;
+
+  /// Распознанный текст страницы (SQL-колонка `text`).
+  final String content;
+
+  /// Нормализованный текст страницы (тот же нормализатор, что и у документа).
+  final String textNorm;
+  final double? confidence;
+  const OcrPageRow({
+    required this.docId,
+    required this.pageNo,
+    required this.width,
+    required this.height,
+    required this.content,
+    required this.textNorm,
+    this.confidence,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['doc_id'] = Variable<int>(docId);
+    map['page_no'] = Variable<int>(pageNo);
+    map['width'] = Variable<int>(width);
+    map['height'] = Variable<int>(height);
+    map['text'] = Variable<String>(content);
+    map['text_norm'] = Variable<String>(textNorm);
+    if (!nullToAbsent || confidence != null) {
+      map['confidence'] = Variable<double>(confidence);
+    }
+    return map;
+  }
+
+  OcrPagesCompanion toCompanion(bool nullToAbsent) {
+    return OcrPagesCompanion(
+      docId: Value(docId),
+      pageNo: Value(pageNo),
+      width: Value(width),
+      height: Value(height),
+      content: Value(content),
+      textNorm: Value(textNorm),
+      confidence: confidence == null && nullToAbsent
+          ? const Value.absent()
+          : Value(confidence),
+    );
+  }
+
+  factory OcrPageRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OcrPageRow(
+      docId: serializer.fromJson<int>(json['docId']),
+      pageNo: serializer.fromJson<int>(json['pageNo']),
+      width: serializer.fromJson<int>(json['width']),
+      height: serializer.fromJson<int>(json['height']),
+      content: serializer.fromJson<String>(json['content']),
+      textNorm: serializer.fromJson<String>(json['textNorm']),
+      confidence: serializer.fromJson<double?>(json['confidence']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'docId': serializer.toJson<int>(docId),
+      'pageNo': serializer.toJson<int>(pageNo),
+      'width': serializer.toJson<int>(width),
+      'height': serializer.toJson<int>(height),
+      'content': serializer.toJson<String>(content),
+      'textNorm': serializer.toJson<String>(textNorm),
+      'confidence': serializer.toJson<double?>(confidence),
+    };
+  }
+
+  OcrPageRow copyWith({
+    int? docId,
+    int? pageNo,
+    int? width,
+    int? height,
+    String? content,
+    String? textNorm,
+    Value<double?> confidence = const Value.absent(),
+  }) => OcrPageRow(
+    docId: docId ?? this.docId,
+    pageNo: pageNo ?? this.pageNo,
+    width: width ?? this.width,
+    height: height ?? this.height,
+    content: content ?? this.content,
+    textNorm: textNorm ?? this.textNorm,
+    confidence: confidence.present ? confidence.value : this.confidence,
+  );
+  OcrPageRow copyWithCompanion(OcrPagesCompanion data) {
+    return OcrPageRow(
+      docId: data.docId.present ? data.docId.value : this.docId,
+      pageNo: data.pageNo.present ? data.pageNo.value : this.pageNo,
+      width: data.width.present ? data.width.value : this.width,
+      height: data.height.present ? data.height.value : this.height,
+      content: data.content.present ? data.content.value : this.content,
+      textNorm: data.textNorm.present ? data.textNorm.value : this.textNorm,
+      confidence: data.confidence.present
+          ? data.confidence.value
+          : this.confidence,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrPageRow(')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('content: $content, ')
+          ..write('textNorm: $textNorm, ')
+          ..write('confidence: $confidence')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(docId, pageNo, width, height, content, textNorm, confidence);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OcrPageRow &&
+          other.docId == this.docId &&
+          other.pageNo == this.pageNo &&
+          other.width == this.width &&
+          other.height == this.height &&
+          other.content == this.content &&
+          other.textNorm == this.textNorm &&
+          other.confidence == this.confidence);
+}
+
+class OcrPagesCompanion extends UpdateCompanion<OcrPageRow> {
+  final Value<int> docId;
+  final Value<int> pageNo;
+  final Value<int> width;
+  final Value<int> height;
+  final Value<String> content;
+  final Value<String> textNorm;
+  final Value<double?> confidence;
+  final Value<int> rowid;
+  const OcrPagesCompanion({
+    this.docId = const Value.absent(),
+    this.pageNo = const Value.absent(),
+    this.width = const Value.absent(),
+    this.height = const Value.absent(),
+    this.content = const Value.absent(),
+    this.textNorm = const Value.absent(),
+    this.confidence = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  OcrPagesCompanion.insert({
+    required int docId,
+    required int pageNo,
+    required int width,
+    required int height,
+    required String content,
+    required String textNorm,
+    this.confidence = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : docId = Value(docId),
+       pageNo = Value(pageNo),
+       width = Value(width),
+       height = Value(height),
+       content = Value(content),
+       textNorm = Value(textNorm);
+  static Insertable<OcrPageRow> custom({
+    Expression<int>? docId,
+    Expression<int>? pageNo,
+    Expression<int>? width,
+    Expression<int>? height,
+    Expression<String>? content,
+    Expression<String>? textNorm,
+    Expression<double>? confidence,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (docId != null) 'doc_id': docId,
+      if (pageNo != null) 'page_no': pageNo,
+      if (width != null) 'width': width,
+      if (height != null) 'height': height,
+      if (content != null) 'text': content,
+      if (textNorm != null) 'text_norm': textNorm,
+      if (confidence != null) 'confidence': confidence,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  OcrPagesCompanion copyWith({
+    Value<int>? docId,
+    Value<int>? pageNo,
+    Value<int>? width,
+    Value<int>? height,
+    Value<String>? content,
+    Value<String>? textNorm,
+    Value<double?>? confidence,
+    Value<int>? rowid,
+  }) {
+    return OcrPagesCompanion(
+      docId: docId ?? this.docId,
+      pageNo: pageNo ?? this.pageNo,
+      width: width ?? this.width,
+      height: height ?? this.height,
+      content: content ?? this.content,
+      textNorm: textNorm ?? this.textNorm,
+      confidence: confidence ?? this.confidence,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (docId.present) {
+      map['doc_id'] = Variable<int>(docId.value);
+    }
+    if (pageNo.present) {
+      map['page_no'] = Variable<int>(pageNo.value);
+    }
+    if (width.present) {
+      map['width'] = Variable<int>(width.value);
+    }
+    if (height.present) {
+      map['height'] = Variable<int>(height.value);
+    }
+    if (content.present) {
+      map['text'] = Variable<String>(content.value);
+    }
+    if (textNorm.present) {
+      map['text_norm'] = Variable<String>(textNorm.value);
+    }
+    if (confidence.present) {
+      map['confidence'] = Variable<double>(confidence.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrPagesCompanion(')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('width: $width, ')
+          ..write('height: $height, ')
+          ..write('content: $content, ')
+          ..write('textNorm: $textNorm, ')
+          ..write('confidence: $confidence, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $OcrBlocksTable extends OcrBlocks
+    with TableInfo<$OcrBlocksTable, OcrBlockRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OcrBlocksTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _docIdMeta = const VerificationMeta('docId');
+  @override
+  late final GeneratedColumn<int> docId = GeneratedColumn<int>(
+    'doc_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES ocr_documents (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _pageNoMeta = const VerificationMeta('pageNo');
+  @override
+  late final GeneratedColumn<int> pageNo = GeneratedColumn<int>(
+    'page_no',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lineNoMeta = const VerificationMeta('lineNo');
+  @override
+  late final GeneratedColumn<int> lineNo = GeneratedColumn<int>(
+    'line_no',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _x0Meta = const VerificationMeta('x0');
+  @override
+  late final GeneratedColumn<double> x0 = GeneratedColumn<double>(
+    'x0',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _y0Meta = const VerificationMeta('y0');
+  @override
+  late final GeneratedColumn<double> y0 = GeneratedColumn<double>(
+    'y0',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _x1Meta = const VerificationMeta('x1');
+  @override
+  late final GeneratedColumn<double> x1 = GeneratedColumn<double>(
+    'x1',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _y1Meta = const VerificationMeta('y1');
+  @override
+  late final GeneratedColumn<double> y1 = GeneratedColumn<double>(
+    'y1',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _contentMeta = const VerificationMeta(
+    'content',
+  );
+  @override
+  late final GeneratedColumn<String> content = GeneratedColumn<String>(
+    'text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _scoreMeta = const VerificationMeta('score');
+  @override
+  late final GeneratedColumn<double> score = GeneratedColumn<double>(
+    'score',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    docId,
+    pageNo,
+    lineNo,
+    x0,
+    y0,
+    x1,
+    y1,
+    content,
+    score,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'ocr_blocks';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OcrBlockRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('doc_id')) {
+      context.handle(
+        _docIdMeta,
+        docId.isAcceptableOrUnknown(data['doc_id']!, _docIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_docIdMeta);
+    }
+    if (data.containsKey('page_no')) {
+      context.handle(
+        _pageNoMeta,
+        pageNo.isAcceptableOrUnknown(data['page_no']!, _pageNoMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pageNoMeta);
+    }
+    if (data.containsKey('line_no')) {
+      context.handle(
+        _lineNoMeta,
+        lineNo.isAcceptableOrUnknown(data['line_no']!, _lineNoMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_lineNoMeta);
+    }
+    if (data.containsKey('x0')) {
+      context.handle(_x0Meta, x0.isAcceptableOrUnknown(data['x0']!, _x0Meta));
+    } else if (isInserting) {
+      context.missing(_x0Meta);
+    }
+    if (data.containsKey('y0')) {
+      context.handle(_y0Meta, y0.isAcceptableOrUnknown(data['y0']!, _y0Meta));
+    } else if (isInserting) {
+      context.missing(_y0Meta);
+    }
+    if (data.containsKey('x1')) {
+      context.handle(_x1Meta, x1.isAcceptableOrUnknown(data['x1']!, _x1Meta));
+    } else if (isInserting) {
+      context.missing(_x1Meta);
+    }
+    if (data.containsKey('y1')) {
+      context.handle(_y1Meta, y1.isAcceptableOrUnknown(data['y1']!, _y1Meta));
+    } else if (isInserting) {
+      context.missing(_y1Meta);
+    }
+    if (data.containsKey('text')) {
+      context.handle(
+        _contentMeta,
+        content.isAcceptableOrUnknown(data['text']!, _contentMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_contentMeta);
+    }
+    if (data.containsKey('score')) {
+      context.handle(
+        _scoreMeta,
+        score.isAcceptableOrUnknown(data['score']!, _scoreMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  OcrBlockRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OcrBlockRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      docId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}doc_id'],
+      )!,
+      pageNo: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}page_no'],
+      )!,
+      lineNo: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}line_no'],
+      )!,
+      x0: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}x0'],
+      )!,
+      y0: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}y0'],
+      )!,
+      x1: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}x1'],
+      )!,
+      y1: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}y1'],
+      )!,
+      content: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}text'],
+      )!,
+      score: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}score'],
+      )!,
+    );
+  }
+
+  @override
+  $OcrBlocksTable createAlias(String alias) {
+    return $OcrBlocksTable(attachedDatabase, alias);
+  }
+}
+
+class OcrBlockRow extends DataClass implements Insertable<OcrBlockRow> {
+  final int id;
+  final int docId;
+  final int pageNo;
+  final int lineNo;
+  final double x0;
+  final double y0;
+  final double x1;
+  final double y1;
+
+  /// Распознанный текст блока (SQL-колонка `text`).
+  final String content;
+  final double score;
+  const OcrBlockRow({
+    required this.id,
+    required this.docId,
+    required this.pageNo,
+    required this.lineNo,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.content,
+    required this.score,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['doc_id'] = Variable<int>(docId);
+    map['page_no'] = Variable<int>(pageNo);
+    map['line_no'] = Variable<int>(lineNo);
+    map['x0'] = Variable<double>(x0);
+    map['y0'] = Variable<double>(y0);
+    map['x1'] = Variable<double>(x1);
+    map['y1'] = Variable<double>(y1);
+    map['text'] = Variable<String>(content);
+    map['score'] = Variable<double>(score);
+    return map;
+  }
+
+  OcrBlocksCompanion toCompanion(bool nullToAbsent) {
+    return OcrBlocksCompanion(
+      id: Value(id),
+      docId: Value(docId),
+      pageNo: Value(pageNo),
+      lineNo: Value(lineNo),
+      x0: Value(x0),
+      y0: Value(y0),
+      x1: Value(x1),
+      y1: Value(y1),
+      content: Value(content),
+      score: Value(score),
+    );
+  }
+
+  factory OcrBlockRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OcrBlockRow(
+      id: serializer.fromJson<int>(json['id']),
+      docId: serializer.fromJson<int>(json['docId']),
+      pageNo: serializer.fromJson<int>(json['pageNo']),
+      lineNo: serializer.fromJson<int>(json['lineNo']),
+      x0: serializer.fromJson<double>(json['x0']),
+      y0: serializer.fromJson<double>(json['y0']),
+      x1: serializer.fromJson<double>(json['x1']),
+      y1: serializer.fromJson<double>(json['y1']),
+      content: serializer.fromJson<String>(json['content']),
+      score: serializer.fromJson<double>(json['score']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'docId': serializer.toJson<int>(docId),
+      'pageNo': serializer.toJson<int>(pageNo),
+      'lineNo': serializer.toJson<int>(lineNo),
+      'x0': serializer.toJson<double>(x0),
+      'y0': serializer.toJson<double>(y0),
+      'x1': serializer.toJson<double>(x1),
+      'y1': serializer.toJson<double>(y1),
+      'content': serializer.toJson<String>(content),
+      'score': serializer.toJson<double>(score),
+    };
+  }
+
+  OcrBlockRow copyWith({
+    int? id,
+    int? docId,
+    int? pageNo,
+    int? lineNo,
+    double? x0,
+    double? y0,
+    double? x1,
+    double? y1,
+    String? content,
+    double? score,
+  }) => OcrBlockRow(
+    id: id ?? this.id,
+    docId: docId ?? this.docId,
+    pageNo: pageNo ?? this.pageNo,
+    lineNo: lineNo ?? this.lineNo,
+    x0: x0 ?? this.x0,
+    y0: y0 ?? this.y0,
+    x1: x1 ?? this.x1,
+    y1: y1 ?? this.y1,
+    content: content ?? this.content,
+    score: score ?? this.score,
+  );
+  OcrBlockRow copyWithCompanion(OcrBlocksCompanion data) {
+    return OcrBlockRow(
+      id: data.id.present ? data.id.value : this.id,
+      docId: data.docId.present ? data.docId.value : this.docId,
+      pageNo: data.pageNo.present ? data.pageNo.value : this.pageNo,
+      lineNo: data.lineNo.present ? data.lineNo.value : this.lineNo,
+      x0: data.x0.present ? data.x0.value : this.x0,
+      y0: data.y0.present ? data.y0.value : this.y0,
+      x1: data.x1.present ? data.x1.value : this.x1,
+      y1: data.y1.present ? data.y1.value : this.y1,
+      content: data.content.present ? data.content.value : this.content,
+      score: data.score.present ? data.score.value : this.score,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrBlockRow(')
+          ..write('id: $id, ')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('lineNo: $lineNo, ')
+          ..write('x0: $x0, ')
+          ..write('y0: $y0, ')
+          ..write('x1: $x1, ')
+          ..write('y1: $y1, ')
+          ..write('content: $content, ')
+          ..write('score: $score')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, docId, pageNo, lineNo, x0, y0, x1, y1, content, score);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OcrBlockRow &&
+          other.id == this.id &&
+          other.docId == this.docId &&
+          other.pageNo == this.pageNo &&
+          other.lineNo == this.lineNo &&
+          other.x0 == this.x0 &&
+          other.y0 == this.y0 &&
+          other.x1 == this.x1 &&
+          other.y1 == this.y1 &&
+          other.content == this.content &&
+          other.score == this.score);
+}
+
+class OcrBlocksCompanion extends UpdateCompanion<OcrBlockRow> {
+  final Value<int> id;
+  final Value<int> docId;
+  final Value<int> pageNo;
+  final Value<int> lineNo;
+  final Value<double> x0;
+  final Value<double> y0;
+  final Value<double> x1;
+  final Value<double> y1;
+  final Value<String> content;
+  final Value<double> score;
+  const OcrBlocksCompanion({
+    this.id = const Value.absent(),
+    this.docId = const Value.absent(),
+    this.pageNo = const Value.absent(),
+    this.lineNo = const Value.absent(),
+    this.x0 = const Value.absent(),
+    this.y0 = const Value.absent(),
+    this.x1 = const Value.absent(),
+    this.y1 = const Value.absent(),
+    this.content = const Value.absent(),
+    this.score = const Value.absent(),
+  });
+  OcrBlocksCompanion.insert({
+    this.id = const Value.absent(),
+    required int docId,
+    required int pageNo,
+    required int lineNo,
+    required double x0,
+    required double y0,
+    required double x1,
+    required double y1,
+    required String content,
+    this.score = const Value.absent(),
+  }) : docId = Value(docId),
+       pageNo = Value(pageNo),
+       lineNo = Value(lineNo),
+       x0 = Value(x0),
+       y0 = Value(y0),
+       x1 = Value(x1),
+       y1 = Value(y1),
+       content = Value(content);
+  static Insertable<OcrBlockRow> custom({
+    Expression<int>? id,
+    Expression<int>? docId,
+    Expression<int>? pageNo,
+    Expression<int>? lineNo,
+    Expression<double>? x0,
+    Expression<double>? y0,
+    Expression<double>? x1,
+    Expression<double>? y1,
+    Expression<String>? content,
+    Expression<double>? score,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (docId != null) 'doc_id': docId,
+      if (pageNo != null) 'page_no': pageNo,
+      if (lineNo != null) 'line_no': lineNo,
+      if (x0 != null) 'x0': x0,
+      if (y0 != null) 'y0': y0,
+      if (x1 != null) 'x1': x1,
+      if (y1 != null) 'y1': y1,
+      if (content != null) 'text': content,
+      if (score != null) 'score': score,
+    });
+  }
+
+  OcrBlocksCompanion copyWith({
+    Value<int>? id,
+    Value<int>? docId,
+    Value<int>? pageNo,
+    Value<int>? lineNo,
+    Value<double>? x0,
+    Value<double>? y0,
+    Value<double>? x1,
+    Value<double>? y1,
+    Value<String>? content,
+    Value<double>? score,
+  }) {
+    return OcrBlocksCompanion(
+      id: id ?? this.id,
+      docId: docId ?? this.docId,
+      pageNo: pageNo ?? this.pageNo,
+      lineNo: lineNo ?? this.lineNo,
+      x0: x0 ?? this.x0,
+      y0: y0 ?? this.y0,
+      x1: x1 ?? this.x1,
+      y1: y1 ?? this.y1,
+      content: content ?? this.content,
+      score: score ?? this.score,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (docId.present) {
+      map['doc_id'] = Variable<int>(docId.value);
+    }
+    if (pageNo.present) {
+      map['page_no'] = Variable<int>(pageNo.value);
+    }
+    if (lineNo.present) {
+      map['line_no'] = Variable<int>(lineNo.value);
+    }
+    if (x0.present) {
+      map['x0'] = Variable<double>(x0.value);
+    }
+    if (y0.present) {
+      map['y0'] = Variable<double>(y0.value);
+    }
+    if (x1.present) {
+      map['x1'] = Variable<double>(x1.value);
+    }
+    if (y1.present) {
+      map['y1'] = Variable<double>(y1.value);
+    }
+    if (content.present) {
+      map['text'] = Variable<String>(content.value);
+    }
+    if (score.present) {
+      map['score'] = Variable<double>(score.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrBlocksCompanion(')
+          ..write('id: $id, ')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('lineNo: $lineNo, ')
+          ..write('x0: $x0, ')
+          ..write('y0: $y0, ')
+          ..write('x1: $x1, ')
+          ..write('y1: $y1, ')
+          ..write('content: $content, ')
+          ..write('score: $score')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $OcrEntitiesTable extends OcrEntities
+    with TableInfo<$OcrEntitiesTable, OcrEntityRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OcrEntitiesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _docIdMeta = const VerificationMeta('docId');
+  @override
+  late final GeneratedColumn<int> docId = GeneratedColumn<int>(
+    'doc_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES ocr_documents (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _pageNoMeta = const VerificationMeta('pageNo');
+  @override
+  late final GeneratedColumn<int> pageNo = GeneratedColumn<int>(
+    'page_no',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<String> kind = GeneratedColumn<String>(
+    'kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _valueMeta = const VerificationMeta('value');
+  @override
+  late final GeneratedColumn<String> value = GeneratedColumn<String>(
+    'value',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _normalizedMeta = const VerificationMeta(
+    'normalized',
+  );
+  @override
+  late final GeneratedColumn<String> normalized = GeneratedColumn<String>(
+    'normalized',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _contextMeta = const VerificationMeta(
+    'context',
+  );
+  @override
+  late final GeneratedColumn<String> context = GeneratedColumn<String>(
+    'context',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _confidenceMeta = const VerificationMeta(
+    'confidence',
+  );
+  @override
+  late final GeneratedColumn<double> confidence = GeneratedColumn<double>(
+    'confidence',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    docId,
+    pageNo,
+    kind,
+    value,
+    normalized,
+    context,
+    confidence,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'ocr_entities';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OcrEntityRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('doc_id')) {
+      context.handle(
+        _docIdMeta,
+        docId.isAcceptableOrUnknown(data['doc_id']!, _docIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_docIdMeta);
+    }
+    if (data.containsKey('page_no')) {
+      context.handle(
+        _pageNoMeta,
+        pageNo.isAcceptableOrUnknown(data['page_no']!, _pageNoMeta),
+      );
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_kindMeta);
+    }
+    if (data.containsKey('value')) {
+      context.handle(
+        _valueMeta,
+        value.isAcceptableOrUnknown(data['value']!, _valueMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_valueMeta);
+    }
+    if (data.containsKey('normalized')) {
+      context.handle(
+        _normalizedMeta,
+        normalized.isAcceptableOrUnknown(data['normalized']!, _normalizedMeta),
+      );
+    }
+    if (data.containsKey('context')) {
+      context.handle(
+        _contextMeta,
+        this.context.isAcceptableOrUnknown(data['context']!, _contextMeta),
+      );
+    }
+    if (data.containsKey('confidence')) {
+      context.handle(
+        _confidenceMeta,
+        confidence.isAcceptableOrUnknown(data['confidence']!, _confidenceMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  OcrEntityRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OcrEntityRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      docId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}doc_id'],
+      )!,
+      pageNo: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}page_no'],
+      ),
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}kind'],
+      )!,
+      value: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}value'],
+      )!,
+      normalized: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}normalized'],
+      ),
+      context: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}context'],
+      ),
+      confidence: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}confidence'],
+      ),
+    );
+  }
+
+  @override
+  $OcrEntitiesTable createAlias(String alias) {
+    return $OcrEntitiesTable(attachedDatabase, alias);
+  }
+}
+
+class OcrEntityRow extends DataClass implements Insertable<OcrEntityRow> {
+  final int id;
+  final int docId;
+  final int? pageNo;
+
+  /// Тип реквизита: `inn`, `ogrn`, `snils`, `kpp`, `bik`, `account`, `date`,
+  /// `amount`, `contract`, `org`, `fio` и т.п.
+  final String kind;
+  final String value;
+  final String? normalized;
+  final String? context;
+  final double? confidence;
+  const OcrEntityRow({
+    required this.id,
+    required this.docId,
+    this.pageNo,
+    required this.kind,
+    required this.value,
+    this.normalized,
+    this.context,
+    this.confidence,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['doc_id'] = Variable<int>(docId);
+    if (!nullToAbsent || pageNo != null) {
+      map['page_no'] = Variable<int>(pageNo);
+    }
+    map['kind'] = Variable<String>(kind);
+    map['value'] = Variable<String>(value);
+    if (!nullToAbsent || normalized != null) {
+      map['normalized'] = Variable<String>(normalized);
+    }
+    if (!nullToAbsent || context != null) {
+      map['context'] = Variable<String>(context);
+    }
+    if (!nullToAbsent || confidence != null) {
+      map['confidence'] = Variable<double>(confidence);
+    }
+    return map;
+  }
+
+  OcrEntitiesCompanion toCompanion(bool nullToAbsent) {
+    return OcrEntitiesCompanion(
+      id: Value(id),
+      docId: Value(docId),
+      pageNo: pageNo == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pageNo),
+      kind: Value(kind),
+      value: Value(value),
+      normalized: normalized == null && nullToAbsent
+          ? const Value.absent()
+          : Value(normalized),
+      context: context == null && nullToAbsent
+          ? const Value.absent()
+          : Value(context),
+      confidence: confidence == null && nullToAbsent
+          ? const Value.absent()
+          : Value(confidence),
+    );
+  }
+
+  factory OcrEntityRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OcrEntityRow(
+      id: serializer.fromJson<int>(json['id']),
+      docId: serializer.fromJson<int>(json['docId']),
+      pageNo: serializer.fromJson<int?>(json['pageNo']),
+      kind: serializer.fromJson<String>(json['kind']),
+      value: serializer.fromJson<String>(json['value']),
+      normalized: serializer.fromJson<String?>(json['normalized']),
+      context: serializer.fromJson<String?>(json['context']),
+      confidence: serializer.fromJson<double?>(json['confidence']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'docId': serializer.toJson<int>(docId),
+      'pageNo': serializer.toJson<int?>(pageNo),
+      'kind': serializer.toJson<String>(kind),
+      'value': serializer.toJson<String>(value),
+      'normalized': serializer.toJson<String?>(normalized),
+      'context': serializer.toJson<String?>(context),
+      'confidence': serializer.toJson<double?>(confidence),
+    };
+  }
+
+  OcrEntityRow copyWith({
+    int? id,
+    int? docId,
+    Value<int?> pageNo = const Value.absent(),
+    String? kind,
+    String? value,
+    Value<String?> normalized = const Value.absent(),
+    Value<String?> context = const Value.absent(),
+    Value<double?> confidence = const Value.absent(),
+  }) => OcrEntityRow(
+    id: id ?? this.id,
+    docId: docId ?? this.docId,
+    pageNo: pageNo.present ? pageNo.value : this.pageNo,
+    kind: kind ?? this.kind,
+    value: value ?? this.value,
+    normalized: normalized.present ? normalized.value : this.normalized,
+    context: context.present ? context.value : this.context,
+    confidence: confidence.present ? confidence.value : this.confidence,
+  );
+  OcrEntityRow copyWithCompanion(OcrEntitiesCompanion data) {
+    return OcrEntityRow(
+      id: data.id.present ? data.id.value : this.id,
+      docId: data.docId.present ? data.docId.value : this.docId,
+      pageNo: data.pageNo.present ? data.pageNo.value : this.pageNo,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      value: data.value.present ? data.value.value : this.value,
+      normalized: data.normalized.present
+          ? data.normalized.value
+          : this.normalized,
+      context: data.context.present ? data.context.value : this.context,
+      confidence: data.confidence.present
+          ? data.confidence.value
+          : this.confidence,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrEntityRow(')
+          ..write('id: $id, ')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('kind: $kind, ')
+          ..write('value: $value, ')
+          ..write('normalized: $normalized, ')
+          ..write('context: $context, ')
+          ..write('confidence: $confidence')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    docId,
+    pageNo,
+    kind,
+    value,
+    normalized,
+    context,
+    confidence,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OcrEntityRow &&
+          other.id == this.id &&
+          other.docId == this.docId &&
+          other.pageNo == this.pageNo &&
+          other.kind == this.kind &&
+          other.value == this.value &&
+          other.normalized == this.normalized &&
+          other.context == this.context &&
+          other.confidence == this.confidence);
+}
+
+class OcrEntitiesCompanion extends UpdateCompanion<OcrEntityRow> {
+  final Value<int> id;
+  final Value<int> docId;
+  final Value<int?> pageNo;
+  final Value<String> kind;
+  final Value<String> value;
+  final Value<String?> normalized;
+  final Value<String?> context;
+  final Value<double?> confidence;
+  const OcrEntitiesCompanion({
+    this.id = const Value.absent(),
+    this.docId = const Value.absent(),
+    this.pageNo = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.value = const Value.absent(),
+    this.normalized = const Value.absent(),
+    this.context = const Value.absent(),
+    this.confidence = const Value.absent(),
+  });
+  OcrEntitiesCompanion.insert({
+    this.id = const Value.absent(),
+    required int docId,
+    this.pageNo = const Value.absent(),
+    required String kind,
+    required String value,
+    this.normalized = const Value.absent(),
+    this.context = const Value.absent(),
+    this.confidence = const Value.absent(),
+  }) : docId = Value(docId),
+       kind = Value(kind),
+       value = Value(value);
+  static Insertable<OcrEntityRow> custom({
+    Expression<int>? id,
+    Expression<int>? docId,
+    Expression<int>? pageNo,
+    Expression<String>? kind,
+    Expression<String>? value,
+    Expression<String>? normalized,
+    Expression<String>? context,
+    Expression<double>? confidence,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (docId != null) 'doc_id': docId,
+      if (pageNo != null) 'page_no': pageNo,
+      if (kind != null) 'kind': kind,
+      if (value != null) 'value': value,
+      if (normalized != null) 'normalized': normalized,
+      if (context != null) 'context': context,
+      if (confidence != null) 'confidence': confidence,
+    });
+  }
+
+  OcrEntitiesCompanion copyWith({
+    Value<int>? id,
+    Value<int>? docId,
+    Value<int?>? pageNo,
+    Value<String>? kind,
+    Value<String>? value,
+    Value<String?>? normalized,
+    Value<String?>? context,
+    Value<double?>? confidence,
+  }) {
+    return OcrEntitiesCompanion(
+      id: id ?? this.id,
+      docId: docId ?? this.docId,
+      pageNo: pageNo ?? this.pageNo,
+      kind: kind ?? this.kind,
+      value: value ?? this.value,
+      normalized: normalized ?? this.normalized,
+      context: context ?? this.context,
+      confidence: confidence ?? this.confidence,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (docId.present) {
+      map['doc_id'] = Variable<int>(docId.value);
+    }
+    if (pageNo.present) {
+      map['page_no'] = Variable<int>(pageNo.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<String>(kind.value);
+    }
+    if (value.present) {
+      map['value'] = Variable<String>(value.value);
+    }
+    if (normalized.present) {
+      map['normalized'] = Variable<String>(normalized.value);
+    }
+    if (context.present) {
+      map['context'] = Variable<String>(context.value);
+    }
+    if (confidence.present) {
+      map['confidence'] = Variable<double>(confidence.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OcrEntitiesCompanion(')
+          ..write('id: $id, ')
+          ..write('docId: $docId, ')
+          ..write('pageNo: $pageNo, ')
+          ..write('kind: $kind, ')
+          ..write('value: $value, ')
+          ..write('normalized: $normalized, ')
+          ..write('context: $context, ')
+          ..write('confidence: $confidence')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -4239,6 +6518,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $WatchFoldersTable watchFolders = $WatchFoldersTable(this);
   late final $SecureCardsTable secureCards = $SecureCardsTable(this);
   late final $AuditLogsTable auditLogs = $AuditLogsTable(this);
+  late final $OcrDocumentsTable ocrDocuments = $OcrDocumentsTable(this);
+  late final $OcrPagesTable ocrPages = $OcrPagesTable(this);
+  late final $OcrBlocksTable ocrBlocks = $OcrBlocksTable(this);
+  late final $OcrEntitiesTable ocrEntities = $OcrEntitiesTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -4253,6 +6536,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     watchFolders,
     secureCards,
     auditLogs,
+    ocrDocuments,
+    ocrPages,
+    ocrBlocks,
+    ocrEntities,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -4276,6 +6563,27 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         limitUpdateKind: UpdateKind.delete,
       ),
       result: [TableUpdate('watch_folders', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'ocr_documents',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('ocr_pages', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'ocr_documents',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('ocr_blocks', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'ocr_documents',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('ocr_entities', kind: UpdateKind.delete)],
     ),
   ]);
 }
@@ -7136,6 +9444,1776 @@ typedef $$AuditLogsTableProcessedTableManager =
       AuditLog,
       PrefetchHooks Function()
     >;
+typedef $$OcrDocumentsTableCreateCompanionBuilder =
+    OcrDocumentsCompanion Function({
+      Value<int> id,
+      required String path,
+      Value<String?> sha256,
+      Value<String?> title,
+      Value<String?> mime,
+      Value<String?> engine,
+      Value<String?> language,
+      Value<int> pageCount,
+      required String content,
+      required String textNorm,
+      Value<double?> confidence,
+      required int createdAt,
+      required int updatedAt,
+    });
+typedef $$OcrDocumentsTableUpdateCompanionBuilder =
+    OcrDocumentsCompanion Function({
+      Value<int> id,
+      Value<String> path,
+      Value<String?> sha256,
+      Value<String?> title,
+      Value<String?> mime,
+      Value<String?> engine,
+      Value<String?> language,
+      Value<int> pageCount,
+      Value<String> content,
+      Value<String> textNorm,
+      Value<double?> confidence,
+      Value<int> createdAt,
+      Value<int> updatedAt,
+    });
+
+final class $$OcrDocumentsTableReferences
+    extends BaseReferences<_$AppDatabase, $OcrDocumentsTable, OcrDocumentRow> {
+  $$OcrDocumentsTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static MultiTypedResultKey<$OcrPagesTable, List<OcrPageRow>>
+  _ocrPagesRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.ocrPages,
+    aliasName: 'ocr_documents__id__ocr_pages__doc_id',
+  );
+
+  $$OcrPagesTableProcessedTableManager get ocrPagesRefs {
+    final manager = $$OcrPagesTableTableManager(
+      $_db,
+      $_db.ocrPages,
+    ).filter((f) => f.docId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_ocrPagesRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$OcrBlocksTable, List<OcrBlockRow>>
+  _ocrBlocksRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.ocrBlocks,
+    aliasName: 'ocr_documents__id__ocr_blocks__doc_id',
+  );
+
+  $$OcrBlocksTableProcessedTableManager get ocrBlocksRefs {
+    final manager = $$OcrBlocksTableTableManager(
+      $_db,
+      $_db.ocrBlocks,
+    ).filter((f) => f.docId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_ocrBlocksRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$OcrEntitiesTable, List<OcrEntityRow>>
+  _ocrEntitiesRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.ocrEntities,
+    aliasName: 'ocr_documents__id__ocr_entities__doc_id',
+  );
+
+  $$OcrEntitiesTableProcessedTableManager get ocrEntitiesRefs {
+    final manager = $$OcrEntitiesTableTableManager(
+      $_db,
+      $_db.ocrEntities,
+    ).filter((f) => f.docId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_ocrEntitiesRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+}
+
+class $$OcrDocumentsTableFilterComposer
+    extends Composer<_$AppDatabase, $OcrDocumentsTable> {
+  $$OcrDocumentsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sha256 => $composableBuilder(
+    column: $table.sha256,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mime => $composableBuilder(
+    column: $table.mime,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get engine => $composableBuilder(
+    column: $table.engine,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get language => $composableBuilder(
+    column: $table.language,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pageCount => $composableBuilder(
+    column: $table.pageCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get textNorm => $composableBuilder(
+    column: $table.textNorm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  Expression<bool> ocrPagesRefs(
+    Expression<bool> Function($$OcrPagesTableFilterComposer f) f,
+  ) {
+    final $$OcrPagesTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrPages,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrPagesTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrPages,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> ocrBlocksRefs(
+    Expression<bool> Function($$OcrBlocksTableFilterComposer f) f,
+  ) {
+    final $$OcrBlocksTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrBlocks,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrBlocksTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrBlocks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> ocrEntitiesRefs(
+    Expression<bool> Function($$OcrEntitiesTableFilterComposer f) f,
+  ) {
+    final $$OcrEntitiesTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrEntities,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrEntitiesTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrEntities,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+}
+
+class $$OcrDocumentsTableOrderingComposer
+    extends Composer<_$AppDatabase, $OcrDocumentsTable> {
+  $$OcrDocumentsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sha256 => $composableBuilder(
+    column: $table.sha256,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mime => $composableBuilder(
+    column: $table.mime,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get engine => $composableBuilder(
+    column: $table.engine,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get language => $composableBuilder(
+    column: $table.language,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pageCount => $composableBuilder(
+    column: $table.pageCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get textNorm => $composableBuilder(
+    column: $table.textNorm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$OcrDocumentsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OcrDocumentsTable> {
+  $$OcrDocumentsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get path =>
+      $composableBuilder(column: $table.path, builder: (column) => column);
+
+  GeneratedColumn<String> get sha256 =>
+      $composableBuilder(column: $table.sha256, builder: (column) => column);
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get mime =>
+      $composableBuilder(column: $table.mime, builder: (column) => column);
+
+  GeneratedColumn<String> get engine =>
+      $composableBuilder(column: $table.engine, builder: (column) => column);
+
+  GeneratedColumn<String> get language =>
+      $composableBuilder(column: $table.language, builder: (column) => column);
+
+  GeneratedColumn<int> get pageCount =>
+      $composableBuilder(column: $table.pageCount, builder: (column) => column);
+
+  GeneratedColumn<String> get content =>
+      $composableBuilder(column: $table.content, builder: (column) => column);
+
+  GeneratedColumn<String> get textNorm =>
+      $composableBuilder(column: $table.textNorm, builder: (column) => column);
+
+  GeneratedColumn<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  Expression<T> ocrPagesRefs<T extends Object>(
+    Expression<T> Function($$OcrPagesTableAnnotationComposer a) f,
+  ) {
+    final $$OcrPagesTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrPages,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrPagesTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrPages,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<T> ocrBlocksRefs<T extends Object>(
+    Expression<T> Function($$OcrBlocksTableAnnotationComposer a) f,
+  ) {
+    final $$OcrBlocksTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrBlocks,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrBlocksTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrBlocks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<T> ocrEntitiesRefs<T extends Object>(
+    Expression<T> Function($$OcrEntitiesTableAnnotationComposer a) f,
+  ) {
+    final $$OcrEntitiesTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.ocrEntities,
+      getReferencedColumn: (t) => t.docId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrEntitiesTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrEntities,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+}
+
+class $$OcrDocumentsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OcrDocumentsTable,
+          OcrDocumentRow,
+          $$OcrDocumentsTableFilterComposer,
+          $$OcrDocumentsTableOrderingComposer,
+          $$OcrDocumentsTableAnnotationComposer,
+          $$OcrDocumentsTableCreateCompanionBuilder,
+          $$OcrDocumentsTableUpdateCompanionBuilder,
+          (OcrDocumentRow, $$OcrDocumentsTableReferences),
+          OcrDocumentRow,
+          PrefetchHooks Function({
+            bool ocrPagesRefs,
+            bool ocrBlocksRefs,
+            bool ocrEntitiesRefs,
+          })
+        > {
+  $$OcrDocumentsTableTableManager(_$AppDatabase db, $OcrDocumentsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OcrDocumentsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OcrDocumentsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OcrDocumentsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> path = const Value.absent(),
+                Value<String?> sha256 = const Value.absent(),
+                Value<String?> title = const Value.absent(),
+                Value<String?> mime = const Value.absent(),
+                Value<String?> engine = const Value.absent(),
+                Value<String?> language = const Value.absent(),
+                Value<int> pageCount = const Value.absent(),
+                Value<String> content = const Value.absent(),
+                Value<String> textNorm = const Value.absent(),
+                Value<double?> confidence = const Value.absent(),
+                Value<int> createdAt = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+              }) => OcrDocumentsCompanion(
+                id: id,
+                path: path,
+                sha256: sha256,
+                title: title,
+                mime: mime,
+                engine: engine,
+                language: language,
+                pageCount: pageCount,
+                content: content,
+                textNorm: textNorm,
+                confidence: confidence,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String path,
+                Value<String?> sha256 = const Value.absent(),
+                Value<String?> title = const Value.absent(),
+                Value<String?> mime = const Value.absent(),
+                Value<String?> engine = const Value.absent(),
+                Value<String?> language = const Value.absent(),
+                Value<int> pageCount = const Value.absent(),
+                required String content,
+                required String textNorm,
+                Value<double?> confidence = const Value.absent(),
+                required int createdAt,
+                required int updatedAt,
+              }) => OcrDocumentsCompanion.insert(
+                id: id,
+                path: path,
+                sha256: sha256,
+                title: title,
+                mime: mime,
+                engine: engine,
+                language: language,
+                pageCount: pageCount,
+                content: content,
+                textNorm: textNorm,
+                confidence: confidence,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$OcrDocumentsTable, OcrDocumentRow>(table),
+                  $$OcrDocumentsTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback:
+              ({
+                ocrPagesRefs = false,
+                ocrBlocksRefs = false,
+                ocrEntitiesRefs = false,
+              }) {
+                return PrefetchHooks(
+                  db: db,
+                  explicitlyWatchedTables: [
+                    if (ocrPagesRefs) db.ocrPages,
+                    if (ocrBlocksRefs) db.ocrBlocks,
+                    if (ocrEntitiesRefs) db.ocrEntities,
+                  ],
+                  addJoins: null,
+                  getPrefetchedDataCallback: (items) async {
+                    return [
+                      if (ocrPagesRefs)
+                        await $_getPrefetchedDataByColumns<
+                          OcrDocumentRow,
+                          $OcrDocumentsTable,
+                          OcrPageRow,
+                          $OcrPagesTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$OcrDocumentsTableReferences
+                              ._ocrPagesRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$OcrDocumentsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).ocrPagesRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'doc_id',
+                          typedResults: items,
+                        ),
+                      if (ocrBlocksRefs)
+                        await $_getPrefetchedDataByColumns<
+                          OcrDocumentRow,
+                          $OcrDocumentsTable,
+                          OcrBlockRow,
+                          $OcrBlocksTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$OcrDocumentsTableReferences
+                              ._ocrBlocksRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$OcrDocumentsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).ocrBlocksRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'doc_id',
+                          typedResults: items,
+                        ),
+                      if (ocrEntitiesRefs)
+                        await $_getPrefetchedDataByColumns<
+                          OcrDocumentRow,
+                          $OcrDocumentsTable,
+                          OcrEntityRow,
+                          $OcrEntitiesTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$OcrDocumentsTableReferences
+                              ._ocrEntitiesRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$OcrDocumentsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).ocrEntitiesRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'doc_id',
+                          typedResults: items,
+                        ),
+                    ];
+                  },
+                );
+              },
+        ),
+      );
+}
+
+typedef $$OcrDocumentsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OcrDocumentsTable,
+      OcrDocumentRow,
+      $$OcrDocumentsTableFilterComposer,
+      $$OcrDocumentsTableOrderingComposer,
+      $$OcrDocumentsTableAnnotationComposer,
+      $$OcrDocumentsTableCreateCompanionBuilder,
+      $$OcrDocumentsTableUpdateCompanionBuilder,
+      (OcrDocumentRow, $$OcrDocumentsTableReferences),
+      OcrDocumentRow,
+      PrefetchHooks Function({
+        bool ocrPagesRefs,
+        bool ocrBlocksRefs,
+        bool ocrEntitiesRefs,
+      })
+    >;
+typedef $$OcrPagesTableCreateCompanionBuilder = OcrPagesCompanion Function({
+  required int docId,
+  required int pageNo,
+  required int width,
+  required int height,
+  required String content,
+  required String textNorm,
+  Value<double?> confidence,
+  Value<int> rowid,
+});
+typedef $$OcrPagesTableUpdateCompanionBuilder = OcrPagesCompanion Function({
+  Value<int> docId,
+  Value<int> pageNo,
+  Value<int> width,
+  Value<int> height,
+  Value<String> content,
+  Value<String> textNorm,
+  Value<double?> confidence,
+  Value<int> rowid,
+});
+
+final class $$OcrPagesTableReferences
+    extends BaseReferences<_$AppDatabase, $OcrPagesTable, OcrPageRow> {
+  $$OcrPagesTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static $OcrDocumentsTable _docIdTable(_$AppDatabase db) =>
+      db.ocrDocuments.createAlias('ocr_pages__doc_id__ocr_documents__id');
+
+  $$OcrDocumentsTableProcessedTableManager get docId {
+    final $_column = $_itemColumn<int>('doc_id')!;
+
+    final manager = $$OcrDocumentsTableTableManager(
+      $_db,
+      $_db.ocrDocuments,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_docIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$OcrPagesTableFilterComposer
+    extends Composer<_$AppDatabase, $OcrPagesTable> {
+  $$OcrPagesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get textNorm => $composableBuilder(
+    column: $table.textNorm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$OcrDocumentsTableFilterComposer get docId {
+    final $$OcrDocumentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrPagesTableOrderingComposer
+    extends Composer<_$AppDatabase, $OcrPagesTable> {
+  $$OcrPagesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get width => $composableBuilder(
+    column: $table.width,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get height => $composableBuilder(
+    column: $table.height,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get textNorm => $composableBuilder(
+    column: $table.textNorm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$OcrDocumentsTableOrderingComposer get docId {
+    final $$OcrDocumentsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableOrderingComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrPagesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OcrPagesTable> {
+  $$OcrPagesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get pageNo =>
+      $composableBuilder(column: $table.pageNo, builder: (column) => column);
+
+  GeneratedColumn<int> get width =>
+      $composableBuilder(column: $table.width, builder: (column) => column);
+
+  GeneratedColumn<int> get height =>
+      $composableBuilder(column: $table.height, builder: (column) => column);
+
+  GeneratedColumn<String> get content =>
+      $composableBuilder(column: $table.content, builder: (column) => column);
+
+  GeneratedColumn<String> get textNorm =>
+      $composableBuilder(column: $table.textNorm, builder: (column) => column);
+
+  GeneratedColumn<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => column,
+  );
+
+  $$OcrDocumentsTableAnnotationComposer get docId {
+    final $$OcrDocumentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrPagesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OcrPagesTable,
+          OcrPageRow,
+          $$OcrPagesTableFilterComposer,
+          $$OcrPagesTableOrderingComposer,
+          $$OcrPagesTableAnnotationComposer,
+          $$OcrPagesTableCreateCompanionBuilder,
+          $$OcrPagesTableUpdateCompanionBuilder,
+          (OcrPageRow, $$OcrPagesTableReferences),
+          OcrPageRow,
+          PrefetchHooks Function({bool docId})
+        > {
+  $$OcrPagesTableTableManager(_$AppDatabase db, $OcrPagesTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OcrPagesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OcrPagesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OcrPagesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> docId = const Value.absent(),
+                Value<int> pageNo = const Value.absent(),
+                Value<int> width = const Value.absent(),
+                Value<int> height = const Value.absent(),
+                Value<String> content = const Value.absent(),
+                Value<String> textNorm = const Value.absent(),
+                Value<double?> confidence = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => OcrPagesCompanion(
+                docId: docId,
+                pageNo: pageNo,
+                width: width,
+                height: height,
+                content: content,
+                textNorm: textNorm,
+                confidence: confidence,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required int docId,
+                required int pageNo,
+                required int width,
+                required int height,
+                required String content,
+                required String textNorm,
+                Value<double?> confidence = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => OcrPagesCompanion.insert(
+                docId: docId,
+                pageNo: pageNo,
+                width: width,
+                height: height,
+                content: content,
+                textNorm: textNorm,
+                confidence: confidence,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$OcrPagesTable, OcrPageRow>(table),
+                  $$OcrPagesTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({docId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (docId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.docId,
+                        referencedTable: $$OcrPagesTableReferences._docIdTable(
+                          db,
+                        ),
+                        referencedColumn: $$OcrPagesTableReferences
+                            ._docIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$OcrPagesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OcrPagesTable,
+      OcrPageRow,
+      $$OcrPagesTableFilterComposer,
+      $$OcrPagesTableOrderingComposer,
+      $$OcrPagesTableAnnotationComposer,
+      $$OcrPagesTableCreateCompanionBuilder,
+      $$OcrPagesTableUpdateCompanionBuilder,
+      (OcrPageRow, $$OcrPagesTableReferences),
+      OcrPageRow,
+      PrefetchHooks Function({bool docId})
+    >;
+typedef $$OcrBlocksTableCreateCompanionBuilder = OcrBlocksCompanion Function({
+  Value<int> id,
+  required int docId,
+  required int pageNo,
+  required int lineNo,
+  required double x0,
+  required double y0,
+  required double x1,
+  required double y1,
+  required String content,
+  Value<double> score,
+});
+typedef $$OcrBlocksTableUpdateCompanionBuilder = OcrBlocksCompanion Function({
+  Value<int> id,
+  Value<int> docId,
+  Value<int> pageNo,
+  Value<int> lineNo,
+  Value<double> x0,
+  Value<double> y0,
+  Value<double> x1,
+  Value<double> y1,
+  Value<String> content,
+  Value<double> score,
+});
+
+final class $$OcrBlocksTableReferences
+    extends BaseReferences<_$AppDatabase, $OcrBlocksTable, OcrBlockRow> {
+  $$OcrBlocksTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static $OcrDocumentsTable _docIdTable(_$AppDatabase db) =>
+      db.ocrDocuments.createAlias('ocr_blocks__doc_id__ocr_documents__id');
+
+  $$OcrDocumentsTableProcessedTableManager get docId {
+    final $_column = $_itemColumn<int>('doc_id')!;
+
+    final manager = $$OcrDocumentsTableTableManager(
+      $_db,
+      $_db.ocrDocuments,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_docIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$OcrBlocksTableFilterComposer
+    extends Composer<_$AppDatabase, $OcrBlocksTable> {
+  $$OcrBlocksTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lineNo => $composableBuilder(
+    column: $table.lineNo,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get x0 => $composableBuilder(
+    column: $table.x0,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get y0 => $composableBuilder(
+    column: $table.y0,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get x1 => $composableBuilder(
+    column: $table.x1,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get y1 => $composableBuilder(
+    column: $table.y1,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get score => $composableBuilder(
+    column: $table.score,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$OcrDocumentsTableFilterComposer get docId {
+    final $$OcrDocumentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrBlocksTableOrderingComposer
+    extends Composer<_$AppDatabase, $OcrBlocksTable> {
+  $$OcrBlocksTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lineNo => $composableBuilder(
+    column: $table.lineNo,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get x0 => $composableBuilder(
+    column: $table.x0,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get y0 => $composableBuilder(
+    column: $table.y0,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get x1 => $composableBuilder(
+    column: $table.x1,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get y1 => $composableBuilder(
+    column: $table.y1,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get content => $composableBuilder(
+    column: $table.content,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get score => $composableBuilder(
+    column: $table.score,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$OcrDocumentsTableOrderingComposer get docId {
+    final $$OcrDocumentsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableOrderingComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrBlocksTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OcrBlocksTable> {
+  $$OcrBlocksTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get pageNo =>
+      $composableBuilder(column: $table.pageNo, builder: (column) => column);
+
+  GeneratedColumn<int> get lineNo =>
+      $composableBuilder(column: $table.lineNo, builder: (column) => column);
+
+  GeneratedColumn<double> get x0 =>
+      $composableBuilder(column: $table.x0, builder: (column) => column);
+
+  GeneratedColumn<double> get y0 =>
+      $composableBuilder(column: $table.y0, builder: (column) => column);
+
+  GeneratedColumn<double> get x1 =>
+      $composableBuilder(column: $table.x1, builder: (column) => column);
+
+  GeneratedColumn<double> get y1 =>
+      $composableBuilder(column: $table.y1, builder: (column) => column);
+
+  GeneratedColumn<String> get content =>
+      $composableBuilder(column: $table.content, builder: (column) => column);
+
+  GeneratedColumn<double> get score =>
+      $composableBuilder(column: $table.score, builder: (column) => column);
+
+  $$OcrDocumentsTableAnnotationComposer get docId {
+    final $$OcrDocumentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrBlocksTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OcrBlocksTable,
+          OcrBlockRow,
+          $$OcrBlocksTableFilterComposer,
+          $$OcrBlocksTableOrderingComposer,
+          $$OcrBlocksTableAnnotationComposer,
+          $$OcrBlocksTableCreateCompanionBuilder,
+          $$OcrBlocksTableUpdateCompanionBuilder,
+          (OcrBlockRow, $$OcrBlocksTableReferences),
+          OcrBlockRow,
+          PrefetchHooks Function({bool docId})
+        > {
+  $$OcrBlocksTableTableManager(_$AppDatabase db, $OcrBlocksTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OcrBlocksTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OcrBlocksTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OcrBlocksTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> docId = const Value.absent(),
+                Value<int> pageNo = const Value.absent(),
+                Value<int> lineNo = const Value.absent(),
+                Value<double> x0 = const Value.absent(),
+                Value<double> y0 = const Value.absent(),
+                Value<double> x1 = const Value.absent(),
+                Value<double> y1 = const Value.absent(),
+                Value<String> content = const Value.absent(),
+                Value<double> score = const Value.absent(),
+              }) => OcrBlocksCompanion(
+                id: id,
+                docId: docId,
+                pageNo: pageNo,
+                lineNo: lineNo,
+                x0: x0,
+                y0: y0,
+                x1: x1,
+                y1: y1,
+                content: content,
+                score: score,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int docId,
+                required int pageNo,
+                required int lineNo,
+                required double x0,
+                required double y0,
+                required double x1,
+                required double y1,
+                required String content,
+                Value<double> score = const Value.absent(),
+              }) => OcrBlocksCompanion.insert(
+                id: id,
+                docId: docId,
+                pageNo: pageNo,
+                lineNo: lineNo,
+                x0: x0,
+                y0: y0,
+                x1: x1,
+                y1: y1,
+                content: content,
+                score: score,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$OcrBlocksTable, OcrBlockRow>(table),
+                  $$OcrBlocksTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({docId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (docId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.docId,
+                        referencedTable: $$OcrBlocksTableReferences._docIdTable(
+                          db,
+                        ),
+                        referencedColumn: $$OcrBlocksTableReferences
+                            ._docIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$OcrBlocksTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OcrBlocksTable,
+      OcrBlockRow,
+      $$OcrBlocksTableFilterComposer,
+      $$OcrBlocksTableOrderingComposer,
+      $$OcrBlocksTableAnnotationComposer,
+      $$OcrBlocksTableCreateCompanionBuilder,
+      $$OcrBlocksTableUpdateCompanionBuilder,
+      (OcrBlockRow, $$OcrBlocksTableReferences),
+      OcrBlockRow,
+      PrefetchHooks Function({bool docId})
+    >;
+typedef $$OcrEntitiesTableCreateCompanionBuilder =
+    OcrEntitiesCompanion Function({
+      Value<int> id,
+      required int docId,
+      Value<int?> pageNo,
+      required String kind,
+      required String value,
+      Value<String?> normalized,
+      Value<String?> context,
+      Value<double?> confidence,
+    });
+typedef $$OcrEntitiesTableUpdateCompanionBuilder =
+    OcrEntitiesCompanion Function({
+      Value<int> id,
+      Value<int> docId,
+      Value<int?> pageNo,
+      Value<String> kind,
+      Value<String> value,
+      Value<String?> normalized,
+      Value<String?> context,
+      Value<double?> confidence,
+    });
+
+final class $$OcrEntitiesTableReferences
+    extends BaseReferences<_$AppDatabase, $OcrEntitiesTable, OcrEntityRow> {
+  $$OcrEntitiesTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static $OcrDocumentsTable _docIdTable(_$AppDatabase db) =>
+      db.ocrDocuments.createAlias('ocr_entities__doc_id__ocr_documents__id');
+
+  $$OcrDocumentsTableProcessedTableManager get docId {
+    final $_column = $_itemColumn<int>('doc_id')!;
+
+    final manager = $$OcrDocumentsTableTableManager(
+      $_db,
+      $_db.ocrDocuments,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_docIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$OcrEntitiesTableFilterComposer
+    extends Composer<_$AppDatabase, $OcrEntitiesTable> {
+  $$OcrEntitiesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get value => $composableBuilder(
+    column: $table.value,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get normalized => $composableBuilder(
+    column: $table.normalized,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get context => $composableBuilder(
+    column: $table.context,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$OcrDocumentsTableFilterComposer get docId {
+    final $$OcrDocumentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableFilterComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrEntitiesTableOrderingComposer
+    extends Composer<_$AppDatabase, $OcrEntitiesTable> {
+  $$OcrEntitiesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pageNo => $composableBuilder(
+    column: $table.pageNo,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get value => $composableBuilder(
+    column: $table.value,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get normalized => $composableBuilder(
+    column: $table.normalized,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get context => $composableBuilder(
+    column: $table.context,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$OcrDocumentsTableOrderingComposer get docId {
+    final $$OcrDocumentsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableOrderingComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrEntitiesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OcrEntitiesTable> {
+  $$OcrEntitiesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get pageNo =>
+      $composableBuilder(column: $table.pageNo, builder: (column) => column);
+
+  GeneratedColumn<String> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<String> get value =>
+      $composableBuilder(column: $table.value, builder: (column) => column);
+
+  GeneratedColumn<String> get normalized => $composableBuilder(
+    column: $table.normalized,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get context =>
+      $composableBuilder(column: $table.context, builder: (column) => column);
+
+  GeneratedColumn<double> get confidence => $composableBuilder(
+    column: $table.confidence,
+    builder: (column) => column,
+  );
+
+  $$OcrDocumentsTableAnnotationComposer get docId {
+    final $$OcrDocumentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.docId,
+      referencedTable: $db.ocrDocuments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$OcrDocumentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ocrDocuments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$OcrEntitiesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OcrEntitiesTable,
+          OcrEntityRow,
+          $$OcrEntitiesTableFilterComposer,
+          $$OcrEntitiesTableOrderingComposer,
+          $$OcrEntitiesTableAnnotationComposer,
+          $$OcrEntitiesTableCreateCompanionBuilder,
+          $$OcrEntitiesTableUpdateCompanionBuilder,
+          (OcrEntityRow, $$OcrEntitiesTableReferences),
+          OcrEntityRow,
+          PrefetchHooks Function({bool docId})
+        > {
+  $$OcrEntitiesTableTableManager(_$AppDatabase db, $OcrEntitiesTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OcrEntitiesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OcrEntitiesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OcrEntitiesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> docId = const Value.absent(),
+                Value<int?> pageNo = const Value.absent(),
+                Value<String> kind = const Value.absent(),
+                Value<String> value = const Value.absent(),
+                Value<String?> normalized = const Value.absent(),
+                Value<String?> context = const Value.absent(),
+                Value<double?> confidence = const Value.absent(),
+              }) => OcrEntitiesCompanion(
+                id: id,
+                docId: docId,
+                pageNo: pageNo,
+                kind: kind,
+                value: value,
+                normalized: normalized,
+                context: context,
+                confidence: confidence,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int docId,
+                Value<int?> pageNo = const Value.absent(),
+                required String kind,
+                required String value,
+                Value<String?> normalized = const Value.absent(),
+                Value<String?> context = const Value.absent(),
+                Value<double?> confidence = const Value.absent(),
+              }) => OcrEntitiesCompanion.insert(
+                id: id,
+                docId: docId,
+                pageNo: pageNo,
+                kind: kind,
+                value: value,
+                normalized: normalized,
+                context: context,
+                confidence: confidence,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$OcrEntitiesTable, OcrEntityRow>(table),
+                  $$OcrEntitiesTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({docId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (docId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.docId,
+                        referencedTable: $$OcrEntitiesTableReferences
+                            ._docIdTable(db),
+                        referencedColumn: $$OcrEntitiesTableReferences
+                            ._docIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$OcrEntitiesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OcrEntitiesTable,
+      OcrEntityRow,
+      $$OcrEntitiesTableFilterComposer,
+      $$OcrEntitiesTableOrderingComposer,
+      $$OcrEntitiesTableAnnotationComposer,
+      $$OcrEntitiesTableCreateCompanionBuilder,
+      $$OcrEntitiesTableUpdateCompanionBuilder,
+      (OcrEntityRow, $$OcrEntitiesTableReferences),
+      OcrEntityRow,
+      PrefetchHooks Function({bool docId})
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -7157,4 +11235,12 @@ class $AppDatabaseManager {
       $$SecureCardsTableTableManager(_db, _db.secureCards);
   $$AuditLogsTableTableManager get auditLogs =>
       $$AuditLogsTableTableManager(_db, _db.auditLogs);
+  $$OcrDocumentsTableTableManager get ocrDocuments =>
+      $$OcrDocumentsTableTableManager(_db, _db.ocrDocuments);
+  $$OcrPagesTableTableManager get ocrPages =>
+      $$OcrPagesTableTableManager(_db, _db.ocrPages);
+  $$OcrBlocksTableTableManager get ocrBlocks =>
+      $$OcrBlocksTableTableManager(_db, _db.ocrBlocks);
+  $$OcrEntitiesTableTableManager get ocrEntities =>
+      $$OcrEntitiesTableTableManager(_db, _db.ocrEntities);
 }

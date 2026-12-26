@@ -61,11 +61,11 @@ log_step "Подготовка ONNX-моделей PP-OCRv4 для Android ас�
 MODELS=(
   "ch_PP-OCRv4_det_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
   "ch_ppocr_mobile_v2.0_cls_infer.onnx|https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx|https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
-  "cyrillic_PP-OCRv3_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx"
-  "en_PP-OCRv4_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx"
-  "slanet_plus.onnx|https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx|https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx"
-  "cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt"
-  "en_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt"
+  "cyrillic_PP-OCRv3_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx|https://hf-mirror.com/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx"
+  "en_PP-OCRv4_rec_infer.onnx|https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx|https://hf-mirror.com/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx"
+  "slanet_plus.onnx|https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx|https://hf-mirror.com/opticsWolf/slanet-plus-onnx/resolve/main/slanet-plus.onnx"
+  "cyrillic_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt|https://hf-mirror.com/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt"
+  "en_dict.txt|https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt|https://hf-mirror.com/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt"
   "ppocr_keys_v1.txt|https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ppocr_keys_v1.txt|https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr_paddle/models/ppocr_keys_v1.txt"
 )
 

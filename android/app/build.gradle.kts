@@ -86,7 +86,9 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     // Нативный PDF-движок (PDFBox-Android): структура, текст, рендеринг, формы, шифрование, PDF/A.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // JVM-юнит-тесты нативного слоя (алгоритм детекции границ документа, геометрия PDF).
+    // Нативный OCR (ONNX Runtime Android): детекция/классификатор/распознавание PP-OCR моделей.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // JVM-юнит-тесты нативного слоя (алгоритм детекции границ документа, геометрия PDF, OCR-хелперы).
     testImplementation("junit:junit:4.13.2")
 }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -156,6 +157,165 @@ void main() {
       );
       expect(result.exitCode, 0);
       expect(lines, containsAll(<String>['stdout:alpha', 'stdout:beta']));
+    });
+  });
+
+  group('ProcessRunner session', () {
+    ProcessSessionRequest echoServer() {
+      if (isWindows) {
+        return const ProcessSessionRequest(
+          executable: 'cmd',
+          arguments: <String>[
+            '/v:on',
+            '/c',
+            'chcp 65001>nul & echo ready& for /L %i in (1,1,50) do @(set /p x= & echo got:!x!)',
+          ],
+        );
+      }
+      return const ProcessSessionRequest(
+        executable: '/bin/sh',
+        arguments: <String>[
+          '-c',
+          'echo ready; while IFS= read -r line; do printf "got:%s\\n" "\$line"; done',
+        ],
+      );
+    }
+
+    ProcessSessionRequest quickExit(int code) {
+      if (isWindows) {
+        return ProcessSessionRequest(
+          executable: 'cmd',
+          arguments: <String>['/c', 'echo ready & exit $code'],
+        );
+      }
+      return ProcessSessionRequest(
+        executable: '/bin/sh',
+        arguments: <String>['-c', 'echo ready; exit $code'],
+      );
+    }
+
+    test(
+      'читает строки, отвечает на запросы и переиспользует процесс',
+      () async {
+        final session = await runner.openSession(echoServer());
+        addTearDown(session.close);
+        final ready = await session.waitForStdoutLine(
+          (line) => line.trim() == 'ready',
+          timeout: const Duration(seconds: 20),
+          description: 'стартовой строки ready',
+        );
+        expect(ready.trim(), 'ready');
+        expect(session.isRunning, isTrue);
+
+        await session.writeLine('ping');
+        final first = await session.waitForStdoutLine(
+          (line) => line.trim().startsWith('got:'),
+          timeout: const Duration(seconds: 10),
+          description: 'ответа на ping',
+        );
+        expect(first.trim(), 'got:ping');
+
+        await session.writeLine('привет');
+        final second = await session.waitForStdoutLine(
+          (line) => line.trim().startsWith('got:'),
+          timeout: const Duration(seconds: 10),
+          description: 'ответа на привет',
+        );
+        expect(second.trim(), 'got:привет');
+        expect(session.recentStdout, contains('got:ping'));
+
+        await session.close();
+        expect(session.isRunning, isFalse);
+        expect(session.isClosed, isTrue);
+        expect(Process.killPid(session.pid, ProcessSignal.sigterm), isFalse);
+      },
+    );
+
+    test('таймаут ожидания строки убивает процесс', () async {
+      final session = await runner.openSession(echoServer());
+      await session.waitForStdoutLine(
+        (line) => line.trim() == 'ready',
+        timeout: const Duration(seconds: 20),
+      );
+      final pid = session.pid;
+      await expectLater(
+        session.waitForStdoutLine(
+          (line) => line.contains('never-arrives'),
+          timeout: const Duration(milliseconds: 300),
+          description: 'тестового ответа',
+        ),
+        throwsA(isA<ProcessTimeoutException>()),
+      );
+      await session.exitCode;
+      expect(session.isRunning, isFalse);
+      expect(Process.killPid(pid, ProcessSignal.sigterm), isFalse);
+      await session.close();
+    });
+
+    test('отмена через CancellationToken завершает сессию', () async {
+      final token = CancellationToken();
+      final session = await runner.openSession(echoServer(), cancel: token);
+      await session.waitForStdoutLine(
+        (line) => line.trim() == 'ready',
+        timeout: const Duration(seconds: 20),
+      );
+      final pid = session.pid;
+      final waiter = session.waitForStdoutLine(
+        (line) => line.contains('never-arrives'),
+        timeout: const Duration(seconds: 20),
+        cancel: token,
+      );
+      unawaited(
+        Future<void>.delayed(
+          const Duration(milliseconds: 100),
+          () => token.cancel('тест отмены сессии'),
+        ),
+      );
+      await expectLater(waiter, throwsA(isA<CancelledException>()));
+      await session.exitCode;
+      expect(Process.killPid(pid, ProcessSignal.sigterm), isFalse);
+      await session.close();
+    });
+
+    test('неожиданное завершение процесса даёт EngineException', () async {
+      final session = await runner.openSession(quickExit(3));
+      addTearDown(session.close);
+      final ready = await session.waitForStdoutLine(
+        (line) => line.trim() == 'ready',
+        timeout: const Duration(seconds: 20),
+      );
+      expect(ready.trim(), 'ready');
+      expect(await session.exitCode, 3);
+      await expectLater(
+        session.waitForStdoutLine(
+          (line) => line.contains('never'),
+          timeout: const Duration(seconds: 5),
+        ),
+        throwsA(
+          isA<EngineException>().having((e) => e.exitCode, 'exitCode', 3),
+        ),
+      );
+    });
+
+    test('запись в stdin после закрытия даёт EngineException', () async {
+      final session = await runner.openSession(echoServer());
+      await session.waitForStdoutLine(
+        (line) => line.trim() == 'ready',
+        timeout: const Duration(seconds: 20),
+      );
+      await session.close();
+      await expectLater(
+        session.writeLine('late'),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('уже отменённый токен не запускает сессию', () async {
+      final token = CancellationToken()..cancel('заранее');
+      await expectLater(
+        runner.openSession(echoServer(), cancel: token),
+        throwsA(isA<CancelledException>()),
+      );
     });
   });
 

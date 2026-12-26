@@ -16,6 +16,7 @@ import 'package:omniforge/core/storage/key_store.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/features/dashboard/import_queue_controller.dart';
 import 'package:omniforge/features/image_tools/image_tools_screen.dart';
+import 'package:omniforge/features/ocr/ocr_tools_screen.dart';
 import 'package:omniforge/features/scanner/scanner_screen.dart';
 import 'package:path/path.dart' as p;
 
@@ -320,43 +321,55 @@ void main() {
     },
   );
 
-  testWidgets('вкладка «Инструменты»: хаб открывает изображения и сканер', (
-    tester,
-  ) async {
-    _setSurface(tester, const Size(430, 1000));
-    final harness = _Harness.create();
-    addTearDown(harness.dispose);
+  testWidgets(
+    'вкладка «Инструменты»: хаб открывает изображения, OCR и сканер',
+    (tester) async {
+      _setSurface(tester, const Size(430, 1000));
+      final harness = _Harness.create();
+      addTearDown(harness.dispose);
 
-    await tester.pumpWidget(harness.app());
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Инструменты'));
-    await tester.pumpAndSettle();
-    expect(find.text('Изображения'), findsOneWidget);
-    expect(find.text('PDF-студия'), findsOneWidget);
-    expect(find.text('Мобильный сканер'), findsOneWidget);
+      await tester.tap(find.text('Инструменты'));
+      await tester.pumpAndSettle();
+      expect(find.text('Изображения'), findsOneWidget);
+      expect(find.text('PDF-студия'), findsOneWidget);
+      expect(find.text('Мобильный сканер'), findsOneWidget);
+      expect(find.text('OCR и реквизиты'), findsOneWidget);
 
-    await tester.tap(find.text('Изображения'));
-    await tester.pumpAndSettle();
-    expect(find.text('Добавьте изображения для обработки'), findsOneWidget);
-    expect(
-      find.textContaining('Движок обработки изображений недоступен'),
-      findsOneWidget,
-    );
-    Navigator.of(tester.element(find.byType(ImageToolsScreen))).pop();
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Изображения'));
+      await tester.pumpAndSettle();
+      expect(find.text('Добавьте изображения для обработки'), findsOneWidget);
+      expect(
+        find.textContaining('Движок обработки изображений недоступен'),
+        findsOneWidget,
+      );
+      Navigator.of(tester.element(find.byType(ImageToolsScreen))).pop();
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Мобильный сканер'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Сканер документов доступен в версии для Android'),
-      findsOneWidget,
-    );
-    Navigator.of(tester.element(find.byType(ScannerScreen))).pop();
-    await tester.pumpAndSettle();
-    expect(find.text('Мобильный сканер'), findsOneWidget);
-    await _unmount(tester);
-  });
+      await tester.ensureVisible(find.text('OCR и реквизиты'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OCR и реквизиты'));
+      await tester.pumpAndSettle();
+      expect(find.byType(OcrToolsScreen), findsOneWidget);
+      expect(find.text('Файлы не выбраны'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(OcrToolsScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('OCR и реквизиты'), findsOneWidget);
+
+      await tester.tap(find.text('Мобильный сканер'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Сканер документов доступен в версии для Android'),
+        findsOneWidget,
+      );
+      Navigator.of(tester.element(find.byType(ScannerScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Мобильный сканер'), findsOneWidget);
+      await _unmount(tester);
+    },
+  );
 
   testWidgets('задачи: история из Drift отображается, завершённые очищаются', (
     tester,

@@ -17,7 +17,7 @@
 | 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке                                                                                                                                                                                                                                                                                                              |
 | 2    | ✅ Изображения (ImageMagick + нативные кодеки Android), сжатие до целевого веса, EXIF/GPS (чтение/редактирование/удаление/JSON), мобильный сканер CameraX (границы, перспектива, фильтры, PDF)                                                                                                                                                                                                                                                                       |
 | 3    | ✅ PDF-студия: MuPDF + QPDF (Windows) / PDFBox-Android + PdfRenderer (Android): merge/split (диапазоны, шаг, закладки, белые листы, размер), визуальный редактор страниц, N-up/буклет/развороты, сжатие до веса, AES-256 и права, True Redaction + PII, водяные знаки/номера/Бейтс/штампы ЭП и факсимиле, Diff, структурный PDF/A + проверка, AcroForm + зашифрованные карточки, инспектор `.sig`/`.p7s`/PDF-подписей, QR-разделители, восстановление и линеаризация |
-| 4    | Офлайн OCR (PP-OCRv4/v5 ONNX), Searchable PDF, таблицы, Markdown, реквизиты, FTS5, dHash, захват экрана                                                                                                                                                                                                                                                                                                                                                              |
+| 4    | ✅ Офлайн OCR: RapidOCR-json v1.1.0 (Windows) / ONNX Runtime Android, нормализатор омоглифов и CER-фикстуры, TXT/Markdown/таблицы XLSX+CSV, Searchable PDF (невидимый слой), реквизиты `.omniforge.json`, FTS5-поиск, dHash-дубликаты, быстрый захват экрана/буфера Windows (сборки/тесты; smoke на Android и интерактивный захват — `BLOCKED`)                                                                                                                      |
 | 5    | Офисные форматы, книги, EML/MSG, медиа (FFmpeg), архивы (7-Zip), whisper.cpp, Mail Merge, XLSX Diff                                                                                                                                                                                                                                                                                                                                                                  |
 | 6    | Конструктор пайплайнов, очередь задач, watch folders, контекстное меню Windows, трей, Foreground Service Android                                                                                                                                                                                                                                                                                                                                                     |
 | 7    | REST API + WebSocket, CLI, Android Intents/ContentProvider, LAN Drop, стресс-тесты, релизные сборки                                                                                                                                                                                                                                                                                                                                                                  |
@@ -48,7 +48,18 @@ flutter test --no-pub
 node scripts/of-guard.mjs all
 ```
 
-Android-тесты нативного слоя (сканер, геометрия и интеграция PDFBox-Android): `cd android && ./gradlew :app:testDebugUnitTest`.
+Android-тесты нативного слоя (сканер, геометрия, OCR ONNX-мост и интеграция PDFBox-Android): `cd android && ./gradlew :app:testDebugUnitTest`.
 
 Движки и модели (Windows): `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`.
+Модели для Android APK (ONNX PP-OCRv4 в `android/app/src/main/assets/models`, каталог git-ignored):
+`bash scripts/fetch_android_models.sh --reuse-local --update-lock` (в CI job `android` скачивает и проверяет их сам).
 Доноры для изучения: `powershell -ExecutionPolicy Bypass -File scripts/fetch_donors.ps1`.
+
+### OCR-студия
+
+«Инструменты → OCR и реквизиты»: распознавание изображений и PDF с selective OCR (страницы с текстовым слоем
+пропускаются), языки RU/EN/смешанный, deskew + бинаризация, защита от 180°-переворота (`doAngle`), экспорт TXT и
+Markdown с исправлением переносов, таблицы XLSX/CSV, Searchable PDF с невидимым текстовым слоем и шрифтом Roboto,
+реквизиты в `.omniforge.json`, полнотекстовый поиск FTS5 и поиск визуальных дубликатов dHash. На Windows доступен
+«Быстрый захват»: Screen OCR по глобальному хоткею и распознавание изображений/файлов из буфера обмена. Все
+операции выполняются офлайн через очередь заданий и `.omniforge/temp/` с проверкой SHA-256.

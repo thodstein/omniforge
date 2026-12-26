@@ -3,11 +3,22 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "quick_capture.h"
+
+#ifndef WM_CLIPBOARDUPDATE
+#define WM_CLIPBOARDUPDATE 0x031D
+#endif
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  if (quick_capture_) {
+    quick_capture_->Shutdown();
+    quick_capture_.reset();
+  }
+  flutter_controller_.reset();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -25,6 +36,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  quick_capture_ = std::make_unique<QuickCapture>(GetHandle());
+  quick_capture_->Initialize(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,7 +53,15 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  if (flutter_controller_) {
+  const bool capture_active =
+      quick_capture_ && quick_capture_->IsCaptureActive();
+  if (quick_capture_) {
+    quick_capture_->Shutdown();
+  }
+  // Если в этот момент выполняется модальный цикл захвата области, не
+  // уничтожаем движок до завершения вызова канала (ответ уйдёт в живой
+  // messenger); ~FlutterWindow освободит контроллер после выхода из цикла.
+  if (flutter_controller_ && !capture_active) {
     flutter_controller_ = nullptr;
   }
 
@@ -51,6 +72,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Глобальные хоткеи и уведомления буфера обмена обрабатываем до Flutter и
+  // DefWindowProc.
+  if (message == WM_HOTKEY && quick_capture_ &&
+      quick_capture_->HandleHotkeyMessage(wparam)) {
+    return 0;
+  }
+  if (message == WM_CLIPBOARDUPDATE && quick_capture_) {
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -62,8 +93,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_CLOSE:
+      if (quick_capture_) {
+        quick_capture_->CancelCapture();
+      }
+      break;
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

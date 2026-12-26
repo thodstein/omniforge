@@ -7,13 +7,18 @@ import '../engines/base_engine.dart';
 import '../engines/engine_registry.dart';
 import '../engines/image/android_image_codec_engine.dart';
 import '../engines/image/imagemagick_engine.dart';
+import '../engines/ocr/android_ocr_engine.dart';
+import '../engines/ocr/ocr_engine.dart';
+import '../engines/ocr/windows_ocr_engine.dart';
 import '../engines/pdf/android_pdf_engine.dart';
 import '../engines/pdf/pdf_engine.dart';
 import '../engines/pdf/windows_pdf_engine.dart';
 import '../engines/sidecar/sidecar_paths.dart';
 import '../features/image_tools/image_jobs.dart';
+import '../features/ocr/ocr_jobs.dart';
 import '../features/pdf_tools/pdf_jobs.dart';
 import '../features/updates/update_service.dart';
+import '../platform/windows_quick_capture.dart';
 import 'app_config.dart';
 import 'app_version.dart';
 import 'jobs/job_queue.dart';
@@ -63,9 +68,16 @@ final sidecarPathsProvider = Provider<SidecarPaths>(
   (ref) => SidecarPaths.locate(),
 );
 
-/// Реестр адаптеров движков.
+/// Реестр адаптеров движков (OCR-адаптер — платформенный, с health-check моделей).
 final engineRegistryProvider = Provider<EngineRegistry>((ref) {
-  final registry = EngineRegistry(paths: ref.watch(sidecarPathsProvider));
+  final paths = ref.watch(sidecarPathsProvider);
+  final ocr = ref.watch(ocrEngineProvider);
+  final adapters = <ProcessingEngineAdapter>[
+    for (final adapter in EngineRegistry.defaultSidecarAdapters(paths))
+      if (adapter.id != 'rapidocr') adapter,
+    ocr,
+  ];
+  final registry = EngineRegistry(paths: paths, adapters: adapters);
   ref.onDispose(registry.dispose);
   return registry;
 });
@@ -91,6 +103,23 @@ final pdfEngineProvider = Provider<PdfEngine>((ref) {
       : WindowsPdfEngine(paths: ref.watch(sidecarPathsProvider));
   ref.onDispose(engine.dispose);
   return engine;
+});
+
+/// Адаптер OCR: RapidOCR-json (Windows) или ONNX Runtime Android (нативный мост).
+final ocrEngineProvider = Provider<OcrEngine>((ref) {
+  final OcrEngine engine = Platform.isAndroid
+      ? AndroidOcrEngine()
+      : WindowsOcrEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// Быстрый захват экрана/буфера обмена (Win32 MethodChannel; на других ОС — заглушка
+/// `isSupported == false` без платформенных вызовов).
+final windowsQuickCaptureProvider = Provider<WindowsQuickCapture>((ref) {
+  final capture = WindowsQuickCapture();
+  ref.onDispose(capture.dispose);
+  return capture;
 });
 
 /// Защищённые карточки реквизитов (AES-256-GCM, ключ из ключа БД).
@@ -121,6 +150,12 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     queue,
     ref.watch(pdfEngineProvider),
     secureCards: secureCards,
+  );
+  registerOcrJobHandlers(
+    queue,
+    ocrEngine: ref.watch(ocrEngineProvider),
+    pdfEngine: ref.watch(pdfEngineProvider),
+    imageEngine: ref.watch(imageEngineProvider),
   );
   await queue.recoverInterrupted();
   ref.onDispose(queue.dispose);

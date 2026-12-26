@@ -208,7 +208,9 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      // Не перехватываем фокус при деактивации окна: иначе оверлей быстрого
+      // захвата (тот же поток) теряет WM_KEYDOWN/WM_KILLFOCUS.
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;

@@ -5,6 +5,8 @@ import 'package:drift/native.dart';
 
 import '../error/app_exception.dart';
 import '../logging/app_logger.dart';
+import '../search/ocr_models.dart';
+import '../search/ru_text_normalizer.dart';
 
 part 'app_database.g.dart';
 
@@ -191,6 +193,87 @@ class AuditLogs extends Table {
   IntColumn get ts => integer()();
 }
 
+/// Проиндексированный OCR-документ (или импортированный текст) с полным
+/// текстом и нормализованной копией для FTS5 (`ocr_fts`, внешнее содержимое).
+@DataClassName('OcrDocumentRow')
+class OcrDocuments extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get path => text().unique()();
+  TextColumn get sha256 => text().nullable()();
+  TextColumn get title => text().nullable()();
+  TextColumn get mime => text().nullable()();
+  TextColumn get engine => text().nullable()();
+  TextColumn get language => text().nullable()();
+  IntColumn get pageCount => integer().withDefault(const Constant(0))();
+
+  /// Полный распознанный текст (SQL-колонка `text`; имя `content` выбрано,
+  /// чтобы не конфликтовать с методом `Table.text()` Drift).
+  TextColumn get content => text().named('text')();
+
+  /// Нормализованный текст ([RuTextNormalizer.normalizeIndex]) — колонка FTS5.
+  TextColumn get textNorm => text()();
+
+  /// Средняя уверенность OCR (0..1), если известна.
+  RealColumn get confidence => real().nullable()();
+  IntColumn get createdAt => integer()();
+  IntColumn get updatedAt => integer()();
+}
+
+/// Страницы OCR-документа.
+@DataClassName('OcrPageRow')
+class OcrPages extends Table {
+  IntColumn get docId =>
+      integer().references(OcrDocuments, #id, onDelete: KeyAction.cascade)();
+  IntColumn get pageNo => integer()();
+  IntColumn get width => integer()();
+  IntColumn get height => integer()();
+
+  /// Распознанный текст страницы (SQL-колонка `text`).
+  TextColumn get content => text().named('text')();
+
+  /// Нормализованный текст страницы (тот же нормализатор, что и у документа).
+  TextColumn get textNorm => text()();
+  RealColumn get confidence => real().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => <Column<Object>>{docId, pageNo};
+}
+
+/// Распознанные строки/блоки OCR с координатами.
+@DataClassName('OcrBlockRow')
+class OcrBlocks extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get docId =>
+      integer().references(OcrDocuments, #id, onDelete: KeyAction.cascade)();
+  IntColumn get pageNo => integer()();
+  IntColumn get lineNo => integer()();
+  RealColumn get x0 => real()();
+  RealColumn get y0 => real()();
+  RealColumn get x1 => real()();
+  RealColumn get y1 => real()();
+
+  /// Распознанный текст блока (SQL-колонка `text`).
+  TextColumn get content => text().named('text')();
+  RealColumn get score => real().withDefault(const Constant(0.0))();
+}
+
+/// Извлечённые реквизиты документа.
+@DataClassName('OcrEntityRow')
+class OcrEntities extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get docId =>
+      integer().references(OcrDocuments, #id, onDelete: KeyAction.cascade)();
+  IntColumn get pageNo => integer().nullable()();
+
+  /// Тип реквизита: `inn`, `ogrn`, `snils`, `kpp`, `bik`, `account`, `date`,
+  /// `amount`, `contract`, `org`, `fio` и т.п.
+  TextColumn get kind => text()();
+  TextColumn get value => text()();
+  TextColumn get normalized => text().nullable()();
+  TextColumn get context => text().nullable()();
+  RealColumn get confidence => real().nullable()();
+}
+
 @DriftDatabase(
   tables: <Type>[
     SettingsEntries,
@@ -202,13 +285,18 @@ class AuditLogs extends Table {
     WatchFolders,
     SecureCards,
     AuditLogs,
+    OcrDocuments,
+    OcrPages,
+    OcrBlocks,
+    OcrEntities,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
+  /// Версия схемы: 2 — добавлены таблицы OCR и внешний FTS5-индекс `ocr_fts`.
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -218,20 +306,79 @@ class AppDatabase extends _$AppDatabase {
     },
     onCreate: (m) async {
       await m.createAll();
-      await customStatement(
-        'CREATE INDEX IF NOT EXISTS idx_jobs_status_priority ON jobs (status, priority)',
-      );
-      await customStatement(
-        'CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs (created_at)',
-      );
-      await customStatement(
-        'CREATE INDEX IF NOT EXISTS idx_job_logs_job_id ON job_logs (job_id)',
-      );
-      await customStatement(
-        'CREATE INDEX IF NOT EXISTS idx_watch_folders_enabled ON watch_folders (enabled)',
-      );
+      await _createV1Indexes();
+      await _createOcrIndexesAndFts();
+    },
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        await m.createTable(ocrDocuments);
+        await m.createTable(ocrPages);
+        await m.createTable(ocrBlocks);
+        await m.createTable(ocrEntities);
+        await _createOcrIndexesAndFts();
+      }
     },
   );
+
+  Future<void> _createV1Indexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_jobs_status_priority ON jobs (status, priority)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs (created_at)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_job_logs_job_id ON job_logs (job_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_watch_folders_enabled ON watch_folders (enabled)',
+    );
+  }
+
+  /// Индексы новых таблиц и внешний FTS5-индекс с триггерами синхронизации.
+  ///
+  /// Вызывается и при создании базы, и при миграции v1→v2; все операторы
+  /// идемпотентны (`IF NOT EXISTS`). Строковые литералы SQL — только в
+  /// одинарных кавычках (`SQLITE_DQS=0`).
+  Future<void> _createOcrIndexesAndFts() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_ocr_documents_sha256 ON ocr_documents (sha256)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_ocr_blocks_doc_page ON ocr_blocks (doc_id, page_no)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_ocr_entities_doc_kind ON ocr_entities (doc_id, kind)',
+    );
+    await customStatement('''
+CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts USING fts5(
+  text_norm,
+  content='ocr_documents',
+  content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2',
+  prefix='2 3'
+)
+''');
+    await customStatement('''
+CREATE TRIGGER IF NOT EXISTS ocr_documents_fts_ai AFTER INSERT ON ocr_documents
+BEGIN
+  INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+END
+''');
+    await customStatement('''
+CREATE TRIGGER IF NOT EXISTS ocr_documents_fts_ad AFTER DELETE ON ocr_documents
+BEGIN
+  INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+END
+''');
+    await customStatement('''
+CREATE TRIGGER IF NOT EXISTS ocr_documents_fts_au AFTER UPDATE ON ocr_documents
+BEGIN
+  INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+  INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+END
+''');
+  }
 
   /// Открывает зашифрованную (SQLCipher) базу данных в файле [file].
   ///
@@ -625,6 +772,27 @@ class AppDatabase extends _$AppDatabase {
     return stale.length;
   }
 
+  /// Записывает dHash (16 hex-символов, как в `phash`) в кэш `file_hashes`.
+  ///
+  /// Возвращает число обновлённых записей (0, если файла ещё нет в кэше —
+  /// сначала нужен [putCachedHash]). Формат hex проверяется до записи.
+  Future<int> saveFileDHash({required String path, required String dHashHex}) {
+    final normalized = dHashHex.trim().toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(normalized)) {
+      throw ArgumentError.value(
+        dHashHex,
+        'dHashHex',
+        'Ожидается 16 hex-символов dHash',
+      );
+    }
+    return (update(fileHashes)..where((t) => t.path.equals(path))).write(
+      FileHashesCompanion(
+        phash: Value<String?>(normalized),
+        updatedAt: Value<int>(DateTime.now().millisecondsSinceEpoch),
+      ),
+    );
+  }
+
   /* -------------------------------------------------------- watch folders */
 
   Future<void> upsertWatchFolder(WatchFoldersCompanion folder) async {
@@ -683,5 +851,197 @@ class AppDatabase extends _$AppDatabase {
           ])
           ..limit(limit))
         .get();
+  }
+
+  /* --------------------------------------------------------- OCR и поиск */
+
+  /// Вставляет или обновляет OCR-документ (уникальность по [path]).
+  ///
+  /// Текст нормализуется [RuTextNormalizer.normalizeIndex] и сохраняется в
+  /// `text_norm`; FTS5-индекс обновляется триггерами `ocr_documents_fts_*`.
+  /// Дочерние страницы, блоки и реквизиты заменяются целиком в одной
+  /// транзакции; при обновлении `createdAt` сохраняется, `updatedAt`
+  /// обновляется. Возвращает идентификатор документа.
+  Future<int> upsertOcrDocument({
+    required String path,
+    required String text,
+    String? sha256,
+    String? title,
+    String? mime,
+    String? engine,
+    String? language,
+    int pageCount = 0,
+    double? confidence,
+    List<OcrPageRecord> pages = const <OcrPageRecord>[],
+    List<OcrBlockRecord> blocks = const <OcrBlockRecord>[],
+    List<OcrEntityRecord> entities = const <OcrEntityRecord>[],
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final textNorm = RuTextNormalizer.normalizeIndex(text);
+    return transaction(() async {
+      final existing = await (select(
+        ocrDocuments,
+      )..where((t) => t.path.equals(path))).getSingleOrNull();
+      final int docId;
+      if (existing == null) {
+        docId = await into(ocrDocuments).insert(
+          OcrDocumentsCompanion.insert(
+            path: path,
+            sha256: Value<String?>(sha256),
+            title: Value<String?>(title),
+            mime: Value<String?>(mime),
+            engine: Value<String?>(engine),
+            language: Value<String?>(language),
+            pageCount: Value<int>(pageCount),
+            content: text,
+            textNorm: textNorm,
+            confidence: Value<double?>(confidence),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+      } else {
+        docId = existing.id;
+        await (update(ocrDocuments)..where((t) => t.id.equals(docId))).write(
+          OcrDocumentsCompanion(
+            sha256: Value<String?>(sha256),
+            title: Value<String?>(title),
+            mime: Value<String?>(mime),
+            engine: Value<String?>(engine),
+            language: Value<String?>(language),
+            pageCount: Value<int>(pageCount),
+            content: Value<String>(text),
+            textNorm: Value<String>(textNorm),
+            confidence: Value<double?>(confidence),
+            updatedAt: Value<int>(now),
+          ),
+        );
+        await (delete(ocrPages)..where((t) => t.docId.equals(docId))).go();
+        await (delete(ocrBlocks)..where((t) => t.docId.equals(docId))).go();
+        await (delete(ocrEntities)..where((t) => t.docId.equals(docId))).go();
+      }
+      for (final page in pages) {
+        await into(ocrPages).insert(
+          OcrPagesCompanion.insert(
+            docId: docId,
+            pageNo: page.pageNo,
+            width: page.width,
+            height: page.height,
+            content: page.text,
+            textNorm: RuTextNormalizer.normalizeIndex(page.text),
+            confidence: Value<double?>(page.confidence),
+          ),
+        );
+      }
+      for (final block in blocks) {
+        await into(ocrBlocks).insert(
+          OcrBlocksCompanion.insert(
+            docId: docId,
+            pageNo: block.pageNo,
+            lineNo: block.lineNo,
+            x0: block.x0,
+            y0: block.y0,
+            x1: block.x1,
+            y1: block.y1,
+            content: block.text,
+            score: Value<double>(block.score),
+          ),
+        );
+      }
+      for (final entity in entities) {
+        await into(ocrEntities).insert(
+          OcrEntitiesCompanion.insert(
+            docId: docId,
+            pageNo: Value<int?>(entity.pageNo),
+            kind: entity.kind,
+            value: entity.value,
+            normalized: Value<String?>(entity.normalized),
+            context: Value<String?>(entity.context),
+            confidence: Value<double?>(entity.confidence),
+          ),
+        );
+      }
+      return docId;
+    });
+  }
+
+  /// Удаляет OCR-документ; страницы, блоки и реквизиты удаляются каскадно,
+  /// запись FTS5 — триггером `ocr_documents_fts_ad`.
+  Future<void> deleteOcrDocument(int id) async {
+    await (delete(ocrDocuments)..where((t) => t.id.equals(id))).go();
+  }
+
+  /// Полнотекстовый поиск по OCR-документам (FTS5, `bm25`).
+  ///
+  /// Запрос санитизируется [RuTextNormalizer.buildFtsMatchQuery]; пустой или
+  /// состоящий только из операторов/пунктуации запрос возвращает пустой
+  /// список без выполнения `MATCH`. Фрагмент — `snippet(ocr_fts, 0, '[', ']',
+  /// '…', 12)` по нормализованному тексту; сортировка — по `rank`
+  /// (чем меньше, тем релевантнее).
+  Future<List<OcrSearchHit>> searchOcrDocuments(
+    String query, {
+    int limit = 50,
+  }) async {
+    final match = RuTextNormalizer.buildFtsMatchQuery(query);
+    if (match == null || limit <= 0) return const <OcrSearchHit>[];
+    final rows = await customSelect(
+      'SELECT d.id AS id, d.path AS path, d.title AS title, '
+      "snippet(ocr_fts, 0, '[', ']', '…', 12) AS snippet, "
+      'bm25(ocr_fts) AS rank '
+      'FROM ocr_fts '
+      'JOIN ocr_documents d ON d.id = ocr_fts.rowid '
+      'WHERE ocr_fts MATCH ? '
+      'ORDER BY rank '
+      'LIMIT ?',
+      variables: <Variable<Object>>[
+        Variable<String>(match),
+        Variable<int>(limit),
+      ],
+    ).get();
+    return rows
+        .map((row) {
+          final title = row.data['title'];
+          final snippet = row.data['snippet'];
+          final rank = row.data['rank'];
+          return OcrSearchHit(
+            id: row.read<int>('id'),
+            path: row.read<String>('path'),
+            title: title is String ? title : null,
+            snippet: snippet is String ? snippet : '',
+            rank: rank is num ? rank.toDouble() : 0.0,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  /// Возвращает реквизиты документа [docId] (опционально только типа [kind]).
+  Future<List<OcrEntityRecord>> listOcrEntities(
+    int docId, {
+    String? kind,
+  }) async {
+    final query = select(ocrEntities)
+      ..where((t) {
+        final byDoc = t.docId.equals(docId);
+        return kind == null ? byDoc : byDoc & t.kind.equals(kind);
+      })
+      ..orderBy(<OrderClauseGenerator<$OcrEntitiesTable>>[
+        (t) => OrderingTerm.asc(t.pageNo),
+        (t) => OrderingTerm.asc(t.id),
+      ]);
+    final rows = await query.get();
+    return rows
+        .map(
+          (row) => OcrEntityRecord(
+            id: row.id,
+            docId: row.docId,
+            pageNo: row.pageNo,
+            kind: row.kind,
+            value: row.value,
+            normalized: row.normalized,
+            context: row.context,
+            confidence: row.confidence,
+          ),
+        )
+        .toList(growable: false);
   }
 }

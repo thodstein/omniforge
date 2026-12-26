@@ -144,32 +144,11 @@ class ProcessRunner {
       }
     }
 
-    Future<void> killTree() async {
-      if (Platform.isWindows) {
-        try {
-          await Process.run('taskkill', <String>[
-            '/F',
-            '/T',
-            '/PID',
-            '${process.pid}',
-          ], runInShell: false).timeout(const Duration(seconds: 5));
-        } on Object catch (error) {
-          AppLogger.warn('process', 'taskkill не сработал: $error');
-        }
-      }
-      try {
-        process.kill(ProcessSignal.sigkill);
-      } on Object catch (error) {
-        // Процесс мог уже завершиться — это нормально.
-        AppLogger.debug('process', 'kill: $error');
-      }
-    }
-
     Future<void> terminate(String reason) async {
       if (terminating) return;
       terminating = true;
       terminateReason = reason;
-      await killTree();
+      await _killProcessTree(process);
     }
 
     final stdoutDone = Completer<void>();
@@ -289,5 +268,423 @@ class ProcessRunner {
   }) async {
     final execution = await start(request, cancel: cancel);
     return execution.result;
+  }
+
+  /// Запускает долгоживущий процесс (work-loop) и возвращает [ProcessSession].
+  ///
+  /// Сессия читает stdout/stderr построчно в UTF-8, позволяет писать строки в
+  /// stdin и ждать строку по предикату с таймаутом. Обязательно закрывайте
+  /// сессию через [ProcessSession.close] (или передавайте [CancellationToken]).
+  Future<ProcessSession> openSession(
+    ProcessSessionRequest request, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final Process process;
+    try {
+      process = await Process.start(
+        request.executable,
+        request.arguments,
+        workingDirectory: request.workingDirectory,
+        environment: request.environment,
+        runInShell: false,
+      );
+    } on ProcessException catch (error) {
+      throw EngineException(
+        'Не удалось запустить «${request.executable}»: ${error.message}',
+        cause: error,
+      );
+    }
+    final session = ProcessSession._(process);
+    session._start(cancel);
+    return session;
+  }
+}
+
+/// Убивает дерево процессов (Windows — `taskkill /F /T /PID`, затем сигнал).
+Future<void> _killProcessTree(Process process) async {
+  if (Platform.isWindows) {
+    try {
+      await Process.run('taskkill', <String>[
+        '/F',
+        '/T',
+        '/PID',
+        '${process.pid}',
+      ], runInShell: false).timeout(const Duration(seconds: 5));
+    } on Object catch (error) {
+      AppLogger.warn('process', 'taskkill не сработал: $error');
+    }
+  }
+  try {
+    process.kill(ProcessSignal.sigkill);
+  } on Object catch (error) {
+    // Процесс мог уже завершиться — это нормально.
+    AppLogger.debug('process', 'kill: $error');
+  }
+}
+
+String _formatTimeout(Duration timeout) {
+  if (timeout.inMilliseconds < 1000) {
+    return '${timeout.inMilliseconds} мс';
+  }
+  final seconds = timeout.inMilliseconds / 1000;
+  return '${seconds.toStringAsFixed(seconds == seconds.roundToDouble() ? 0 : 1)} с';
+}
+
+/// Описание запуска долгоживущего процесса (work-loop через stdin/stdout).
+class ProcessSessionRequest {
+  const ProcessSessionRequest({
+    required this.executable,
+    this.arguments = const <String>[],
+    this.workingDirectory,
+    this.environment,
+  });
+
+  final String executable;
+  final List<String> arguments;
+  final String? workingDirectory;
+  final Map<String, String>? environment;
+}
+
+class _SessionWaiter {
+  _SessionWaiter({
+    required this.predicate,
+    required this.isStdout,
+    required this.completer,
+  });
+
+  final bool Function(String line) predicate;
+  final bool isStdout;
+  final Completer<String> completer;
+  Timer? timer;
+}
+
+/// Долгоживущий процесс с построчным чтением stdout/stderr (UTF-8), записью
+/// строк в stdin, ожиданием ответа по предикату с таймаутом и гарантированным
+/// убийством дерева процессов при закрытии/отмене/таймауте.
+class ProcessSession {
+  ProcessSession._(this._process);
+
+  final Process _process;
+
+  static const int _maxBufferedLines = 256;
+  static const int _maxRecentLines = 128;
+
+  final StreamController<String> _stdoutController =
+      StreamController<String>.broadcast();
+  final StreamController<String> _stderrController =
+      StreamController<String>.broadcast();
+  final Completer<int> _exitCompleter = Completer<int>();
+  final Completer<void> _stdoutDone = Completer<void>();
+  final Completer<void> _stderrDone = Completer<void>();
+  final List<_SessionWaiter> _waiters = <_SessionWaiter>[];
+  final List<String> _pendingStdout = <String>[];
+  final List<String> _pendingStderr = <String>[];
+  final List<String> _recentStdout = <String>[];
+  final List<String> _recentStderr = <String>[];
+
+  // Подписки создаются в _start и гарантированно отменяются в _closeImpl.
+  // ignore: cancel_subscriptions
+  StreamSubscription<String>? _stdoutSub;
+  // ignore: cancel_subscriptions
+  StreamSubscription<String>? _stderrSub;
+  Future<void>? _closeFuture;
+  CancellationToken? _cancelToken;
+  void Function()? _cancelHandler;
+  bool _closed = false;
+  bool _exited = false;
+  int? _exitCode;
+
+  /// Идентификатор процесса ОС.
+  int get pid => _process.pid;
+
+  /// Процесс запущен и сессия ещё не закрыта.
+  bool get isRunning => !_closed && !_exited;
+
+  bool get isClosed => _closed;
+
+  /// Код выхода процесса, если он уже завершился.
+  int? get lastExitCode => _exitCode;
+
+  /// Завершается кодом выхода процесса (или `-1`, если сессия закрыта до выхода).
+  Future<int> get exitCode => _exitCompleter.future;
+
+  /// Поток строк stdout (для диагностики/логирования).
+  Stream<String> get stdoutLines => _stdoutController.stream;
+
+  /// Поток строк stderr (для диагностики/логирования).
+  Stream<String> get stderrLines => _stderrController.stream;
+
+  /// Последние полученные строки stdout (кольцевой буфер).
+  List<String> get recentStdout => List<String>.unmodifiable(_recentStdout);
+
+  /// Последние полученные строки stderr (кольцевой буфер).
+  List<String> get recentStderr => List<String>.unmodifiable(_recentStderr);
+
+  void _start(CancellationToken? cancelToken) {
+    _cancelToken = cancelToken;
+    _stdoutSub = _process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+          (line) => _onLine(line, isStdout: true),
+          onError: (Object _) => _completeDone(_stdoutDone),
+          onDone: () => _completeDone(_stdoutDone),
+          cancelOnError: false,
+        );
+    _stderrSub = _process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+          (line) => _onLine(line, isStdout: false),
+          onError: (Object _) => _completeDone(_stderrDone),
+          onDone: () => _completeDone(_stderrDone),
+          cancelOnError: false,
+        );
+    if (cancelToken != null) {
+      void handler() {
+        _failWaiters(
+          CancelledException(
+            cancelToken.reason ?? 'Операция отменена пользователем.',
+          ),
+        );
+        unawaited(close());
+      }
+
+      _cancelHandler = handler;
+      cancelToken.onCancel(handler);
+    }
+    unawaited(_watchExit());
+  }
+
+  Future<void> _watchExit() async {
+    final code = await _process.exitCode;
+    await Future.wait<void>(<Future<void>>[
+      _stdoutDone.future,
+      _stderrDone.future,
+    ]).timeout(const Duration(seconds: 3), onTimeout: () => const <void>[]);
+    _exitCode = code;
+    _exited = true;
+    if (!_exitCompleter.isCompleted) {
+      _exitCompleter.complete(code);
+    }
+    if (!_closed && _waiters.isNotEmpty) {
+      final tail = _recentStderr.isEmpty ? '' : _recentStderr.last.trim();
+      _failWaiters(
+        EngineException(
+          'Процесс завершился с кодом $code${tail.isEmpty ? '' : ': $tail'}.',
+          exitCode: code,
+        ),
+      );
+    }
+  }
+
+  void _completeDone(Completer<void> completer) {
+    if (!completer.isCompleted) completer.complete();
+  }
+
+  void _onLine(String line, {required bool isStdout}) {
+    if (_closed) return;
+    final recent = isStdout ? _recentStdout : _recentStderr;
+    recent.add(line);
+    if (recent.length > _maxRecentLines) recent.removeAt(0);
+    if (isStdout) {
+      if (!_stdoutController.isClosed) _stdoutController.add(line);
+    } else {
+      if (!_stderrController.isClosed) _stderrController.add(line);
+    }
+    for (final waiter in List<_SessionWaiter>.of(_waiters)) {
+      if (waiter.isStdout == isStdout && waiter.predicate(line)) {
+        _waiters.remove(waiter);
+        waiter.timer?.cancel();
+        if (!waiter.completer.isCompleted) {
+          waiter.completer.complete(line);
+        }
+        return;
+      }
+    }
+    final pending = isStdout ? _pendingStdout : _pendingStderr;
+    pending.add(line);
+    if (pending.length > _maxBufferedLines) pending.removeAt(0);
+  }
+
+  void _failWaiters(Object error) {
+    if (_waiters.isEmpty) return;
+    final snapshot = List<_SessionWaiter>.of(_waiters);
+    _waiters.clear();
+    for (final waiter in snapshot) {
+      waiter.timer?.cancel();
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.completeError(error);
+      }
+    }
+  }
+
+  /// Записывает строку в stdin процесса (UTF-8, с переводом строки и flush).
+  Future<void> writeLine(String line) => write('$line\n');
+
+  /// Записывает данные в stdin процесса (UTF-8) и сбрасывает буфер.
+  Future<void> write(String data) async {
+    if (_closed || _exited) {
+      throw EngineException(
+        'Процесс уже завершён${_exitCode == null ? '' : ' (код $_exitCode)'}; '
+        'запись в stdin невозможна.',
+        exitCode: _exitCode,
+      );
+    }
+    try {
+      _process.stdin.add(utf8.encode(data));
+      await _process.stdin.flush();
+    } on Object catch (error) {
+      throw EngineException(
+        'Не удалось записать данные в stdin процесса: $error',
+        cause: error,
+      );
+    }
+  }
+
+  /// Ждёт строку stdout, удовлетворяющую [predicate].
+  ///
+  /// По таймауту или отмене бросает [ProcessTimeoutException] /
+  /// [CancelledException] и убивает дерево процессов.
+  Future<String> waitForStdoutLine(
+    bool Function(String line) predicate, {
+    Duration timeout = const Duration(seconds: 30),
+    CancellationToken? cancel,
+    String description = 'строки stdout',
+  }) {
+    return _waitForLine(
+      predicate,
+      isStdout: true,
+      timeout: timeout,
+      cancel: cancel,
+      description: description,
+    );
+  }
+
+  /// Ждёт строку stderr, удовлетворяющую [predicate].
+  Future<String> waitForStderrLine(
+    bool Function(String line) predicate, {
+    Duration timeout = const Duration(seconds: 30),
+    CancellationToken? cancel,
+    String description = 'строки stderr',
+  }) {
+    return _waitForLine(
+      predicate,
+      isStdout: false,
+      timeout: timeout,
+      cancel: cancel,
+      description: description,
+    );
+  }
+
+  Future<String> _waitForLine(
+    bool Function(String line) predicate, {
+    required bool isStdout,
+    required Duration timeout,
+    required CancellationToken? cancel,
+    required String description,
+  }) async {
+    if (cancel?.isCancelled == true) {
+      await close();
+      throw CancelledException(cancel?.reason ?? 'Операция отменена.');
+    }
+    final pending = isStdout ? _pendingStdout : _pendingStderr;
+    for (var i = 0; i < pending.length; i++) {
+      if (predicate(pending[i])) {
+        return pending.removeAt(i);
+      }
+    }
+    if (_closed || _exited) {
+      throw EngineException(
+        'Процесс уже завершён${_exitCode == null ? '' : ' (код $_exitCode)'}; '
+        'невозможно дождаться $description.',
+        exitCode: _exitCode,
+      );
+    }
+    final completer = Completer<String>();
+    final waiter = _SessionWaiter(
+      predicate: predicate,
+      isStdout: isStdout,
+      completer: completer,
+    );
+    _waiters.add(waiter);
+
+    void onCancel() {
+      if (completer.isCompleted) return;
+      _waiters.remove(waiter);
+      waiter.timer?.cancel();
+      completer.completeError(
+        CancelledException(cancel?.reason ?? 'Операция отменена.'),
+      );
+      unawaited(close());
+    }
+
+    cancel?.onCancel(onCancel);
+    if (timeout > Duration.zero) {
+      waiter.timer = Timer(timeout, () {
+        if (completer.isCompleted) return;
+        _waiters.remove(waiter);
+        completer.completeError(
+          ProcessTimeoutException(
+            'Не получен $description за ${_formatTimeout(timeout)}.',
+          ),
+        );
+        unawaited(close());
+      });
+    }
+    try {
+      return await completer.future;
+    } finally {
+      waiter.timer?.cancel();
+      cancel?.removeOnCancel(onCancel);
+      _waiters.remove(waiter);
+    }
+  }
+
+  /// Закрывает stdin, убивает дерево процессов и освобождает потоки.
+  ///
+  /// Идемпотентно: повторные вызовы возвращают тот же [Future].
+  Future<void> close() => _closeFuture ??= _closeImpl();
+
+  Future<void> _closeImpl() async {
+    _closed = true;
+    final cancelToken = _cancelToken;
+    final cancelHandler = _cancelHandler;
+    if (cancelToken != null && cancelHandler != null) {
+      cancelToken.removeOnCancel(cancelHandler);
+    }
+    _failWaiters(const EngineException('Сессия процесса закрыта.'));
+    try {
+      await _process.stdin.close().timeout(const Duration(seconds: 2));
+    } on Object catch (error) {
+      AppLogger.debug('process', 'stdin.close: $error');
+    }
+    if (!_exited) {
+      await _killProcessTree(_process);
+      try {
+        final code = await _process.exitCode.timeout(
+          const Duration(seconds: 5),
+        );
+        _exitCode ??= code;
+        _exited = true;
+      } on TimeoutException {
+        AppLogger.warn(
+          'process',
+          'Процесс ${_process.pid} не завершился после kill за 5 с.',
+        );
+      }
+    }
+    final stdoutSub = _stdoutSub;
+    if (stdoutSub != null) await stdoutSub.cancel();
+    final stderrSub = _stderrSub;
+    if (stderrSub != null) await stderrSub.cancel();
+    _completeDone(_stdoutDone);
+    _completeDone(_stderrDone);
+    if (!_stdoutController.isClosed) await _stdoutController.close();
+    if (!_stderrController.isClosed) await _stderrController.close();
+    if (!_exitCompleter.isCompleted) {
+      _exitCompleter.complete(_exitCode ?? -1);
+    }
   }
 }

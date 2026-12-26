@@ -1,4 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- ONNX Runtime Android (1.32.0) тянет из библиотечного манифеста ContentProvider телеметрии 1DS
+         и разрешение ACCESS_NETWORK_STATE; в OmniForge телеметрия и лишние разрешения запрещены
+         (Offline-First, zero-trace). Сам провайдер и разрешение удаляются при слиянии манифестов. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
     <!-- Сеть используется только для явной проверки обновлений по кнопке и LAN-функций. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Установка APK-обновлений из собственного кэша (FileProvider). -->
@@ -15,6 +22,11 @@
         android:label="OmniForge"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Убираем ContentProvider инициализации телеметрии ONNX Runtime (TelemetryInitializer)
+             из библиотечного манифеста: сетевые отправки и фоновые ресиверы не создаются. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            tools:node="remove" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
