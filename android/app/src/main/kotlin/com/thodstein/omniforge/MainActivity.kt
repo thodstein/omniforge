@@ -9,6 +9,8 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.thodstein.omniforge.image.NativeImageProcessor
+import com.thodstein.omniforge.scanner.ScannerController
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -37,9 +39,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var pendingInstallPath: String? = null
     private val pendingSharedUris = mutableListOf<Uri>()
+    private var scannerController: ScannerController? = null
+    private var imageProcessor: NativeImageProcessor? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        imageProcessor = NativeImageProcessor(flutterEngine.dartExecutor.binaryMessenger)
+        scannerController = ScannerController(this, flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -79,6 +85,23 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        scannerController?.onRequestPermissionsResult(requestCode, grantResults)
+    }
+
+    override fun onDestroy() {
+        scannerController?.dispose()
+        scannerController = null
+        imageProcessor?.dispose()
+        imageProcessor = null
+        super.onDestroy()
     }
 
     override fun onResume() {

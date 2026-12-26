@@ -12,15 +12,15 @@
 
 ## Возможности (по этапам ТЗ)
 
-| Этап | Содержание                                                                                                                                              |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке |
-| 2    | Изображения, сжатие до целевого веса, EXIF, мобильный сканер                                                                                            |
-| 3    | PDF-студия: merge/split, страницы, N-up/брошюра, сжатие, AES-256, redaction, водяные знаки, Бейтс, Diff, PDF/A, ЭП, QR                                  |
-| 4    | Офлайн OCR (PP-OCRv4/v5 ONNX), Searchable PDF, таблицы, Markdown, реквизиты, FTS5, dHash, захват экрана                                                 |
-| 5    | Офисные форматы, книги, EML/MSG, медиа (FFmpeg), архивы (7-Zip), whisper.cpp, Mail Merge, XLSX Diff                                                     |
-| 6    | Конструктор пайплайнов, очередь задач, watch folders, контекстное меню Windows, трей, Foreground Service Android                                        |
-| 7    | REST API + WebSocket, CLI, Android Intents/ContentProvider, LAN Drop, стресс-тесты, релизные сборки                                                     |
+| Этап | Содержание                                                                                                                                                                                     |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке                                        |
+| 2    | ✅ Изображения (ImageMagick + нативные кодеки Android), сжатие до целевого веса, EXIF/GPS (чтение/редактирование/удаление/JSON), мобильный сканер CameraX (границы, перспектива, фильтры, PDF) |
+| 3    | PDF-студия: merge/split, страницы, N-up/брошюра, сжатие, AES-256, redaction, водяные знаки, Бейтс, Diff, PDF/A, ЭП, QR                                                                         |
+| 4    | Офлайн OCR (PP-OCRv4/v5 ONNX), Searchable PDF, таблицы, Markdown, реквизиты, FTS5, dHash, захват экрана                                                                                        |
+| 5    | Офисные форматы, книги, EML/MSG, медиа (FFmpeg), архивы (7-Zip), whisper.cpp, Mail Merge, XLSX Diff                                                                                            |
+| 6    | Конструктор пайплайнов, очередь задач, watch folders, контекстное меню Windows, трей, Foreground Service Android                                                                               |
+| 7    | REST API + WebSocket, CLI, Android Intents/ContentProvider, LAN Drop, стресс-тесты, релизные сборки                                                                                            |
 
 ## Сборка и релизы
 
@@ -42,11 +42,13 @@
 
 ```powershell
 flutter pub get
-dart run build_runner build --delete-conflicting-outputs
+dart run build_runner build
 flutter analyze --no-pub
 flutter test --no-pub
 node scripts/of-guard.mjs all
 ```
+
+Android-тесты нативного сканера: `cd android && ./gradlew :app:testDebugUnitTest`.
 
 Движки и модели (Windows): `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`.
 Доноры для изучения: `powershell -ExecutionPolicy Bypass -File scripts/fetch_donors.ps1`.

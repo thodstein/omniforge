@@ -154,6 +154,9 @@ jobs:
           build_apk universal
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniForge-android-universal.apk
           ls -lh dist
+      - name: Android native unit tests (scanner edge detection)
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --console=plain
       - name: Verify APK signatures
         run: |
           set -euo pipefail

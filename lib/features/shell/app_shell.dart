@@ -1,24 +1,14 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../jobs/jobs_screen.dart';
 import '../settings/settings_screen.dart';
+import '../tools/tools_home_screen.dart';
+import 'shell_tab_provider.dart';
 
-/// Выбранная вкладка корневой навигации (0 — Главная, 1 — Задачи, 2 — Настройки).
-class SelectedTabController extends Notifier<int> {
-  @override
-  int build() => 0;
-
-  void select(int index) {
-    state = index.clamp(0, 2);
-  }
-}
-
-final selectedTabProvider = NotifierProvider<SelectedTabController, int>(
-  SelectedTabController.new,
-);
+export 'shell_tab_provider.dart';
 
 /// Адаптивный каркас приложения: `NavigationRail` на широких экранах
 /// (≥ 760 px, расширенный ≥ 1080 px) и `NavigationBar` на узких.
@@ -34,6 +24,7 @@ class AppShell extends ConsumerWidget {
     final index = ref.watch(selectedTabProvider);
     final pages = const <Widget>[
       DashboardScreen(),
+      ToolsHomeScreen(),
       JobsScreen(),
       SettingsScreen(),
     ];
@@ -43,6 +34,11 @@ class AppShell extends ConsumerWidget {
             icon: Icons.dashboard_outlined,
             selectedIcon: Icons.dashboard,
             label: l10n.tr('nav.home'),
+          ),
+          (
+            icon: Icons.handyman_outlined,
+            selectedIcon: Icons.handyman,
+            label: l10n.tr('tools.title'),
           ),
           (
             icon: Icons.history_outlined,

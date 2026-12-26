@@ -1,0 +1,164 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/l10n/app_localizations.dart';
+import '../image_tools/image_tools_screen.dart';
+import '../scanner/scanner_screen.dart';
+
+class _ToolEntry {
+  const _ToolEntry({
+    required this.id,
+    required this.icon,
+    required this.titleKey,
+    required this.descriptionKey,
+    required this.builder,
+  });
+
+  final String id;
+  final IconData icon;
+  final String titleKey;
+  final String descriptionKey;
+  final WidgetBuilder builder;
+}
+
+/// Хаб локальных инструментов OmniForge. Карточки появляются по мере реализации
+/// модулей ТЗ (изображения, сканер, PDF-студия, OCR, медиа, архивы, документы, пайплайны).
+class ToolsHomeScreen extends ConsumerWidget {
+  const ToolsHomeScreen({super.key});
+
+  static final List<_ToolEntry> _tools = <_ToolEntry>[
+    _ToolEntry(
+      id: 'images',
+      icon: Icons.image_outlined,
+      titleKey: 'tools.images.title',
+      descriptionKey: 'tools.images.desc',
+      builder: (_) => const ImageToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'scanner',
+      icon: Icons.document_scanner_outlined,
+      titleKey: 'tools.scanner.title',
+      descriptionKey: 'tools.scanner.desc',
+      builder: (_) => const ScannerScreen(),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final l10n = context;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width >= 1180
+            ? 3
+            : width >= 760
+            ? 2
+            : 1;
+        const spacing = 12.0;
+        final innerWidth = width - 40;
+        final tileWidth = (innerWidth - spacing * (columns - 1)) / columns;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                l10n.tr('tools.title'),
+                style: theme.textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                l10n.tr('tools.subtitle'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: <Widget>[
+                  for (final tool in _tools)
+                    SizedBox(
+                      width: tileWidth > 420 ? 420 : tileWidth,
+                      child: _ToolCard(tool: tool),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ToolCard extends StatelessWidget {
+  const _ToolCard({required this.tool});
+
+  final _ToolEntry tool;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = context;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: tool.builder)),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  tool.icon,
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      l10n.tr(tool.titleKey),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      l10n.tr(tool.descriptionKey),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.tr('tools.open'),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

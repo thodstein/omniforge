@@ -380,22 +380,30 @@ if ($Force -or (-not (Test-Path $pandocExe))) {
 Write-Step "7/12: DjVuLibre (ddjvu.exe)"
 $ddjvuExe = Join-Path $EnginesDir "ddjvu.exe"
 if ($Force -or (-not (Test-Path $ddjvuExe))) {
-    $djvuUrl = "https://downloads.sourceforge.net/project/djvu/DjVuLibre_Windows/3.5.27/djvulibre-win64-3.5.27.zip"
-    $djvuZip = Join-Path $TmpDir "djvulibre.zip"
+    # SourceForge публикует DjVuLibre только как NSIS-установщик (zip 3.5.27 удалён — 404).
+    # Тихая установка в temp-каталог с /D= не требует прав администратора; затем копируем exe + DLL.
+    $djvuUrl = "https://sourceforge.net/projects/djvu/files/DjVuLibre_Windows/3.5.29%2B4.12/DjVuLibre-3.5.29_DjView-4.12_Setup.exe/download"
+    $djvuSetup = Join-Path $TmpDir "djvulibre-setup.exe"
     try {
-        Invoke-DownloadFile -Url $djvuUrl -OutFile $djvuZip -MaxRetries 2
-        Test-OrUpdateSha256 -Key "djvulibre" -FilePath $djvuZip -SourceUrl $djvuUrl -File "djvulibre.zip"
+        Invoke-DownloadFile -Url $djvuUrl -OutFile $djvuSetup -MaxRetries 2
+        Test-OrUpdateSha256 -Key "djvulibre" -FilePath $djvuSetup -SourceUrl $djvuUrl -File "djvulibre-setup.exe"
         $djvuDir = Join-Path $TmpDir "djvulibre"
-        Expand-ZipTo -ZipPath $djvuZip -DestDir $djvuDir
+        if (Test-Path $djvuDir) { Remove-Item -Path $djvuDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $djvuDir -Force | Out-Null
+        $setupProc = Start-Process -FilePath $djvuSetup -ArgumentList @("/S", "/D=$djvuDir") -PassThru -Wait
+        if ($setupProc.ExitCode -ne 0) { throw "Установщик DjVuLibre завершился с кодом $($setupProc.ExitCode)" }
         $djvuBin = Find-FirstFile -Dir $djvuDir -Filter "ddjvu.exe"
         if ($djvuBin) {
-            Copy-DirectoryContents -SourceDir $djvuBin.DirectoryName -DestDir $EnginesDir
-            Write-Ok "DjVuLibre успешно установлен."
-        } else { throw "ddjvu.exe не найден в архиве" }
+            Copy-Item $djvuBin.FullName -Destination $ddjvuExe -Force
+            foreach ($dll in (Get-ChildItem -Path $djvuBin.DirectoryName -Filter "*.dll" -ErrorAction SilentlyContinue)) {
+                Copy-Item $dll.FullName -Destination $EnginesDir -Force
+            }
+            Write-Ok "DjVuLibre (ddjvu.exe + DLL) успешно установлен."
+        } else { throw "ddjvu.exe не найден после установки" }
     } catch {
         $script:Warnings += "DjVuLibre не установлен: $($_.Exception.Message)"
-        Write-Warn2 "Не удалось автоматически загрузить DjVuLibre с SourceForge: $($_.Exception.Message)"
-        Write-Warn2 "Поместите ddjvu.exe и сопутствующие DLL вручную в папку engines/."
+        Write-Warn2 "Не удалось автоматически установить DjVuLibre: $($_.Exception.Message)"
+        Write-Warn2 "Поместите ddjvu.exe, libdjvulibre.dll и сопутствующие DLL вручную в папку engines/."
     }
 } else { Write-Ok "ddjvu.exe уже установлен." }
 

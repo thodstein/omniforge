@@ -27,6 +27,32 @@ abstract final class JobPriority {
   static const int low = 200;
 }
 
+/// Агрегированная статистика заданий для экрана очереди.
+class JobSummary {
+  const JobSummary({
+    required this.total,
+    required this.done,
+    required this.failed,
+    required this.cancelled,
+    required this.bytesIn,
+    required this.bytesOut,
+    required this.durationMs,
+  });
+
+  final int total;
+  final int done;
+  final int failed;
+  final int cancelled;
+  final int bytesIn;
+  final int bytesOut;
+  final int durationMs;
+
+  int get savedBytes => bytesIn > bytesOut ? bytesIn - bytesOut : 0;
+
+  double get savedPercent =>
+      bytesIn > 0 ? (bytesIn - bytesOut) / bytesIn * 100.0 : 0.0;
+}
+
 @DataClassName('SettingEntry')
 class SettingsEntries extends Table {
   TextColumn get key => text()();
@@ -429,6 +455,61 @@ class AppDatabase extends _$AppDatabase {
     return (delete(
       jobs,
     )..where((t) => t.status.isIn(JobStatus.finished.toList()))).go();
+  }
+
+  /// При старте приложения: незавершённые задания прошлой сессии (running/queued/paused)
+  /// помечаются как failed — их временные каталоги уже зачищены «холодным» sweepStale.
+  Future<int> failInterruptedJobs([
+    String reason = 'Прервано завершением приложения',
+  ]) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return (update(jobs)..where(
+          (t) => t.status.isIn(<String>[
+            JobStatus.running,
+            JobStatus.queued,
+            JobStatus.paused,
+          ]),
+        ))
+        .write(
+          JobsCompanion(
+            status: const Value<String>(JobStatus.failed),
+            error: Value<String?>(reason),
+            finishedAt: Value<int>(now),
+          ),
+        );
+  }
+
+  /// Сводная статистика по заданиям (для экрана очереди).
+  Future<JobSummary> jobSummary() async {
+    final rows = await select(jobs).get();
+    var done = 0;
+    var failed = 0;
+    var cancelled = 0;
+    var bytesIn = 0;
+    var bytesOut = 0;
+    var durationMs = 0;
+    for (final row in rows) {
+      switch (row.status) {
+        case JobStatus.done:
+          done++;
+          bytesIn += row.bytesIn ?? 0;
+          bytesOut += row.bytesOut ?? 0;
+          durationMs += row.durationMs ?? 0;
+        case JobStatus.failed:
+          failed++;
+        case JobStatus.cancelled:
+          cancelled++;
+      }
+    }
+    return JobSummary(
+      total: rows.length,
+      done: done,
+      failed: failed,
+      cancelled: cancelled,
+      bytesIn: bytesIn,
+      bytesOut: bytesOut,
+      durationMs: durationMs,
+    );
   }
 
   Future<void> addJobLog(String jobId, String level, String message) async {

@@ -84,9 +84,11 @@
                                      "file":  "whisper/ggml-small-q5_1.bin"
                                  },
     "djvulibre":  {
-                      "sha256":  "auto_update_on_first_run",
-                      "file":  "djvulibre.zip",
-                      "source_url":  "https://downloads.sourceforge.net/project/djvu/DjVuLibre_Windows/3.5.27/djvulibre-win64-3.5.27.zip"
+                      "source_url":  "https://sourceforge.net/projects/djvu/files/DjVuLibre_Windows/3.5.29%2B4.12/DjVuLibre-3.5.29_DjView-4.12_Setup.exe/download",
+                      "sha256":  "92233fbf891c63f3fb7a0b5e1ce108baa4c29a40c89a442d1313f883aae84670",
+                      "file":  "djvulibre-setup.exe",
+                      "size_bytes":  23642825,
+                      "updated_at":  "2026-12-26T10:00:00Z"
                   },
     "model_ch_ppocr_v4_det":  {
                                   "size_bytes":  4745517,

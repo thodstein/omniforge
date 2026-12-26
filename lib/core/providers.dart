@@ -5,10 +5,14 @@ import 'package:http/http.dart' as http;
 
 import '../engines/base_engine.dart';
 import '../engines/engine_registry.dart';
+import '../engines/image/android_image_codec_engine.dart';
+import '../engines/image/imagemagick_engine.dart';
 import '../engines/sidecar/sidecar_paths.dart';
+import '../features/image_tools/image_jobs.dart';
 import '../features/updates/update_service.dart';
 import 'app_config.dart';
 import 'app_version.dart';
+import 'jobs/job_queue.dart';
 import 'process/temp_file_manager.dart';
 import 'security/auth_service.dart';
 import 'storage/app_database.dart';
@@ -65,6 +69,29 @@ final engineRegistryProvider = Provider<EngineRegistry>((ref) {
 final engineHealthProvider = FutureProvider<List<EngineHealth>>(
   (ref) => ref.watch(engineRegistryProvider).probeAll(),
 );
+
+/// Адаптер обработки изображений: ImageMagick на десктопе, нативные кодеки на Android.
+final imageEngineProvider = Provider<ImageEngine>((ref) {
+  final ImageEngine engine = Platform.isAndroid
+      ? AndroidImageCodecEngine()
+      : ImageMagickEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// Очередь заданий с пулом воркеров. Создаётся после открытия зашифрованной БД;
+/// обработчики модулей регистрируются при инициализации.
+final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
+  final database = await ref.watch(databaseProvider.future);
+  final queue = JobQueueService(
+    database: database,
+    tempFileManager: ref.watch(tempFileManagerProvider),
+  );
+  registerImageJobHandlers(queue, ref.watch(imageEngineProvider));
+  await queue.recoverInterrupted();
+  ref.onDispose(queue.dispose);
+  return queue;
+});
 
 /// Текущая версия приложения (переопределяется в `main()` из package_info_plus).
 final currentVersionProvider = Provider<AppVersion>((ref) => AppVersion.zero);

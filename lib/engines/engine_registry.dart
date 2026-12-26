@@ -101,8 +101,10 @@ class EngineRegistry {
       displayName: 'DjVuLibre (ddjvu)',
       kind: EngineKind.other,
       executableName: 'ddjvu.exe',
-      versionArguments: <String>['-v'],
-      versionPattern: r'DjVuLibre[^\d]*([\d.]+)',
+      // ddjvu не печатает версию: --help возвращает код 1 и баннер «DjVu decompression utility».
+      versionArguments: <String>['--help'],
+      allowNonZeroExit: true,
+      fixedVersion: '3.5.29',
       optional: true,
     ),
     SidecarCliSpec(

@@ -1,4 +1,4 @@
-# OmniForge — Архитектура (Этап 1)
+# OmniForge — Архитектура (Этапы 1–2)
 
 > Документ фиксирует архитектурные решения, стек, схему БД, контракты движков и пайплайнов, а также скрипты
 > развёртывания. Источник требований — `SPEC.md`, `INTEGRATION_API.md`, `AGENT_PLAYBOOK.md`, `FETCH_SCRIPTS.md`.
@@ -68,7 +68,7 @@ OmniForge/
 | `crypto`                                    | `3.0.8`                   | SHA-256, HMAC (целостность, метаданные)                                                                      |
 | `http`                                      | `1.7.0`                   | Явная проверка обновлений (манифест + загрузка с зеркал)                                                     |
 | `shelf`, `shelf_router`, `shelf_web_socket` | `1.4.3`, `1.1.5`, `3.0.0` | Локальный REST/WS API (этап 7), LAN Drop                                                                     |
-| `desktop_drop`                              | `0.9.2`                   | Drag-and-Drop файлов/каталогов (Windows)                                                                     |
+| `desktop_drop`                              | `0.8.4`                   | Drag-and-Drop файлов/каталогов (Windows); 0.8.x требуется `file_picker 13.x`                                 |
 | `file_picker`                               | `13.6.3`                  | Выбор файлов/каталогов, сохранение результатов                                                               |
 | `url_launcher`                              | `6.3.3`                   | Открытие скачанного обновления, ссылок на релиз                                                              |
 | `package_info_plus`                         | `10.2.2`                  | Версия/номер сборки из раннера                                                                               |
@@ -82,8 +82,12 @@ OmniForge/
 | `xml`                                       | `7.4.0`                   | Разбор XML (EPUB/FB2/XML-конвертер, этапы 4–5)                                                               |
 
 Dev-зависимости: `flutter_test`, `flutter_lints 6.0.0`, `drift_dev 2.36.0`, `build_runner 2.17.2`, `integration_test`.
-Пакеты этапов 2–7 (ffi, image, pdfx, onnxruntime и т.п.) добавляются только вместе с реальной реализацией
-соответствующего этапа, чтобы не тащить неиспользуемые зависимости.
+**Этап 2 не добавил ни одного pub-пакета:** обработка изображений на Windows — ImageMagick CLI, на Android — нативные
+кодеки Kotlin (`android.graphics.Bitmap`/`BitmapFactory`/`ImageDecoder`, AndroidX ExifInterface), EXIF-редактор JPEG —
+чистый Dart. Android Gradle-зависимости этапа 2: `androidx.camera:camera-{core,camera2,lifecycle,view}:1.6.2`,
+`androidx.exifinterface:exifinterface:1.4.2`, тестовая `junit:junit:4.13.2`.
+Пакеты этапов 3–7 (ffi, image, pdf, zxing2, onnxruntime, shelf и т.п.) добавляются только вместе с реальной
+реализацией соответствующего этапа, чтобы не тащить неиспользуемые зависимости.
 
 ## 4. Схема БД Drift (`lib/core/storage/app_database.dart`)
 
@@ -173,3 +177,98 @@ abstract interface class TaskPipeline {
 - Временные файлы — в `.omniforge/temp/`; после `wipe()` выполняется перезапись нулями перед удалением (best-effort на
   SSD) и удаление каталога.
 - В production-коде запрещён `print()` — используется `AppLogger` (структурированный, без содержимого документов).
+
+## 9. Этап 2 — Изображения, мобильный сканер и предобработка
+
+### 9.1. Контракт `ImageEngine` и платформенные реализации
+
+`lib/engines/image/image_engine.dart` расширяет `ProcessingEngineAdapter` типизированным контрактом обработки
+изображений: `identify`, `convert`, `resize`, `crop`, `rotate`, `stripMetadata`, `updateMetadata`, `deskew`,
+`binarize`, `compressToSize`, `stitch`, `contactSheet`, а также `supportedInputExtensions`, `outputFormats`,
+`compressFormats`, `canEncode`. Все операции пишут только в `target` (исходник не изменяется).
+
+- **Windows — `ImageMagickEngine`** (`imagemagick_engine.dart`): портативный `magick.exe` 7.1.2-39 (314 форматов в
+  `magick -list format`; чтение HEIC/RAW/PSD/SVG и др., запись JPG/PNG/WebP/AVIF/TIFF/BMP/GIF/JXL и др.).
+  Ресайз — `-filter Lanczos -resize` (Fit `WxH>`, Fill `WxH^` + `-extent`, Pad `-extent WxH`, масштаб `%`);
+  кроп — `+repage`; EXIF-теги читаются `identify -format %[EXIF:*]`, но текстовые теги IFD0 дополнительно
+  перечитываются собственным Dart-парсером JPEG (ImageMagick в Windows искажает UTF-8 байты 0x80–0x9F в `%[EXIF:*]`).
+  `-strip`/`+profile '*'` удаляет EXIF/IPTC/XMP/ICC. Сжатие до веса: бинарный поиск качества с проверкой фактического
+  размера файла (JPEG 4:2:0/4:4:4, WebP method=6, PNG compression-level=9, AVIF), при недостижимости на `minQuality`
+  пропорциональное уменьшение габаритов (до 8 раундов, минимум 32 px, Lanczos); временные файлы имеют правильное
+  расширение формата и зачищаются в `finally`.
+- **Android — `AndroidImageCodecEngine`** (`android_image_codec_engine.dart` + Kotlin `NativeImageProcessor.kt`):
+  MethodChannel `com.thodstein.omniforge/image_tools` (`ping`, `identity`, `convert`, `resize`, `crop`, `rotate`,
+  `stripMetadata`, `deskew`, `binarize`, `compressToSize`, `stitch`, `contactSheet`, `cancel`). Декодирование
+  `BitmapFactory` с учётом EXIF-ориентации и downscale до 4096 px; кодирование JPEG/PNG/WebP (`WEBP_LOSSY` на API 30+);
+  сжатие до лимита — бинарный поиск качества по байтам `Bitmap.compress` + масштабирование; `deskew` — проекционный
+  профиль в диапазоне ±10° (шаг 1°, уточнение 0.25°); `binarize` — адаптивный локальный порог (скользящее среднее);
+  `magic color`/ч-б фильтры сканера — гистограммная растяжка каналов + насыщенность / локальный порог. Отмена —
+  флаг по токену запроса (`cancel`), результаты возвращаются в главный поток; лимит результата 80 Мп. Вне Android
+  движок недоступен и вызовы отклоняет `EngineException`. На Android `ImageEngine` выбирается по `Platform.isAndroid`,
+  на десктопе — ImageMagick.
+
+### 9.2. Очередь заданий и обработчики изображений
+
+- `lib/core/jobs/job_queue.dart` — `JobQueueService`: пул воркеров `max(1, numberOfProcessors - 1)`, приоритеты
+  High(0)/Normal(100)/Low(200), глобальная пауза/возобновление, отмена ожидающих (сразу) и выполняющихся (через
+  `CancellationToken`), изоляция сбоев, прогресс с троттлингом 150 мс, логи в Drift (`job_logs`), восстановление
+  прерванных заданий прошлой сессии (`recoverInterrupted` → `failInterruptedJobs`), сводная статистика `jobSummary`.
+  Временный каталог задания затирается **до** записи терминального статуса (`done`/`failed`/`cancelled`), поэтому
+  терминальный статус в БД гарантирует отсутствие следов в `.omniforge/temp/`.
+- `lib/core/io/output_planner.dart` — планирование пути результата: рядом с исходником с суффиксом либо в `outputDir`;
+  существующие файлы не перезаписываются (`_2`, `_3`, …), путь никогда не совпадает с исходником.
+- `lib/features/image_tools/image_jobs.dart` — обработчики `image.convert`, `image.toSize`, `image.resize` (режимы
+  fit/fill/pad и процент), `image.crop`, `image.rotate`, `image.stripMetadata`, `image.updateMetadata`, `image.identify`,
+  `image.deskew`, `image.binarize`, `image.preprocess` (deskew → binarize), `image.stitch`, `image.contactSheet`.
+  Каждый обработчик валидирует параметры, пишет в `workspace.outputDir`, затем коммитит результат через
+  `TempFileManager.commitFile` с SHA-256 и атомарным переносом.
+
+### 9.3. Метаданные EXIF/GPS (чтение, редактирование, удаление, экспорт)
+
+- `lib/core/image/jpeg_exif_editor.dart` — чистый Dart-редактор JPEG EXIF без перекодирования изображения:
+  разбирает сегменты JPEG до SOS, читает TIFF/IFD0 (little/big-endian), изменяет/удаляет ASCII-теги `ImageDescription`,
+  `Artist`, `Copyright`, `Software`, `DateTime`, создаёт/обновляет/удаляет GPS-блок (широта/долгота в рациональных
+  DMS, refs N/S/E/W, версия GPS 2.3). Новый IFD0 и GPS IFD дописываются в конец TIFF-блока, заголовок обновляется;
+  старые значения изменённых тегов, старый GPS IFD/данные и старый IFD0 затираются нулями. Устаревшие XMP-сегменты
+  (APP1 XMP/XMP extension) и Photoshop APP13 удаляются, чтобы не оставалось старых копий метаданных. Сжатые данные
+  изображения (от SOS до EOF) копируются потоково без изменений; лимит APP1 — 64 КБ. Поддерживается только JPEG.
+- `ImageMagickEngine.identify` объединяет вывод ImageMagick с `JpegExifEditor.readTextTags` (корректный UTF-8 для
+  кириллицы в EXIF).
+- UI (`ImageToolsScreen` → диалог метаданных): просмотр тегов, предупреждение GPS, экспорт JSON (`*_metadata.json`
+  рядом с файлом/в `outputDir`), редактирование EXIF (форма с полями и координатами, удаление GPS), полное удаление
+  метаданных (`image.stripMetadata`). Для не-JPEG редактирование скрыто.
+
+### 9.4. Мобильный сканер документов (Android)
+
+- Flutter: `lib/features/scanner/scanner_bridge.dart` (MethodChannel `com.thodstein.omniforge/scanner`, EventChannel
+  `com.thodstein.omniforge/scanner_events`, PlatformView `omniforge/scanner_view`) и `scanner_screen.dart` (экран с
+  CameraX-превью, чипы фильтров Original/Magic Color/Ч-Б, разворот книги, автоспуск, ручной захват, лента страниц с
+  удалением, сборка PDF; на не-Android платформах — экран-объяснение). Разрешение `CAMERA` запрашивается нативно,
+  при отказе доступны повторный запрос и переход в настройки; при возврате из настроек разрешение перепроверяется.
+- Kotlin (`android/app/src/main/kotlin/com/thodstein/omniforge/scanner/`):
+  - `ScannerController.kt` — каналы, разрешение, аккумуляция событий, сборка PDF (Android `PdfDocument`, A4 595×842 pt,
+    поля 24 pt, по странице на кадр, JPEG-страницы из `cache/scanner/pages` с проверкой канонического пути); экспорт
+    в `getExternalFilesDir(DOCUMENTS)/scans/scan_<timestamp>.pdf`.
+  - `ScannerPreviewView.kt` — CameraX 1.6.2 (`Preview` + `ImageAnalysis` STRATEGY_KEEP_ONLY_LATEST + `ImageCapture`,
+    соотношение 4:3, `PreviewView.FIT_CENTER`), захват в `cache/scanner/raw`, декодирование с EXIF-ориентацией
+    (до 4096 px), автоспуск при стабильности четырёхугольника ≥700 мс (толерантность 3.5% кадра, площадь ≥12%,
+    пауза ≥2.5 с), `ImageCapture` JPEG → ректификация → фильтр → `cache/scanner/pages/page_*.jpg`.
+  - `DocumentEdgeDetector.kt` — порог Оцу, связная компонента (bright/dark), выпуклая оболочка границы, упрощение
+    Виcвалингейма до 4 углов, проверка выпуклости/площади и поддержки градиентом Собеля (|Gx|+|Gy| ≥ 28); координаты
+    нормализованы. Покрыт JVM-юнит-тестами `DocumentEdgeDetectorTest.kt`.
+  - `ScanProcessor.kt` — перспективная коррекция `Matrix.setPolyToPoly(quad→rect)` с ограничением 2200 px, разделение
+    разворота книги по центру, обрезка однотонных полей (до 35% с каждой стороны, фон по углам), фильтры:
+    Original; Magic Color (растяжка каналов по 1%/99% перцентилям + S-кривая + насыщенность 1.18); Ч/Б (адаптивный
+    локальный порог по скользящему среднему, окно `2*radius+1`, radius = clamp(min(w,h)/30, 7..60)).
+  - `ScanOverlayView.kt` — затемнение вне четырёхугольника (even-odd path), зелёный контур с маркерами углов,
+    пунктирные уголки-подсказки при поиске границ; учитывает `rotationDegrees` и FIT_CENTER-геометрию превью.
+
+### 9.5. Ограничения и осознанные решения этапа 2
+
+- Редактирование EXIF поддерживается только для JPEG (формат APP1); PNG/WebP редактирование не заявлено, полное
+  удаление метаданных работает для всех форматов, которые читает/перекодирует движок.
+- Android кодирует JPEG/PNG/WebP (аппаратные кодеки платформы); HEIC/BMP/GIF/WebP декодируются, но при
+  конвертации/очистке сохраняются в один из кодируемых форматов (`canEncode`/fallback на PNG).
+- ImageMagick не используется для чтения PDF (нужен Ghostscript); PDF — зона `mutool`/`qpdf` этапа 3.
+- Runtime-проверка камеры на физическом Android-устройстве/эмуляторе не выполнялась в этом окружении (см.
+  `PROGRESS.md`, статус `BLOCKED`); логика детектора покрыта JVM-тестами, сборка APK и Kotlin-компиляция — CI/локально.

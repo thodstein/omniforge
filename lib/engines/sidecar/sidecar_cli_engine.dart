@@ -18,6 +18,8 @@ class SidecarCliSpec {
     this.versionPattern,
     this.optional = false,
     this.helpArguments = const <String>['--help'],
+    this.allowNonZeroExit = false,
+    this.fixedVersion,
   });
 
   final String id;
@@ -30,6 +32,12 @@ class SidecarCliSpec {
   final String? versionPattern;
   final bool optional;
   final List<String> helpArguments;
+
+  /// Для утилит, у которых проверочный вызов возвращает ненулевой код (например, `ddjvu --help` → 1).
+  final bool allowNonZeroExit;
+
+  /// Известная версия, если бинарник не умеет её печатать (ddjvu).
+  final String? fixedVersion;
 }
 
 /// Универсальный адаптер для портативных CLI-движков (`mutool.exe`, `qpdf.exe`,
@@ -90,7 +98,7 @@ class SidecarCliEngine implements ProcessingEngineAdapter {
           version = match.group(1)?.trim();
         }
       }
-      if (result.exitCode != 0 && version == null) {
+      if (result.exitCode != 0 && version == null && !spec.allowNonZeroExit) {
         return EngineHealth.unavailable(
           spec.id,
           message: 'Проверка версии завершилась с кодом ${result.exitCode}',
@@ -101,7 +109,8 @@ class SidecarCliEngine implements ProcessingEngineAdapter {
           .split(RegExp(r'\r?\n'))
           .map((line) => line.trim())
           .firstWhere((line) => line.isNotEmpty, orElse: () => '');
-      final resolvedVersion = (version ?? firstLine).trim();
+      final resolvedVersion = (version ?? spec.fixedVersion ?? firstLine)
+          .trim();
       return EngineHealth(
         engineId: spec.id,
         available: true,

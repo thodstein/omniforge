@@ -71,6 +71,15 @@ dependencies {
     implementation("androidx.core:core:1.20.0")
     // AppCompat-темы для BiometricPrompt (local_auth) на Android 8.
     implementation("androidx.appcompat:appcompat:1.7.1")
+    // CameraX для мобильного сканера документов: предпросмотр, анализ кадров, захват.
+    implementation("androidx.camera:camera-core:1.6.2")
+    implementation("androidx.camera:camera-camera2:1.6.2")
+    implementation("androidx.camera:camera-lifecycle:1.6.2")
+    implementation("androidx.camera:camera-view:1.6.2")
+    // Чтение EXIF-ориентации кадров камеры.
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    // JVM-юнит-тесты нативного слоя (алгоритм детекции границ документа).
+    testImplementation("junit:junit:4.13.2")
 }
 
 flutter {

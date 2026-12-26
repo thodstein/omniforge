@@ -3,6 +3,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Установка APK-обновлений из собственного кэша (FileProvider). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Камера используется только мобильным сканером документов (по кнопке). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Камера не обязательна: на устройствах без неё доступны остальные модули. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
 
     <application
         android:label="OmniForge"
