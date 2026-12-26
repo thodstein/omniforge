@@ -5,16 +5,16 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                           | Комментарий                                                              |
-| ---------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                     | См. журнал ниже                                                          |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)             | См. чек-лист этапа 1                                                     |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)                | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)       | См. журнал и чек-лист этапа 3                                            |
-| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin; сборки Win/Android PASS) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
-| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                       |                                                                          |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                       |                                                                          |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                       |                                                                          |
+| Этап                                                 | Статус                                                      | Комментарий                                                              |
+| ---------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                | См. журнал ниже                                                          |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)        | См. чек-лист этапа 1                                                     |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)           | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)  | См. журнал и чек-лист этапа 3                                            |
+| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
+| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                  |                                                                          |
+| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                  |                                                                          |
+| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                  |                                                                          |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
@@ -32,10 +32,15 @@
 
 - **Закрыт.** Реализация и доказательства — в журнале «2026-12-27 — Этап 4. Офлайн OCR…»: Windows
   `RapidOCR-json.exe` v1.1.0 (work-loop, `ScriptNormalizer`, CER-фикстуры), Android `onnxruntime-android:1.32.0`
-  - Kotlin `OcrController`/DBNet/CTC, экспорт TXT/Markdown/XLSX/CSV, Searchable PDF, реквизиты `.omniforge.json`,
-    Drift v2 + FTS5 + dHash, Win32 Screen OCR/буфер, OCR-студия и хаб. 510 Flutter-тестов, 103 Kotlin-теста,
-    `flutter analyze` 0, guard 6/6, Windows release + smoke, Android release split (R8 + ONNX + модели). Ниже
-    сохранены решения исследования (Rust-OCR доноры, протоколы, ограничения) как справка для этапов 5–7.
+  и Kotlin `OcrController`/DBNet/CTC, экспорт TXT/Markdown/XLSX/CSV, Searchable PDF, реквизиты `.omniforge.json`,
+  Drift v2 + FTS5 + dHash, Win32 Screen OCR/буфер, OCR-студия и хаб. Локально: 510 Flutter-тестов, 103
+  Kotlin-теста, `flutter analyze` 0, guard 6/6, Windows release + smoke, Android release split (R8 + ONNX + модели).
+  CI run [51981219780](https://github.com/thodstein/omniforge/actions/runs/51981219780) — **success** (guards 34 с,
+  flutter tests 2m47s, Windows 4m3s, Android 9m6s, publish 1m54s) → Release `auto-latest` **build 12** (версия
+  0.1.0, `omniforge_update.json` format 2): universal APK 230 896 885 Б (13 частей CDN), split arm64 101 134 170 Б
+  (6 частей) / armeabi-v7a 88 795 600 Б (5 частей), Windows ZIP 18 148 465 Б. Первый прогон `51980628011` упал
+  на `windows_ocr_engine_test` (проверка формата до доступности Windows-движка) — исправлено `b4a8237`. Ниже
+  сохранены решения исследования (Rust-OCR доноры, протоколы, ограничения) как справка для этапов 5–7.
 
 - **Движок OCR.** Windows: `OcrEngine` поверх `RapidOCR-json.exe` (v1.1.0, уже установлен; протокол проверен:
   `--models=engines/models --det=ch_PP-OCRv4_det_infer.onnx --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx
@@ -630,6 +635,15 @@ saveFileDHash`. `ru_text_normalizer.dart` (lower, `ё→е`, токены-пре
 | Android release split  | `flutter build apk --release --no-pub --split-per-abi`                                        | PASS (229,7 с; R8 + ONNX Runtime + модели: 84,7 / 96,4 / 107,0 МБ для armeabi-v7a/arm64-v8a/x86_64)                                                                                                                                 |
 | Android-модели в APK   | `android/app/src/main/assets/models`                                                          | 10 файлов, 29 743 065 Б (8 ONNX/словарей + manifest/models.sha256); в CI скачиваются и проверяются шагом job `android`                                                                                                              |
 | Содержимое release APK | `7za l`, `aapt2 dump permissions/xmltree`                                                     | PASS: модели (10) и `libonnxruntime.so` 36 307 776 Б в arm64 APK; разрешения только `INTERNET`, `REQUEST_INSTALL_PACKAGES`, `CAMERA`, `USE_BIOMETRIC`, `USE_FINGERPRINT`; `TelemetryInitializer`/`ACCESS_NETWORK_STATE` отсутствуют |
+| CI GitHub Actions      | run [51981219780](https://github.com/thodstein/omniforge/actions/runs/51981219780)            | PASS: success; guards 34 с, flutter tests 2m47s, Windows 4m3s, Android 9m6s, publish 1m54s → `auto-latest` build 12                                                                                                                 |
+
+**CI-сборка и релиз (push `b4a8237`, 2026-12-27):** первый прогон `51980628011` упал на `flutter-test`:
+`windows_ocr_engine_test` проверял сообщение о неверном формате на Linux-раннере, где движок недоступен
+(`WindowsOcrEngine` вызывал `_ensureAvailable()` раньше валидации входа); исправлено `b4a8237` (валидация
+опций/файла до проверки доступности движка), прогон отменён. Повторный run `51981219780` — **success**,
+опубликован `auto-latest` **build 12** (версия 0.1.0, `omniforge_update.json` format 2): universal APK
+230 896 885 Б (13 частей CDN по 18 МиБ), split APK `arm64-v8a` 101 134 170 Б (6 частей) / `armeabi-v7a`
+88 795 600 Б (5 частей), Windows ZIP 18 148 465 Б, манифест продублирован в ветки `updates` и `dist`.
 
 **Чек-лист Этапа 4 (SPEC §7 Этап 4)**
 
@@ -663,7 +677,8 @@ saveFileDHash`. `ru_text_normalizer.dart` (lower, `ё→е`, токены-пре
   EXIF-повороты, память на 4096 px и распаковка моделей — smoke на устройстве `BLOCKED`; rec-ширина ≤960 без
   нарезки длинных строк; отмена прерывает между стадиями/строками, не внутри `OrtSession.run`.
 - **Размер APK:** ONNX Runtime AAR + модели (~29,7 МБ) увеличили split release APK до 84,7–107,0 МБ (было
-  34–36 МБ без них); универсальный APK также вырастет, in-app обновление использует части по 18 МиБ.
+  34–36 МБ без них), universal APK — до 230,9 МБ (13 частей CDN по 18 МиБ; в CI build 12); `libonnxruntime.so`
+  хранится в APK несжатым (36,3 МБ на arm64). In-app обновление скачивает universal APK частями.
 - **Быстрый захват:** только Windows; читаются DIB без сжатия (альфа отбрасывается); защищённые рабочие столы/UAC
   могут дать чёрный кадр; интерактивный smoke — `BLOCKED`.
 - **Реквизиты:** без реестров ФНС (КПП `NNNN` не сверяется), только перечисленные форматы дат/ОПФ; отрицательные
