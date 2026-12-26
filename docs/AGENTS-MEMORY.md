@@ -31,8 +31,12 @@
 - 2026-12-26 · **engines** — `scripts/fetch_android_models.sh --reuse-local --update-lock` (Git Bash) копирует 8 файлов моделей (~28 МБ) в `android/app/src/main/assets/models/`, пишет `manifest.json` и `models.sha256`; каталог ассетов в `.gitignore`. `unzip` требуется только при `--with-opencv`, `curl` — только без `--reuse-local`. (запуск 2026-12-26)
 - 2026-12-26 · **harness** — Drift 2.36 / build_runner 2.17: флаг `--delete-conflicting-outputs` удалён (предупреждение, игнорируется); достаточно `dart run build_runner build`. Riverpod 3.5: у `AsyncValue` нет `valueOrNull` — использовать `asData?.value`. (flutter analyze/test 2026-12-26)
 
-## ci
+## harness
 
 - 2026-12-26 · **harness** — Windows-сборка: вендорные патчи плагинов в `packages/`: `flutter_secure_storage_windows` (без ATL — `CA2W/CW2A` → `MultiByteToWideChar/WideCharToMultiByte`) и `local_auth_windows` (макрос `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` для VS 2026 / `/await`), подключены через `dependency_overrides`. `desktop_drop 0.8.4` пока применяет KGP (предупреждение Built-in Kotlin, сборка работает). (packages/*/OMNIFORGE_PATCH.md)
+
+## ci
+
+- 2026-12-26 · **ci** — Итог Этапа 1: стабильный релиз `v0.1.0` (`Latest`, build 7) и `auto-latest` (build 6); CDN-ветка `dist` и `updates` указывают на build 7 (`v0.1.0`). End-to-end без VPN: windows ZIP и все 4 части APK (70 179 761 Б) скачаны через `raw.githack.com/.../dist/...` с совпадением SHA-256. `raw.githubusercontent`/`raw.githack`/jsDelivr могут отдавать закэшированные версии несколько минут — source of truth: GitHub API (`contents/...?ref=updates|dist`), клиент берёт самый свежий манифест из параллельных ответов. При двух одновременных run'ах (main + тег) publish-job'ы сериализуются, но порядок не гарантирован — при необходимости перезапустить publish-job тега (`gh run rerun <run> --job <publishJob>`). (PROGRESS.md, run 51935044271)
 - 2026-12-26 · **ci** — Workflow `.github/workflows/build.yml`: `workflow_dispatch` (inputs `publish` по умолчанию true, `bundle_engines` по умолчанию false), push в `main` и теги `v*`; job'ы `meta` → `guards`/`flutter-test`/`android`/`windows` → `publish` (Release `auto-latest` или тег, `omniforge_update.json`, ветка `updates`, purge jsDelivr). (build.yml)
 - 2026-12-26 · **ui** — Android: для `local_auth` (BiometricPrompt) `MainActivity` наследует `FlutterFragmentActivity`, а `LaunchTheme`/`NormalTheme` в `res/values*/styles.xml` — потомки `Theme.AppCompat.*` (зависимость `androidx.appcompat:appcompat:1.7.1`). (local_auth_android README)
