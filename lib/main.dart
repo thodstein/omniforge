@@ -9,7 +9,7 @@ import 'core/providers.dart';
 import 'core/storage/app_paths.dart';
 import 'core/process/temp_file_manager.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final paths = await AppPaths.resolve();
@@ -27,7 +27,7 @@ Future<void> main() async {
         appPathsProvider.overrideWithValue(paths),
         currentVersionProvider.overrideWithValue(version),
       ],
-      child: const OmniForgeApp(),
+      child: OmniForgeApp(startupArgs: args),
     ),
   );
 }

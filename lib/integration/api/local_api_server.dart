@@ -1,0 +1,2739 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+import '../../core/crypto/cms_inspector.dart';
+import '../../core/error/app_exception.dart';
+import '../../core/jobs/job_queue.dart';
+import '../../core/logging/app_logger.dart';
+import '../../core/pdf/pdf_signature_extractor.dart';
+import '../../core/security/path_guard.dart';
+import '../../core/storage/app_database.dart';
+import '../../engines/base_engine.dart';
+import 'api_config.dart';
+import 'api_models.dart';
+
+/// Обработчик создания сессии Instant LAN Drop (`POST /api/v1/lan-drop/share`).
+///
+/// Получает проверенное тело запроса (пути `path`/`paths` нормализованы и
+/// существуют) и возвращает JSON-объект для ответа `201 Created`.
+typedef LanDropShareHandler = Future<Map<String, Object?>> Function(
+  Map<String, Object?> body,
+);
+
+/// Обработчик проверки электронной подписи (`POST /api/v1/jobs/verify-signature`).
+///
+/// [source] — проверенный файл документа, [detachedSignature] — проверенный файл
+/// откреплённой подписи (или `null`). Возвращает JSON-объект для ответа `200 OK`.
+typedef VerifySignatureHandler = Future<Map<String, Object?>> Function(
+  File source, {
+  String? detachedSignature,
+  bool applyStamp,
+});
+
+/// Локальный интеграционный REST/WebSocket-сервер OmniForge (Этап 7).
+///
+/// Реализован на `dart:io` (`HttpServer`, `WebSocketTransformer`) без внешних
+/// зависимостей. Все эндпоинты — в `INTEGRATION_API.md` §2.1.
+///
+/// Особенности:
+/// * **Offline-First:** слушает `127.0.0.1` по умолчанию; LAN-режим
+///   ([ApiConfig.allowLan]) требует токен и проверяет его для всех эндпоинтов,
+///   кроме `GET /api/v1/health`.
+/// * **Авторизация:** `Authorization: Bearer <token>` или `X-API-Token`;
+///   для WebSocket дополнительно `?token=<token>`. Сравнение токена —
+///   за постоянное время (SHA-256 + XOR-цикл).
+/// * **Аудит:** каждый внешний вызов (кроме `GET /api/v1/health`) пишется в
+///   таблицу `audit_logs` (`interface = 'REST'`, операция `МЕТОД путь`,
+///   `client` — IP, `paths` — JSON-массив путей, `status` — HTTP-код).
+///   Токены, пароли и содержимое документов в аудит и логи не попадают.
+/// * **Ограничения:** тело запроса JSON до [maxBodyBytes] (по умолчанию 1 МиБ),
+///   передача файлов multipart не поддерживается (используются локальные пути),
+///   LAN TLS-сертификат не реализован (LAN-режим — для доверенной локальной
+///   сети/VPN, см. `INTEGRATION_API.md` §2.1).
+/// * **Жизненный цикл:** [start] можно вызывать повторно (например, после
+///   [stop]); [stop] идемпотентен, закрывает WebSocket-клиентов (код 1001),
+///   таймер опроса событий, подписку на очередь и HTTP-сервер.
+class LocalApiServer {
+  LocalApiServer({
+    required this.database,
+    required this.queue,
+    required this.config,
+    this.appVersion = '0.0.0',
+    this.engineHealthProvider,
+    this.maxConcurrentJobs,
+    this.lanDropShareHandler,
+    this.verifySignatureHandler,
+    DateTime Function()? clock,
+    Duration eventPollInterval = const Duration(milliseconds: 500),
+    this.maxBodyBytes = 1024 * 1024,
+    List<String> allowedRoots = const <String>[],
+  }) : _clock = clock ?? DateTime.now,
+       _eventPollInterval = eventPollInterval,
+       _pathGuard = allowedRoots.isEmpty ? null : PathGuard(allowedRoots) {
+    if (eventPollInterval <= Duration.zero) {
+      throw ArgumentError.value(
+        eventPollInterval,
+        'eventPollInterval',
+        'Интервал опроса событий должен быть положительным',
+      );
+    }
+    if (maxBodyBytes < 1024) {
+      throw ArgumentError.value(
+        maxBodyBytes,
+        'maxBodyBytes',
+        'Лимит тела запроса должен быть не менее 1024 байт',
+      );
+    }
+  }
+
+  static const String _logTag = 'api';
+  static const int _maxDrainBytes = 16 * 1024 * 1024;
+
+  final AppDatabase database;
+  final JobQueueService queue;
+  final ApiConfig config;
+  final String appVersion;
+
+  /// Провайдер состояния движков для `GET /api/v1/health` (пути не раскрываются).
+  final Future<List<EngineHealth>> Function()? engineHealthProvider;
+
+  /// Провайдер значения `max_concurrent_jobs` (по умолчанию `queue.maxConcurrent`).
+  final int Function()? maxConcurrentJobs;
+
+  /// Обработчик `POST /api/v1/lan-drop/share` (при отсутствии — `503`).
+  final LanDropShareHandler? lanDropShareHandler;
+
+  /// Обработчик `POST /api/v1/jobs/verify-signature` (при отсутствии —
+  /// встроенная проверка через `PdfSignatureExtractor`/`CmsInspector`).
+  final VerifySignatureHandler? verifySignatureHandler;
+
+  /// Максимальный размер JSON-тела запроса в байтах.
+  final int maxBodyBytes;
+
+  final DateTime Function() _clock;
+  final Duration _eventPollInterval;
+  final PathGuard? _pathGuard;
+
+  HttpServer? _server;
+
+  // Подписка и контроллер закрываются в [stop]; анализатор не отслеживает
+  // отмену через локальные копии в асинхронном методе.
+  // ignore: cancel_subscriptions
+  StreamSubscription<HttpRequest>? _serverSubscription;
+  List<String> _lanUrls = const <String>[];
+  // ignore: close_sinks
+  StreamController<Map<String, Object?>>? _eventsController;
+
+  final Set<WebSocket> _wsClients = <WebSocket>{};
+  final Map<WebSocket, StreamSubscription<dynamic>> _wsSubscriptions =
+      <WebSocket, StreamSubscription<dynamic>>{};
+  Timer? _eventTimer;
+  bool _queueListenerAttached = false;
+  Map<String, ApiJobSnapshot>? _jobSnapshots;
+  Future<void>? _baselineFuture;
+  bool _pollInProgress = false;
+
+  /// Запущен ли HTTP-сервер.
+  bool get isRunning => _server != null;
+
+  /// Фактический порт прослушивания (после [start]); `null`, если сервер остановлен.
+  int? get port => _server?.port;
+
+  /// URL для локальных клиентов `http://127.0.0.1:<port>` (или `null`).
+  String? get loopbackUrl {
+    final server = _server;
+    if (server == null) return null;
+    return 'http://127.0.0.1:${server.port}';
+  }
+
+  /// LAN-адреса сервера `http://<ipv4>:<port>` (только IPv4 non-loopback).
+  List<String> get lanUrls => List<String>.unmodifiable(_lanUrls);
+
+  /// Поток событий сервера (копия того, что рассылается WebSocket-клиентам).
+  ///
+  /// Broadcast-поток; закрывается в [stop] (после повторного [start] создаётся
+  /// новый поток).
+  Stream<Map<String, Object?>> get events =>
+      (_eventsController ??= StreamController<Map<String, Object?>>.broadcast())
+          .stream;
+
+  /// Число активных WebSocket-клиентов `/api/v1/events`.
+  int get connectedEventClients => _wsClients.length;
+
+  /// Активен ли периодический опрос заданий для WebSocket-событий.
+  bool get isEventPolling => _eventTimer != null;
+
+  /// Запускает HTTP-сервер.
+  ///
+  /// При занятом порте или ошибке привязки бросает [ApiServerException].
+  /// Повторный вызов при уже запущенном сервере — no-op.
+  Future<void> start() async {
+    if (_server != null) return;
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(
+        config.bindAddress,
+        config.port,
+        shared: false,
+      );
+    } on SocketException catch (error) {
+      throw ApiServerException(
+        'Не удалось запустить локальный API на '
+        '${config.bindAddress.address}:${config.port}: '
+        '${error.osError?.message ?? error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw ApiServerException(
+        'Не удалось запустить локальный API на '
+        '${config.bindAddress.address}:${config.port}: $error',
+        cause: error,
+      );
+    }
+    _server = server;
+    _serverSubscription = server.listen(
+      (request) => unawaited(_handleRequest(request)),
+      onError: (Object error) {
+        AppLogger.warn(
+          _logTag,
+          'Ошибка HTTP-сервера локального API: ${error.runtimeType}',
+        );
+      },
+    );
+    final urls = await _discoverLanUrls();
+    if (_server == null) return;
+    _lanUrls = config.bindAddress.isLoopback ? const <String>[] : urls;
+    AppLogger.info(
+      _logTag,
+      'Локальный API запущен на ${config.bindAddress.address}:${server.port}',
+    );
+  }
+
+  /// Останавливает сервер: закрывает WebSocket-клиентов с кодом 1001,
+  /// отменяет таймеры/подписки и закрывает HTTP-сервер.
+  ///
+  /// Идемпотентен; после остановки сервер можно снова запустить через [start].
+  Future<void> stop() async {
+    final server = _server;
+    _server = null;
+    _stopEventPolling();
+    final clients = List<WebSocket>.of(_wsClients);
+    _wsClients.clear();
+    final subscriptions = List<StreamSubscription<dynamic>>.of(
+      _wsSubscriptions.values,
+    );
+    _wsSubscriptions.clear();
+    for (final ws in clients) {
+      try {
+        await ws
+            .close(WebSocketStatus.goingAway, 'Сервер остановлен')
+            .timeout(const Duration(seconds: 2));
+      } on Object catch (error) {
+        AppLogger.debug(_logTag, 'Закрытие WebSocket: ${error.runtimeType}');
+      }
+    }
+    for (final subscription in subscriptions) {
+      try {
+        await subscription.cancel();
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Отмена подписки WebSocket: ${error.runtimeType}',
+        );
+      }
+    }
+    final controller = _eventsController;
+    _eventsController = null;
+    if (controller != null && !controller.isClosed) {
+      try {
+        await controller.close();
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Закрытие потока событий: ${error.runtimeType}',
+        );
+      }
+    }
+    final serverSubscription = _serverSubscription;
+    _serverSubscription = null;
+    if (serverSubscription != null) {
+      try {
+        await serverSubscription.cancel();
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Отмена подписки HTTP-сервера: ${error.runtimeType}',
+        );
+      }
+    }
+    if (server != null) {
+      try {
+        await server.close(force: true);
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Закрытие HTTP-сервера локального API: ${error.runtimeType}',
+        );
+      }
+      AppLogger.info(_logTag, 'Локальный API остановлен');
+    }
+    _lanUrls = const <String>[];
+    _jobSnapshots = null;
+    _baselineFuture = null;
+  }
+
+  /* ----------------------------------------------------------- HTTP-запросы */
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final clientIp = request.connectionInfo?.remoteAddress.address ?? 'unknown';
+    final method = request.method.toUpperCase();
+    var path = request.uri.path;
+    if (path.length > 1 && path.endsWith('/')) {
+      path = path.substring(0, path.length - 1);
+    }
+
+    // Health доступен всегда (без токена) и не пишется в аудит.
+    if (path == '/api/v1/health') {
+      final _ApiReply reply;
+      if (method == 'GET') {
+        reply = await _handleHealth();
+      } else {
+        reply = _ApiReply.error(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: const <String, String>{'allow': 'GET'},
+        );
+      }
+      await _safeWriteReply(request, reply);
+      return;
+    }
+
+    final operation = '$method $path';
+    if (_requiresAuthFor(path) && !_isAuthorized(request, path)) {
+      await _recordAudit(
+        clientIp: clientIp,
+        operation: operation,
+        paths: const <String>[],
+        status: 401,
+      );
+      await _safeWriteReply(
+        request,
+        _ApiReply.error(
+          401,
+          'unauthorized',
+          'Требуется авторизация: заголовок Authorization: Bearer <token> '
+              'или X-API-Token.',
+        ),
+      );
+      return;
+    }
+
+    if (path == '/api/v1/events' && method == 'GET') {
+      await _handleEventUpgrade(request, clientIp: clientIp);
+      return;
+    }
+
+    final auditPaths = <String>[];
+    _ApiReply reply;
+    try {
+      reply = await _dispatch(request, method, path, auditPaths);
+    } on ApiHttpException catch (error) {
+      reply = _ApiReply.error(
+        error.statusCode,
+        error.code,
+        error.message,
+        headers: error.headers,
+        extra: error.extra,
+      );
+    } on PathNotAllowedException catch (error) {
+      reply = _ApiReply.error(403, 'forbidden', error.message);
+    } on EngineException catch (error) {
+      reply = _ApiReply.error(409, 'engine_error', error.message);
+    } on AppException catch (error) {
+      reply = _ApiReply.error(422, 'job_error', error.message);
+    } on Object catch (error) {
+      AppLogger.error(
+        _logTag,
+        'Ошибка обработки запроса $operation',
+        error: error,
+      );
+      reply = _ApiReply.error(
+        500,
+        'internal_error',
+        'Внутренняя ошибка сервера.',
+      );
+    }
+    await _recordAudit(
+      clientIp: clientIp,
+      operation: operation,
+      paths: auditPaths,
+      status: reply.status,
+    );
+    await _safeWriteReply(request, reply);
+  }
+
+  Future<_ApiReply> _dispatch(
+    HttpRequest request,
+    String method,
+    String path,
+    List<String> auditPaths,
+  ) async {
+    if (path == '/api/v1/presets') {
+      if (method != 'GET') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'GET'},
+        );
+      }
+      return _handlePresets();
+    }
+    if (path == '/api/v1/search') {
+      if (method != 'GET') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'GET'},
+        );
+      }
+      return _handleSearch(request);
+    }
+    if (path == '/api/v1/events') {
+      throw const ApiHttpException(
+        405,
+        'method_not_allowed',
+        'Метод не поддерживается.',
+        headers: <String, String>{'allow': 'GET'},
+      );
+    }
+    if (path == '/api/v1/lan-drop/share') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleLanDropShare(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/ocr') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleOcrJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/convert') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleConvertJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/compress') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleCompressJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/merge') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleMergeJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/diff') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleDiffJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/redact') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleRedactJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/transcribe') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleTranscribeJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/mail-merge') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleMailMergeJob(body, auditPaths);
+    }
+    if (path == '/api/v1/jobs/verify-signature') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleVerifySignature(body, auditPaths);
+    }
+
+    final segments = request.uri.pathSegments
+        .where((segment) => segment.isNotEmpty)
+        .toList(growable: false);
+    if (segments.length == 5 &&
+        segments[0] == 'api' &&
+        segments[1] == 'v1' &&
+        segments[2] == 'jobs' &&
+        segments[3] == 'pipeline') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handlePipelineJob(body, segments[4], auditPaths);
+    }
+    if (segments.length == 4 &&
+        segments[0] == 'api' &&
+        segments[1] == 'v1' &&
+        segments[2] == 'jobs') {
+      if (method != 'GET') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'GET'},
+        );
+      }
+      return _handleJobStatus(segments[3]);
+    }
+    throw const ApiHttpException(404, 'not_found', 'Эндпоинт не найден.');
+  }
+
+  /* --------------------------------------------------------------- health */
+
+  Future<_ApiReply> _handleHealth() async {
+    final engines = await _collectEngineHealth();
+    final maxJobs = maxConcurrentJobs?.call() ?? queue.maxConcurrent;
+    return _ApiReply.json(200, <String, Object?>{
+      'status': 'ready',
+      'version': appVersion,
+      'host_platform': _hostPlatform(),
+      'engines': engines,
+      'max_concurrent_jobs': maxJobs,
+    });
+  }
+
+  Future<Map<String, Object?>> _collectEngineHealth() async {
+    final provider = engineHealthProvider;
+    if (provider == null) return <String, Object?>{};
+    try {
+      final list = await provider();
+      final result = <String, Object?>{};
+      for (final health in list) {
+        final nameRaw =
+            health.details['name'] ?? health.details['display_name'];
+        final name = nameRaw is String && nameRaw.trim().isNotEmpty
+            ? nameRaw.trim()
+            : health.engineId;
+        result[health.engineId] = <String, Object?>{
+          'name': name,
+          'available': health.available,
+          if (health.version != null && health.version!.trim().isNotEmpty)
+            'version': health.version!.trim(),
+          if (health.message.trim().isNotEmpty)
+            'message': health.message.trim(),
+        };
+      }
+      return result;
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось получить состояние движков: ${error.runtimeType}',
+      );
+      return <String, Object?>{};
+    }
+  }
+
+  String _hostPlatform() {
+    final match = RegExp(r'on "([^"]+)"').firstMatch(Platform.version);
+    if (match != null) {
+      final raw = match.group(1)!.trim();
+      if (raw.isNotEmpty) return raw.replaceAll('_', '-');
+    }
+    return Platform.operatingSystem;
+  }
+
+  /* -------------------------------------------------------------- presets */
+
+  Future<_ApiReply> _handlePresets() async {
+    final pipelines = await database.listPipelines();
+    final list = <Map<String, Object?>>[];
+    for (final pipeline in pipelines) {
+      Object? graph;
+      String? graphRaw;
+      try {
+        graph = jsonDecode(pipeline.graphJson);
+      } on FormatException {
+        graphRaw = pipeline.graphJson;
+      }
+      list.add(<String, Object?>{
+        'id': pipeline.id,
+        'name': pipeline.name,
+        'description': pipeline.description,
+        'is_favorite': pipeline.isFavorite,
+        'version': pipeline.version,
+        'graph': graph,
+        'graph_json': ?graphRaw,
+        'created_at': isoUtcFromMillis(pipeline.createdAt),
+        'updated_at': isoUtcFromMillis(pipeline.updatedAt),
+      });
+    }
+    return _ApiReply.json(200, list);
+  }
+
+  /* --------------------------------------------------------------- search */
+
+  Future<_ApiReply> _handleSearch(HttpRequest request) async {
+    final params = request.uri.queryParameters;
+    final query = (params['q'] ?? '').trim();
+    if (query.isEmpty) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Параметр запроса «q» обязателен и не должен быть пустым.',
+      );
+    }
+    final limitRaw = params['limit'];
+    int limit = 20;
+    if (limitRaw != null && limitRaw.trim().isNotEmpty) {
+      final parsed = int.tryParse(limitRaw.trim());
+      if (parsed == null) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр «limit» должен быть целым числом.',
+        );
+      }
+      limit = parsed.clamp(1, 100).toInt();
+    }
+    final offsetRaw = params['offset'];
+    int offset = 0;
+    if (offsetRaw != null && offsetRaw.trim().isNotEmpty) {
+      final parsed = int.tryParse(offsetRaw.trim());
+      if (parsed == null || parsed < 0) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр «offset» должен быть неотрицательным целым числом.',
+        );
+      }
+      offset = parsed;
+    }
+    final hits = await database.searchOcrDocuments(
+      query,
+      limit: limit + offset,
+    );
+    final page = hits.skip(offset).take(limit).toList(growable: false);
+    return _ApiReply.json(200, <String, Object?>{
+      'query': query,
+      'count': page.length,
+      'limit': limit,
+      'offset': offset,
+      'hits': page
+          .map(
+            (hit) => <String, Object?>{
+              'id': hit.id,
+              'path': hit.path,
+              'title': hit.title,
+              'snippet': hit.snippet,
+              'rank': hit.rank,
+            },
+          )
+          .toList(growable: false),
+    });
+  }
+
+  /* --------------------------------------------------------------- jobs */
+
+  Future<_ApiReply> _handleOcrJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    final language = _selectOcrLanguage(body['languages']);
+    final formatRaw = _asOptionalString(body['output_format'], 'output_format');
+    final outputFormat = (formatRaw ?? 'text').toLowerCase();
+    final String kind;
+    if (outputFormat == 'searchable_pdf' ||
+        outputFormat == 'searchable' ||
+        outputFormat == 'searchablepdf') {
+      kind = 'ocr.searchablePdf';
+    } else if (outputFormat == 'tables' ||
+        outputFormat == 'table' ||
+        outputFormat == 'xlsx') {
+      kind = 'ocr.tables';
+    } else if (outputFormat == 'text' ||
+        outputFormat == 'txt' ||
+        outputFormat == 'md' ||
+        outputFormat == 'markdown' ||
+        outputFormat == 'recognize') {
+      kind = 'ocr.recognize';
+    } else {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Неизвестный output_format «$formatRaw» '
+            '(допустимо: text, md, searchable_pdf, tables).',
+      );
+    }
+    final extractEntities = _asOptionalBool(
+      body['extract_entities'],
+      'extract_entities',
+    );
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final options = _asOptionalMap(body['options'], 'options');
+    final maxSideLen =
+        _asOptionalInt(
+          _firstPresent(options, const <String>['max_side_len', 'maxSideLen']),
+          'options.max_side_len',
+          min: 640,
+          max: 4096,
+        ) ??
+        2048;
+    final doAngle =
+        _asOptionalBool(
+          _firstPresent(options, const <String>['do_angle', 'doAngle']),
+          'options.do_angle',
+        ) ??
+        false;
+    final preprocess =
+        _asOptionalBool(
+          _firstPresent(options, const <String>['preprocess']),
+          'options.preprocess',
+        ) ??
+        false;
+    final dpi =
+        _asOptionalInt(
+          _firstPresent(options, const <String>['dpi']),
+          'options.dpi',
+          min: 72,
+          max: 600,
+        ) ??
+        200;
+    final index =
+        _asOptionalBool(
+          _firstPresent(options, const <String>['index']),
+          'options.index',
+        ) ??
+        true;
+    final input = <String, Object?>{
+      'source': sourcePath,
+      'language': language,
+      'maxSideLen': maxSideLen,
+      'doAngle': doAngle,
+      'preprocess': preprocess,
+      'dpi': dpi,
+      'extractRequisites': extractEntities ?? true,
+      'index': index,
+      'outputDir': ?outputDir,
+    };
+    return _enqueue(kind: kind, input: input);
+  }
+
+  String _selectOcrLanguage(Object? raw) {
+    final tokens = <String>[];
+    if (raw == null) {
+      return 'cyrillic';
+    }
+    if (raw is String) {
+      tokens.addAll(
+        raw
+            .toLowerCase()
+            .split(RegExp(r'[\s,;+]+'))
+            .where((token) => token.isNotEmpty),
+      );
+    } else if (raw is List) {
+      for (var i = 0; i < raw.length; i++) {
+        final item = raw[i];
+        if (item is! String) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент languages[$i] должен быть строкой с кодом языка.',
+          );
+        }
+        tokens.addAll(
+          item
+              .toLowerCase()
+              .split(RegExp(r'[\s,;+]+'))
+              .where((token) => token.isNotEmpty),
+        );
+      }
+    } else {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «languages» должно быть массивом строк или строкой.',
+      );
+    }
+    final normalized = <String>{};
+    for (final token in tokens) {
+      if (token == 'ru' ||
+          token == 'rus' ||
+          token == 'russian' ||
+          token == 'cyrillic' ||
+          token == 'русский' ||
+          token == 'кириллица') {
+        normalized.add('ru');
+      } else if (token == 'en' ||
+          token == 'eng' ||
+          token == 'english' ||
+          token == 'lat' ||
+          token == 'latin') {
+        normalized.add('en');
+      } else if (token == 'mixed' || token == 'ru+en' || token == 'ru-en') {
+        normalized.add('mixed');
+      } else {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Неизвестный код языка OCR «$token» (допустимо: ru, en, mixed).',
+        );
+      }
+    }
+    if (normalized.isEmpty) return 'cyrillic';
+    if (normalized.contains('mixed')) return 'mixed';
+    if (normalized.length > 1) return 'mixed';
+    if (normalized.contains('en')) return 'english';
+    return 'cyrillic';
+  }
+
+  Future<_ApiReply> _handleConvertJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    final targetRaw = _requireStringValue(
+      body['target_format'],
+      'target_format',
+    );
+    var target = targetRaw.toLowerCase();
+    while (target.startsWith('.')) {
+      target = target.substring(1);
+    }
+    if (target.isEmpty || !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(target)) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «target_format» содержит недопустимый формат «$targetRaw».',
+      );
+    }
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final sheetName = _asOptionalString(body['sheet_name'], 'sheet_name');
+    final input = <String, Object?>{
+      'source': sourcePath,
+      'targetFormat': target,
+      'outputDir': ?outputDir,
+      'sheetName': ?sheetName,
+    };
+    return _enqueue(kind: 'convert.file', input: input);
+  }
+
+  Future<_ApiReply> _handleCompressJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    if (!sourcePath.toLowerCase().endsWith('.pdf')) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Сжатие поддерживается только для PDF-файлов.',
+      );
+    }
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final presetRaw = _asOptionalString(body['preset'], 'preset');
+    final preset = (presetRaw ?? 'office').toLowerCase();
+    if (!const <String>{
+      'screen',
+      'office',
+      'ebook',
+      'print',
+      'prepress',
+    }.contains(preset)) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Неизвестный пресет сжатия «$presetRaw» (screen, office, print).',
+      );
+    }
+    int? targetBytes;
+    if (body.containsKey('max_size_bytes') && body['max_size_bytes'] != null) {
+      targetBytes = _requireIntValue(body['max_size_bytes'], 'max_size_bytes');
+      if (targetBytes <= 0) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «max_size_bytes» должно быть больше нуля.',
+        );
+      }
+    } else if (body.containsKey('target_size_kb') &&
+        body['target_size_kb'] != null) {
+      final kb = _requireIntValue(body['target_size_kb'], 'target_size_kb');
+      if (kb <= 0) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «target_size_kb» должно быть больше нуля.',
+        );
+      }
+      targetBytes = kb * 1024;
+    }
+    final jpegQuality = _asOptionalInt(body['jpeg_quality'], 'jpeg_quality');
+    final dpi = _asOptionalInt(body['dpi'], 'dpi');
+    final bitonal = body['bitonal_optimize'];
+    if (bitonal != null && bitonal is! bool) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «bitonal_optimize» должно быть логическим.',
+      );
+    }
+    final linearize = body['linearize'];
+    if (linearize != null && linearize is! bool) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «linearize» должно быть логическим.',
+      );
+    }
+    final input = <String, Object?>{
+      'source': sourcePath,
+      'preset': preset,
+      'targetBytes': ?targetBytes,
+      'outputDir': ?outputDir,
+      'jpegQuality': ?jpegQuality,
+      'dpi': ?dpi,
+      if (bitonal is bool) 'bitonalOptimize': bitonal,
+      if (linearize is bool) 'linearize': linearize,
+    };
+    return _enqueue(kind: 'pdf.compress', input: input);
+  }
+
+  Future<_ApiReply> _handleMergeJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final raw = body['source_paths'] ?? body['inputs'];
+    if (raw is! List || raw.isEmpty) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «source_paths» должно быть непустым массивом путей.',
+      );
+    }
+    if (raw.length < 2) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Для объединения нужно не менее двух PDF-файлов.',
+      );
+    }
+    if (raw.length > 100) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Слишком много файлов для объединения (максимум 100).',
+      );
+    }
+    final sources = <String>[];
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! String || item.trim().isEmpty) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Элемент «source_paths[$i]» должен быть непустой строкой.',
+        );
+      }
+      final path = await _requireExistingFile(
+        item,
+        'source_paths[$i]',
+        auditPaths: auditPaths,
+      );
+      if (!path.toLowerCase().endsWith('.pdf')) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Объединять можно только PDF-файлы: $item',
+        );
+      }
+      sources.add(path);
+    }
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final input = <String, Object?>{
+      'sources': sources,
+      'outputDir': ?outputDir,
+    };
+    return _enqueue(kind: 'pdf.merge', input: input);
+  }
+
+  Future<_ApiReply> _handleDiffJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final original = await _requireExistingFile(
+      body['source_path_original'],
+      'source_path_original',
+      auditPaths: auditPaths,
+    );
+    final modified = await _requireExistingFile(
+      body['source_path_modified'],
+      'source_path_modified',
+      auditPaths: auditPaths,
+    );
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final extA = p.extension(original).toLowerCase();
+    final extB = p.extension(modified).toLowerCase();
+    if (extA == '.pdf' && extB == '.pdf') {
+      final modeRaw = _asOptionalString(body['mode'], 'mode');
+      final granularityRaw =
+          _asOptionalString(body['granularity'], 'granularity') ??
+          _asOptionalString(body['text_mode'], 'text_mode') ??
+          _asOptionalString(body['textMode'], 'textMode');
+      final renderOverlay = _asOptionalBool(
+        body['render_visual_overlay'],
+        'render_visual_overlay',
+      );
+      String? mode = modeRaw?.toLowerCase();
+      if (mode != null &&
+          mode != 'text' &&
+          mode != 'visual' &&
+          mode != 'both') {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «mode» должно быть text, visual или both.',
+        );
+      }
+      mode ??= renderOverlay == false ? 'text' : 'both';
+      String? textMode;
+      if (granularityRaw != null) {
+        final granularity = granularityRaw.toLowerCase();
+        if (granularity == 'word' || granularity == 'words') {
+          textMode = 'words';
+        } else if (granularity == 'char' ||
+            granularity == 'chars' ||
+            granularity == 'character') {
+          textMode = 'chars';
+        } else {
+          throw const ApiHttpException(
+            400,
+            'invalid_request',
+            'Поле «granularity» должно быть word или char.',
+          );
+        }
+      }
+      final dpi = _asOptionalInt(body['dpi'], 'dpi', min: 24, max: 300);
+      final input = <String, Object?>{
+        'sources': <String>[original, modified],
+        'mode': mode,
+        'textMode': ?textMode,
+        'dpi': ?dpi,
+        'outputDir': ?outputDir,
+      };
+      return _enqueue(kind: 'pdf.diff', input: input);
+    }
+    if (extA == '.xlsx' && extB == '.xlsx') {
+      return _enqueue(
+        kind: 'spreadsheet.diff',
+        input: <String, Object?>{
+          'left': original,
+          'right': modified,
+          'outputDir': ?outputDir,
+        },
+      );
+    }
+    if (extA == '.csv' && extB == '.csv') {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Сравнение CSV не поддерживается обработчиком spreadsheet.diff: '
+            'требуется пара файлов XLSX.',
+      );
+    }
+    throw ApiHttpException(
+      400,
+      'invalid_request',
+      'Сравнение поддерживается только для пар PDF→PDF или XLSX→XLSX '
+          '(получено ${extA.isEmpty ? 'без расширения' : extA} и '
+          '${extB.isEmpty ? 'без расширения' : extB}).',
+    );
+  }
+
+  Future<_ApiReply> _handleRedactJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final fillArgb = _parseFillColor(body['fill_color']);
+    final rules = _asOptionalMap(body['rules'], 'rules');
+    final customRegex = rules['custom_regex'];
+    if (customRegex != null) {
+      if (customRegex is! List) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «rules.custom_regex» должно быть массивом строк.',
+        );
+      }
+      if (customRegex.isNotEmpty) {
+        throw const ApiHttpException(
+          400,
+          'unsupported_rule',
+          'Произвольные регулярные выражения (rules.custom_regex) не '
+              'поддерживаются заданием pdf.redact; используйте pii_types '
+              '(email, phone, bankCard, ogrn, inn, snils, passportRf, '
+              'bankAccount) и/или manual_regions.',
+        );
+      }
+    }
+    final piiTypes = <String>[];
+    void addPiiType(String rawName, String field) {
+      final canonical = _canonicalPiiType(rawName, field);
+      if (!piiTypes.contains(canonical)) piiTypes.add(canonical);
+    }
+
+    const ruleFlags = <String, String>{
+      'redact_inn': 'inn',
+      'redact_snils': 'snils',
+      'redact_passport': 'passportRf',
+      'redact_email': 'email',
+      'redact_phone': 'phone',
+      'redact_card': 'bankCard',
+      'redact_bank_card': 'bankCard',
+      'redact_ogrn': 'ogrn',
+      'redact_account': 'bankAccount',
+      'redact_bank_account': 'bankAccount',
+    };
+    for (final entry in ruleFlags.entries) {
+      final value = _asOptionalBool(rules[entry.key], 'rules.${entry.key}');
+      if (value == true) addPiiType(entry.value, 'rules.${entry.key}');
+    }
+    final piiTypesRaw = rules['pii_types'];
+    if (piiTypesRaw != null) {
+      if (piiTypesRaw is! List) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «rules.pii_types» должно быть массивом строк.',
+        );
+      }
+      for (var i = 0; i < piiTypesRaw.length; i++) {
+        final item = piiTypesRaw[i];
+        if (item is! String) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент rules.pii_types[$i] должен быть строкой.',
+          );
+        }
+        addPiiType(item, 'rules.pii_types[$i]');
+      }
+    }
+    final regions = <Map<String, Object?>>[];
+    final manualRaw = body['manual_regions'];
+    if (manualRaw != null) {
+      if (manualRaw is! List) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «manual_regions» должно быть массивом.',
+        );
+      }
+      for (var i = 0; i < manualRaw.length; i++) {
+        final raw = manualRaw[i];
+        final fieldPrefix = 'manual_regions[$i]';
+        if (raw is! Map) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Область $fieldPrefix должна быть объектом.',
+          );
+        }
+        final map = <String, Object?>{
+          for (final entry in raw.entries) '${entry.key}': entry.value,
+        };
+        final page = _requireIntValue(map['page'], '$fieldPrefix.page');
+        if (page < 1) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Поле «$fieldPrefix.page» должно быть ≥ 1 '
+                '(нумерация страниц с 1).',
+          );
+        }
+        final x = _requireFiniteValue(map['x'], '$fieldPrefix.x');
+        final y = _requireFiniteValue(map['y'], '$fieldPrefix.y');
+        final width = _requireFiniteValue(map['width'], '$fieldPrefix.width');
+        final height = _requireFiniteValue(
+          map['height'],
+          '$fieldPrefix.height',
+        );
+        if (x < 0 || y < 0) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Координаты области $fieldPrefix не могут быть отрицательными.',
+          );
+        }
+        if (width <= 0 || height <= 0) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Размеры области $fieldPrefix должны быть положительными.',
+          );
+        }
+        final label = _asOptionalString(map['label'], '$fieldPrefix.label');
+        regions.add(<String, Object?>{
+          'pageIndex': page - 1,
+          'left': x,
+          'top': y,
+          'right': x + width,
+          'bottom': y + height,
+          'fillArgb': fillArgb,
+          'label': ?label,
+        });
+      }
+    }
+    final autoPii = piiTypes.isNotEmpty;
+    if (!autoPii && regions.isEmpty) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Не заданы правила редакции (rules) или области (manual_regions).',
+      );
+    }
+    return _enqueue(
+      kind: 'pdf.redact',
+      input: <String, Object?>{
+        'source': sourcePath,
+        'autoPii': autoPii,
+        if (piiTypes.isNotEmpty) 'piiTypes': piiTypes,
+        if (regions.isNotEmpty) 'regions': regions,
+        'outputDir': ?outputDir,
+      },
+    );
+  }
+
+  String _canonicalPiiType(String raw, String field) {
+    final key = raw.trim().toLowerCase().replaceAll(RegExp(r'[_\s-]+'), '');
+    final String? canonical;
+    if (key == 'email') {
+      canonical = 'email';
+    } else if (key == 'phone') {
+      canonical = 'phone';
+    } else if (key == 'bankcard' || key == 'card') {
+      canonical = 'bankCard';
+    } else if (key == 'ogrn') {
+      canonical = 'ogrn';
+    } else if (key == 'inn') {
+      canonical = 'inn';
+    } else if (key == 'snils') {
+      canonical = 'snils';
+    } else if (key == 'passportrf' || key == 'passport') {
+      canonical = 'passportRf';
+    } else if (key == 'bankaccount' || key == 'account') {
+      canonical = 'bankAccount';
+    } else {
+      canonical = null;
+    }
+    if (canonical == null) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Неизвестный тип PII «$raw» в поле «$field» (допустимо: email, phone, '
+            'bankCard, ogrn, inn, snils, passportRf, bankAccount).',
+      );
+    }
+    return canonical;
+  }
+
+  int _parseFillColor(Object? raw) {
+    if (raw == null) return 0xFF000000;
+    if (raw is int) return raw & 0xFFFFFFFF;
+    if (raw is String) {
+      var text = raw.trim();
+      if (text.startsWith('#')) text = text.substring(1);
+      if (text.length == 6) text = 'FF$text';
+      if (text.length == 8) {
+        final parsed = int.tryParse(text, radix: 16);
+        if (parsed != null) return parsed & 0xFFFFFFFF;
+      }
+    }
+    throw const ApiHttpException(
+      400,
+      'invalid_request',
+      'Поле «fill_color» должно быть цветом вида #RRGGBB или #AARRGGBB.',
+    );
+  }
+
+  Future<_ApiReply> _handleTranscribeJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final modelPath = _asOptionalString(body['model_path'], 'model_path');
+    if (modelPath != null) {
+      throw const ApiHttpException(
+        400,
+        'unsupported_option',
+        'Параметр «model_path» не поддерживается через локальный API: '
+            'модель Whisper выбирается в настройках приложения.',
+      );
+    }
+    final languageRaw =
+        _asOptionalString(body['language'], 'language') ?? 'auto';
+    final language = languageRaw.toLowerCase().replaceAll('_', '-');
+    if (language != 'auto' &&
+        !RegExp(r'^[a-z]{2,3}(-[a-z0-9]{2,8})?$').hasMatch(language)) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Некорректный код языка «$languageRaw» (ожидается auto, ru, en и т.п.).',
+      );
+    }
+    final translate = _asOptionalBool(body['translate'], 'translate') ?? false;
+    final threads = _asOptionalInt(
+      body['threads'],
+      'threads',
+      min: 1,
+      max: 256,
+    );
+    var wantTxt = false;
+    var wantSrt = false;
+    var wantVtt = false;
+    void applyFormat(String raw, String field) {
+      final value = raw.trim().toLowerCase();
+      if (value == 'md' || value == 'markdown') {
+        throw const ApiHttpException(
+          400,
+          'unsupported_format',
+          'Формат «md» недоступен для транскрибации; используйте txt, srt или vtt.',
+        );
+      }
+      if (value == 'txt') {
+        wantTxt = true;
+      } else if (value == 'srt') {
+        wantSrt = true;
+      } else if (value == 'vtt') {
+        wantVtt = true;
+      } else {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Неизвестный формат транскрибации «$raw» в поле «$field» '
+              '(допустимо: txt, srt, vtt).',
+        );
+      }
+    }
+
+    final formatRaw = body['format'];
+    if (formatRaw == null) {
+      wantTxt = true;
+      wantSrt = true;
+    } else if (formatRaw is String) {
+      applyFormat(formatRaw, 'format');
+    } else if (formatRaw is List) {
+      if (formatRaw.isEmpty) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «format» не должно быть пустым массивом.',
+        );
+      }
+      for (var i = 0; i < formatRaw.length; i++) {
+        final item = formatRaw[i];
+        if (item is! String) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент format[$i] должен быть строкой.',
+          );
+        }
+        applyFormat(item, 'format[$i]');
+      }
+    } else {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «format» должно быть строкой или массивом строк (txt, srt, vtt).',
+      );
+    }
+    if (!wantTxt && !wantSrt && !wantVtt) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Не выбран ни один формат расшифровки (txt, srt, vtt).',
+      );
+    }
+    return _enqueue(
+      kind: 'speech.transcribe',
+      input: <String, Object?>{
+        'source': sourcePath,
+        'language': language,
+        'translate': translate,
+        'threads': ?threads,
+        'txt': wantTxt,
+        'srt': wantSrt,
+        'vtt': wantVtt,
+        'outputDir': ?outputDir,
+      },
+    );
+  }
+
+  Future<_ApiReply> _handleMailMergeJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final template = await _requireExistingFile(
+      body['template_path'],
+      'template_path',
+      auditPaths: auditPaths,
+    );
+    final data = await _requireExistingFile(
+      body['data_path'],
+      'data_path',
+      auditPaths: auditPaths,
+    );
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final fileNameTemplate = _asOptionalString(
+      body['file_name_template'],
+      'file_name_template',
+    );
+    final sheetName = _asOptionalString(body['sheet_name'], 'sheet_name');
+    return _enqueue(
+      kind: 'spreadsheet.mailMerge',
+      input: <String, Object?>{
+        'template': template,
+        'data': data,
+        'outputDir': ?outputDir,
+        'fileNameTemplate': ?fileNameTemplate,
+        'sheetName': ?sheetName,
+      },
+    );
+  }
+
+  Future<_ApiReply> _handlePipelineJob(
+    Map<String, Object?> body,
+    String presetId,
+    List<String> auditPaths,
+  ) async {
+    final key = presetId.trim();
+    if (key.isEmpty) {
+      throw const ApiHttpException(
+        404,
+        'preset_not_found',
+        'Идентификатор пайплайна не указан.',
+      );
+    }
+    final pipelines = await database.listPipelines();
+    Pipeline? pipeline;
+    for (final item in pipelines) {
+      if (item.id == key) {
+        pipeline = item;
+        break;
+      }
+    }
+    if (pipeline == null) {
+      for (final item in pipelines) {
+        if (item.name == key) {
+          pipeline = item;
+          break;
+        }
+      }
+    }
+    if (pipeline == null) {
+      throw ApiHttpException(
+        404,
+        'preset_not_found',
+        'Пайплайн «$key» не найден.',
+      );
+    }
+    final inputs = <String>[];
+    final inputsRaw = body['inputs'];
+    final sourceRaw = body['source_path'];
+    if (inputsRaw != null) {
+      if (inputsRaw is! List) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «inputs» должно быть массивом путей к файлам.',
+        );
+      }
+      if (inputsRaw.isEmpty) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «inputs» не должно быть пустым.',
+        );
+      }
+      for (var i = 0; i < inputsRaw.length; i++) {
+        inputs.add(
+          await _requireExistingFile(
+            inputsRaw[i],
+            'inputs[$i]',
+            auditPaths: auditPaths,
+          ),
+        );
+      }
+    } else if (sourceRaw != null) {
+      inputs.add(
+        await _requireExistingFile(
+          sourceRaw,
+          'source_path',
+          auditPaths: auditPaths,
+        ),
+      );
+    } else {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Укажите «inputs» (массив путей) или «source_path» (один файл).',
+      );
+    }
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    if (outputDir == null) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «output_dir» обязательно для запуска пайплайна.',
+      );
+    }
+    final variables = _asOptionalMap(body['variables'], 'variables');
+    final stopOnErrorRaw = body['stop_on_error'] ?? body['stopOnError'];
+    final stopOnError =
+        _asOptionalBool(stopOnErrorRaw, 'stop_on_error') ?? true;
+    return _enqueue(
+      kind: 'pipeline.run',
+      pipelineId: pipeline.id,
+      input: <String, Object?>{
+        'pipelineId': pipeline.id,
+        'inputs': inputs,
+        'outputDir': outputDir,
+        'variables': variables,
+        'stopOnError': stopOnError,
+      },
+    );
+  }
+
+  Future<_ApiReply> _handleJobStatus(String jobId) async {
+    final id = jobId.trim();
+    if (id.isEmpty) {
+      throw const ApiHttpException(404, 'not_found', 'Задание не найдено.');
+    }
+    final job = await database.jobById(id);
+    if (job == null) {
+      throw ApiHttpException(404, 'not_found', 'Задание «$id» не найдено.');
+    }
+    return _ApiReply.json(200, jobToApiJson(job));
+  }
+
+  /* ------------------------------------------------------ verify-signature */
+
+  Future<_ApiReply> _handleVerifySignature(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final sourcePath = await _requireExistingFile(
+      body['source_path'],
+      'source_path',
+      auditPaths: auditPaths,
+    );
+    final detachedRaw = _asOptionalString(
+      body['detached_signature_path'],
+      'detached_signature_path',
+    );
+    String? detachedPath;
+    if (detachedRaw != null) {
+      detachedPath = await _requireExistingFile(
+        detachedRaw,
+        'detached_signature_path',
+        auditPaths: auditPaths,
+      );
+    }
+    final applyStamp =
+        _asOptionalBool(body['apply_stamp'], 'apply_stamp') ?? false;
+    final outputDir = _optionalOutputDir(
+      body['output_dir'],
+      auditPaths: auditPaths,
+    );
+    final sourceFile = File(sourcePath);
+    final handler = verifySignatureHandler;
+    if (handler != null) {
+      final result = await handler(
+        sourceFile,
+        detachedSignature: detachedPath,
+        applyStamp: applyStamp,
+      );
+      return _ApiReply.json(200, result);
+    }
+    final verification = await _verifySignatureInternal(
+      sourceFile: sourceFile,
+      detachedPath: detachedPath,
+    );
+    if (!applyStamp) return _ApiReply.json(200, verification);
+    if (p.extension(sourcePath).toLowerCase() != '.pdf') {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Штамп ЭП (apply_stamp) поддерживается только для PDF-документов.',
+      );
+    }
+    final lines = _stampLinesFromVerification(verification);
+    if (lines.isEmpty) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Не удалось извлечь реквизиты подписи для штампа (подписанты не найдены).',
+      );
+    }
+    try {
+      final jobId = await queue.enqueue(
+        JobRequest(
+          kind: 'pdf.signatureStamp',
+          input: <String, Object?>{
+            'source': sourcePath,
+            'lines': lines,
+            'outputDir': ?outputDir,
+          },
+        ),
+      );
+      return _ApiReply.json(202, <String, Object?>{
+        ...verification,
+        'job_id': jobId,
+        'status': JobStatus.queued,
+        'created_at': _isoNow(),
+      });
+    } on EngineException catch (error) {
+      throw ApiHttpException(
+        501,
+        'apply_stamp_unavailable',
+        'Штамп ЭП недоступен: обработчик pdf.signatureStamp не зарегистрирован '
+            '(${error.message}).',
+      );
+    }
+  }
+
+  Future<Map<String, Object?>> _verifySignatureInternal({
+    required File sourceFile,
+    required String? detachedPath,
+  }) async {
+    final ext = p.extension(sourceFile.path).toLowerCase();
+    if (detachedPath != null) {
+      final Uint8List sourceBytes = await sourceFile.readAsBytes();
+      final Uint8List signatureBytes = await File(detachedPath).readAsBytes();
+      CmsInspectionResult inspection;
+      try {
+        inspection = CmsInspector.inspect(
+          cmsBytes: signatureBytes,
+          detachedContent: sourceBytes,
+        );
+      } on FormatException catch (error) {
+        throw ApiHttpException(
+          400,
+          'invalid_signature',
+          'Не удалось разобрать CMS/PKCS#7 из detached_signature_path: '
+              '${error.message}',
+        );
+      }
+      return <String, Object?>{
+        'valid': inspection.allValid,
+        'source': sourceFile.path,
+        'detached_signature': detachedPath,
+        'signatures': <Map<String, Object?>>[
+          _cmsSignatureToJson(inspection, kind: 'cms_detached'),
+        ],
+      };
+    }
+    if (ext == '.p7s' || ext == '.sig') {
+      final signatureBytes = await sourceFile.readAsBytes();
+      CmsInspectionResult inspection;
+      try {
+        inspection = CmsInspector.inspect(cmsBytes: signatureBytes);
+      } on FormatException catch (error) {
+        throw ApiHttpException(
+          400,
+          'invalid_signature',
+          'Не удалось разобрать CMS/PKCS#7: ${error.message}',
+        );
+      }
+      return <String, Object?>{
+        'valid': inspection.allValid,
+        'source': sourceFile.path,
+        'signatures': <Map<String, Object?>>[
+          _cmsSignatureToJson(
+            inspection,
+            kind: inspection.detached ? 'cms_detached' : 'cms_attached',
+          ),
+        ],
+      };
+    }
+    if (ext != '.pdf') {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Для не-PDF файла укажите detached_signature_path (.sig/.p7s).',
+      );
+    }
+    final List<PdfSignatureInspection> inspections;
+    try {
+      inspections = await PdfSignatureExtractor.inspectFile(sourceFile);
+    } on Object catch (error) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Не удалось прочитать PDF: $error',
+      );
+    }
+    final signatures = <Map<String, Object?>>[];
+    for (final item in inspections) {
+      final map = _cmsSignatureToJson(
+        item.inspection,
+        kind: 'pdf_embedded',
+        fieldName: item.signature.fieldName,
+        error: item.error,
+      );
+      map['valid'] = item.verified;
+      signatures.add(map);
+    }
+    final valid =
+        inspections.isNotEmpty && inspections.every((item) => item.verified);
+    return <String, Object?>{
+      'valid': valid,
+      'source': sourceFile.path,
+      'signatures': signatures,
+      if (inspections.isEmpty)
+        'message': 'Встроенные подписи в PDF не найдены.',
+    };
+  }
+
+  Map<String, Object?> _cmsSignatureToJson(
+    CmsInspectionResult? inspection, {
+    required String kind,
+    String? fieldName,
+    String? error,
+  }) {
+    final signers = <Map<String, Object?>>[];
+    if (inspection != null) {
+      for (final signer in inspection.signers) {
+        signers.add(<String, Object?>{
+          'index': signer.index,
+          'status': signer.status,
+          'common_name': signer.commonName,
+          'organization': signer.organization,
+          'inn': signer.inn,
+          'ogrn': signer.ogrn,
+          'snils': signer.snils,
+          'email': signer.email,
+          'serial_hex': signer.serialHex,
+          'not_before': signer.notBefore?.toUtc().toIso8601String(),
+          'not_after': signer.notAfter?.toUtc().toIso8601String(),
+          'digest_algorithm': signer.digestAlgorithm,
+          'signature_algorithm': signer.signatureAlgorithm,
+          'content_digest_valid': signer.contentDigestValid,
+          'signature_valid': signer.signatureValid,
+          'error': signer.error,
+        });
+      }
+    }
+    return <String, Object?>{
+      'kind': kind,
+      'field_name': ?fieldName,
+      'valid': inspection?.allValid ?? false,
+      'detached': inspection?.detached,
+      'content_type_oid': inspection?.contentTypeOid,
+      'certificate_count': inspection?.certificateCount ?? 0,
+      'signers': signers,
+      'error': error,
+    };
+  }
+
+  List<String> _stampLinesFromVerification(Map<String, Object?> verification) {
+    final lines = <String>[];
+    void addLine(Object? value) {
+      if (value is! String) return;
+      final text = value.trim();
+      if (text.isEmpty || lines.contains(text)) return;
+      lines.add(text);
+    }
+
+    final signatures = verification['signatures'];
+    if (signatures is! List) return lines;
+    for (final signature in signatures) {
+      if (signature is! Map) continue;
+      final signers = signature['signers'];
+      if (signers is! List) continue;
+      for (final signer in signers) {
+        if (signer is! Map) continue;
+        addLine(signer['common_name']);
+        addLine(signer['organization']);
+        final status = signer['status'];
+        if (status is String) {
+          addLine(
+            status == 'valid'
+                ? 'Подпись действительна'
+                : 'Подпись не подтверждена',
+          );
+        }
+        final serial = signer['serial_hex'];
+        if (serial is String && serial.trim().isNotEmpty) {
+          addLine('Сертификат: ${serial.trim()}');
+        }
+        break;
+      }
+    }
+    return lines;
+  }
+
+  /* ----------------------------------------------------------- LAN Drop */
+
+  Future<_ApiReply> _handleLanDropShare(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final handler = lanDropShareHandler;
+    if (handler == null) {
+      throw const ApiHttpException(
+        503,
+        'lan_drop_unavailable',
+        'Instant LAN Drop недоступен: обработчик lanDropShareHandler не настроен.',
+      );
+    }
+    final prepared = <String, Object?>{...body};
+    final rawPath = body['path'];
+    final rawPaths = body['paths'];
+    if (rawPath == null && rawPaths == null) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Укажите «path» (файл) или «paths» (массив файлов).',
+      );
+    }
+    if (rawPath != null) {
+      prepared['path'] = await _requireExistingFile(
+        rawPath,
+        'path',
+        auditPaths: auditPaths,
+      );
+    }
+    if (rawPaths != null) {
+      if (rawPaths is! List) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «paths» должно быть массивом путей к файлам.',
+        );
+      }
+      if (rawPaths.isEmpty) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «paths» не должно быть пустым.',
+        );
+      }
+      final normalized = <String>[];
+      for (var i = 0; i < rawPaths.length; i++) {
+        normalized.add(
+          await _requireExistingFile(
+            rawPaths[i],
+            'paths[$i]',
+            auditPaths: auditPaths,
+          ),
+        );
+      }
+      prepared['paths'] = normalized;
+    }
+    final ttl = _asOptionalInt(body['ttl_sec'], 'ttl_sec', min: 1, max: 86400);
+    if (ttl != null) prepared['ttl_sec'] = ttl;
+    final result = await handler(prepared);
+    return _ApiReply.json(201, result);
+  }
+
+  /* ------------------------------------------------------- WebSocket */
+
+  Future<void> _handleEventUpgrade(
+    HttpRequest request, {
+    required String clientIp,
+  }) async {
+    const operation = 'GET /api/v1/events';
+    if (!WebSocketTransformer.isUpgradeRequest(request)) {
+      await _recordAudit(
+        clientIp: clientIp,
+        operation: operation,
+        paths: const <String>[],
+        status: 400,
+      );
+      await _safeWriteReply(
+        request,
+        _ApiReply.error(
+          400,
+          'upgrade_required',
+          'Ожидается WebSocket-подключение (заголовки Upgrade/Connection).',
+        ),
+      );
+      return;
+    }
+    final WebSocket ws;
+    try {
+      ws = await WebSocketTransformer.upgrade(request);
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось обновить соединение до WebSocket: ${error.runtimeType}',
+      );
+      await _recordAudit(
+        clientIp: clientIp,
+        operation: operation,
+        paths: const <String>[],
+        status: 500,
+      );
+      await _safeWriteReply(
+        request,
+        _ApiReply.error(
+          500,
+          'websocket_upgrade_failed',
+          'Не удалось открыть WebSocket-соединение.',
+        ),
+      );
+      return;
+    }
+    await _recordAudit(
+      clientIp: clientIp,
+      operation: operation,
+      paths: const <String>[],
+      status: 101,
+    );
+    _registerWsClient(ws);
+  }
+
+  void _registerWsClient(WebSocket ws) {
+    _wsClients.add(ws);
+    // Подписка сохраняется в _wsSubscriptions и отменяется в [stop] /
+    // [_unregisterWsClient].
+    // ignore: cancel_subscriptions
+    final subscription = ws.listen(
+      (_) {},
+      onDone: () => _unregisterWsClient(ws),
+      onError: (Object error) => _unregisterWsClient(ws),
+      cancelOnError: true,
+    );
+    _wsSubscriptions[ws] = subscription;
+    unawaited(_sendHelloAndActivate(ws));
+  }
+
+  Future<void> _sendHelloAndActivate(WebSocket ws) async {
+    await _activateEventStreaming();
+    if (!_wsClients.contains(ws)) return;
+    _sendWs(
+      ws,
+      _eventEnvelope('hello', <String, Object?>{'version': appVersion}),
+    );
+  }
+
+  void _unregisterWsClient(WebSocket ws) {
+    if (!_wsClients.remove(ws)) return;
+    final subscription = _wsSubscriptions.remove(ws);
+    if (subscription != null) {
+      unawaited(_cancelSubscription(subscription));
+    }
+    if (_wsClients.isEmpty) {
+      _stopEventPolling();
+    }
+  }
+
+  Future<void> _cancelSubscription(StreamSubscription<dynamic> sub) async {
+    try {
+      await sub.cancel();
+    } on Object catch (error) {
+      AppLogger.debug(_logTag, 'Отмена подписки: ${error.runtimeType}');
+    }
+  }
+
+  Future<void> _activateEventStreaming() async {
+    if (!isRunning || _wsClients.isEmpty) return;
+    await _ensureBaseline();
+    if (!isRunning || _wsClients.isEmpty) return;
+    if (_jobSnapshots == null) return;
+    if (!_queueListenerAttached) {
+      queue.addListener(_onQueueChanged);
+      _queueListenerAttached = true;
+    }
+    _eventTimer ??= Timer.periodic(_eventPollInterval, (_) {
+      unawaited(_pollJobs());
+    });
+  }
+
+  Future<void> _ensureBaseline() {
+    final existing = _baselineFuture;
+    if (existing != null) return existing;
+    final future = _loadBaseline();
+    _baselineFuture = future;
+    return future;
+  }
+
+  Future<void> _loadBaseline() async {
+    final snapshots = <String, ApiJobSnapshot>{};
+    try {
+      final jobs = await database.recentJobs(limit: 100);
+      for (final job in jobs) {
+        snapshots[job.id] = ApiJobSnapshot.fromJob(job);
+      }
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось загрузить снимок заданий: ${error.runtimeType}',
+      );
+    }
+    if (!isRunning || _wsClients.isEmpty) return;
+    _jobSnapshots = snapshots;
+  }
+
+  void _onQueueChanged() {
+    if (!isRunning || _wsClients.isEmpty) return;
+    unawaited(_pollJobs());
+  }
+
+  void _stopEventPolling() {
+    _eventTimer?.cancel();
+    _eventTimer = null;
+    if (_queueListenerAttached) {
+      queue.removeListener(_onQueueChanged);
+      _queueListenerAttached = false;
+    }
+    _jobSnapshots = null;
+    _baselineFuture = null;
+  }
+
+  Future<void> _pollJobs() async {
+    if (_pollInProgress || !isRunning || _wsClients.isEmpty) return;
+    final snapshots = _jobSnapshots;
+    if (snapshots == null) return;
+    _pollInProgress = true;
+    try {
+      final jobs = await database.recentJobs(limit: 100);
+      if (!isRunning || _wsClients.isEmpty) return;
+      final currentIds = <String>{};
+      for (final job in jobs) {
+        currentIds.add(job.id);
+        final next = ApiJobSnapshot.fromJob(job);
+        final previous = snapshots[job.id];
+        if (previous != null && previous.sameAs(next)) continue;
+        snapshots[job.id] = next;
+        for (final event in _buildJobEvents(job, previous)) {
+          _emitEvent(event);
+        }
+      }
+      snapshots.removeWhere((id, _) => !currentIds.contains(id));
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось опросить задания для WebSocket: ${error.runtimeType}',
+      );
+    } finally {
+      _pollInProgress = false;
+    }
+  }
+
+  List<Map<String, Object?>> _buildJobEvents(
+    Job job,
+    ApiJobSnapshot? previous,
+  ) {
+    final events = <Map<String, Object?>>[];
+    final status = job.status;
+    final sameStatus = previous != null && previous.status == status;
+    final terminal =
+        status == JobStatus.done ||
+        status == JobStatus.failed ||
+        status == JobStatus.cancelled;
+    if (sameStatus && terminal) return events;
+    final progressChanged =
+        previous == null ||
+        previous.progress != job.progress ||
+        previous.stage != job.stage;
+    String? statusEvent;
+    if (status == JobStatus.done) {
+      statusEvent = 'job.done';
+    } else if (status == JobStatus.failed) {
+      statusEvent = 'job.failed';
+    } else if (status == JobStatus.cancelled) {
+      statusEvent = 'job.cancelled';
+    } else if (status == JobStatus.queued) {
+      if (!sameStatus) statusEvent = 'job.queued';
+    } else if (status == JobStatus.running || status == JobStatus.paused) {
+      if (!sameStatus) statusEvent = 'job.status';
+    } else if (!sameStatus) {
+      statusEvent = 'job.status';
+    }
+    if (statusEvent != null) {
+      events.add(_jobEventPayload(statusEvent, job, includeResult: terminal));
+    }
+    if (!terminal && status == JobStatus.running && progressChanged) {
+      events.add(_jobEventPayload('job.progress', job, includeResult: false));
+    }
+    return events;
+  }
+
+  Map<String, Object?> _jobEventPayload(
+    String eventName,
+    Job job, {
+    required bool includeResult,
+  }) {
+    final status = job.status;
+    final progress = job.progress.isFinite ? job.progress.clamp(0.0, 1.0) : 0.0;
+    final payload = <String, Object?>{
+      'job_id': job.id,
+      'kind': job.kind,
+      'status': job.status,
+      'percentage': (progress * 100).round(),
+      'current_stage': job.stage,
+    };
+    if (includeResult && status == JobStatus.done) {
+      final output = parseJobOutputJson(job.outputJson);
+      payload['outputs'] = output.outputs;
+      payload['metrics'] = output.metrics;
+      payload['bytes_in'] = job.bytesIn;
+      payload['bytes_out'] = job.bytesOut;
+    }
+    if (status == JobStatus.failed || status == JobStatus.cancelled) {
+      payload['error'] = job.error;
+    }
+    if (job.startedAt != null) {
+      payload['started_at'] = isoUtcFromMillis(job.startedAt!);
+    }
+    if (job.finishedAt != null) {
+      payload['finished_at'] = isoUtcFromMillis(job.finishedAt!);
+    }
+    return _eventEnvelope(eventName, payload);
+  }
+
+  Map<String, Object?> _eventEnvelope(
+    String event,
+    Map<String, Object?> payload,
+  ) {
+    return <String, Object?>{
+      'event': event,
+      'timestamp': _isoNow(),
+      'payload': payload,
+    };
+  }
+
+  void _emitEvent(Map<String, Object?> event) {
+    final controller = _eventsController;
+    if (controller != null && !controller.isClosed) {
+      controller.add(event);
+    }
+    if (_wsClients.isEmpty) return;
+    final encoded = jsonEncode(event);
+    for (final ws in List<WebSocket>.of(_wsClients)) {
+      try {
+        ws.add(encoded);
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Отправка события WebSocket не удалась: ${error.runtimeType}',
+        );
+        _unregisterWsClient(ws);
+      }
+    }
+  }
+
+  void _sendWs(WebSocket ws, Map<String, Object?> event) {
+    try {
+      ws.add(jsonEncode(event));
+    } on Object catch (error) {
+      AppLogger.debug(
+        _logTag,
+        'Отправка сообщения WebSocket не удалась: ${error.runtimeType}',
+      );
+      _unregisterWsClient(ws);
+    }
+  }
+
+  /* --------------------------------------------------------- авторизация */
+
+  bool _requiresAuthFor(String path) {
+    final isApi = path == '/api/v1' || path.startsWith('/api/v1/');
+    if (!isApi) return false;
+    if (path == '/api/v1/health') return false;
+    if (config.allowLan) return true;
+    if (!config.requireAuth) return false;
+    return config.hasToken;
+  }
+
+  bool _isAuthorized(HttpRequest request, String path) {
+    final expected = config.token;
+    if (expected == null || expected.isEmpty) return false;
+    final provided = _extractToken(
+      request,
+      allowQuery: path == '/api/v1/events',
+    );
+    if (provided == null) return false;
+    return constantTimeTokenEquals(expected, provided);
+  }
+
+  String? _extractToken(HttpRequest request, {required bool allowQuery}) {
+    final authorization = request.headers
+        .value(HttpHeaders.authorizationHeader)
+        ?.trim();
+    if (authorization != null && authorization.isNotEmpty) {
+      final match = RegExp(
+        r'^Bearer\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(authorization);
+      if (match != null) {
+        final token = match.group(1)!.trim();
+        if (token.isNotEmpty) return token;
+      }
+    }
+    final headerToken = request.headers.value('x-api-token')?.trim();
+    if (headerToken != null && headerToken.isNotEmpty) return headerToken;
+    if (allowQuery) {
+      final queryToken = request.uri.queryParameters['token']?.trim();
+      if (queryToken != null && queryToken.isNotEmpty) return queryToken;
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------------------- аудит */
+
+  Future<void> _recordAudit({
+    required String clientIp,
+    required String operation,
+    required List<String> paths,
+    required int status,
+  }) async {
+    if (operation == 'GET /api/v1/health') return;
+    try {
+      await database.addAuditEntry(
+        interfaceName: 'REST',
+        operation: operation,
+        client: clientIp,
+        paths: paths.isEmpty ? '' : jsonEncode(paths),
+        status: '$status',
+      );
+    } on Object catch (error) {
+      // Ошибка аудита не должна ломать ответ внешнему клиенту.
+      AppLogger.warn(
+        _logTag,
+        'Не удалось записать запись аудита API: ${error.runtimeType}',
+      );
+    }
+  }
+
+  /* ------------------------------------------------------- тело запроса */
+
+  Future<Map<String, Object?>> _readJsonBody(HttpRequest request) async {
+    final builder = BytesBuilder(copy: false);
+    var exceeded = false;
+    var drained = 0;
+    await for (final chunk in request) {
+      if (exceeded) {
+        drained += chunk.length;
+        if (drained > _maxDrainBytes) break;
+        continue;
+      }
+      builder.add(chunk);
+      if (builder.length > maxBodyBytes) {
+        exceeded = true;
+        builder.clear();
+      }
+    }
+    if (exceeded) {
+      throw ApiHttpException(
+        413,
+        'payload_too_large',
+        'Размер тела запроса превышает лимит $maxBodyBytes байт.',
+      );
+    }
+    final bytes = builder.takeBytes();
+    if (bytes.isEmpty) {
+      throw const ApiHttpException(
+        400,
+        'invalid_json',
+        'Ожидается JSON-тело запроса.',
+      );
+    }
+    final String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      throw const ApiHttpException(
+        400,
+        'invalid_json',
+        'Тело запроса не является корректным UTF-8.',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException catch (error) {
+      throw ApiHttpException(
+        400,
+        'invalid_json',
+        'Некорректный JSON: ${error.message}',
+      );
+    }
+    if (decoded is! Map) {
+      throw const ApiHttpException(
+        400,
+        'invalid_json',
+        'Тело запроса должно быть JSON-объектом.',
+      );
+    }
+    return <String, Object?>{
+      for (final entry in decoded.entries) '${entry.key}': entry.value,
+    };
+  }
+
+  /* ---------------------------------------------------- валидация полей */
+
+  Future<String> _requireExistingFile(
+    Object? raw,
+    String field, {
+    required List<String> auditPaths,
+  }) async {
+    final normalized = _normalizePathValue(raw, field);
+    final path = _pathGuard == null
+        ? normalized
+        : _pathGuard.validate(normalized);
+    if (!auditPaths.contains(path)) auditPaths.add(path);
+    final type = await FileSystemEntity.type(path, followLinks: true);
+    if (type == FileSystemEntityType.notFound) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Файл не найден ($field): $path',
+      );
+    }
+    if (type == FileSystemEntityType.directory) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Ожидается файл, а не каталог ($field): $path',
+      );
+    }
+    if (type != FileSystemEntityType.file) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Ожидается обычный файл ($field): $path',
+      );
+    }
+    return path;
+  }
+
+  String _normalizePathValue(Object? raw, String field) {
+    if (raw is! String) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» обязательно и должно быть строкой с путём.',
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» не должно быть пустым.',
+      );
+    }
+    if (trimmed.contains('\u0000')) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» содержит недопустимые символы.',
+      );
+    }
+    return p.normalize(File(trimmed).absolute.path);
+  }
+
+  String? _optionalOutputDir(Object? raw, {required List<String> auditPaths}) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «output_dir» должно быть строкой с путём к каталогу.',
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.contains('\u0000')) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «output_dir» содержит недопустимые символы.',
+      );
+    }
+    var normalized = p.normalize(Directory(trimmed).absolute.path);
+    if (_pathGuard != null) {
+      normalized = _pathGuard.validate(normalized);
+    }
+    if (!auditPaths.contains(normalized)) auditPaths.add(normalized);
+    final type = FileSystemEntity.typeSync(normalized, followLinks: true);
+    if (type == FileSystemEntityType.file) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «output_dir» указывает на файл, а не каталог: $normalized',
+      );
+    }
+    return normalized;
+  }
+
+  Object? _firstPresent(Map<String, Object?> map, List<String> keys) {
+    for (final key in keys) {
+      if (map.containsKey(key) && map[key] != null) return map[key];
+    }
+    return null;
+  }
+
+  String _requireStringValue(Object? raw, String field) {
+    if (raw is! String) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» обязательно и должно быть строкой.',
+      );
+    }
+    final value = raw.trim();
+    if (value.isEmpty) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» не должно быть пустым.',
+      );
+    }
+    return value;
+  }
+
+  String? _asOptionalString(Object? raw, String field) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть строкой.',
+      );
+    }
+    final value = raw.trim();
+    return value.isEmpty ? null : value;
+  }
+
+  bool? _asOptionalBool(Object? raw, String field) {
+    if (raw == null) return null;
+    if (raw is! bool) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть логическим (true/false).',
+      );
+    }
+    return raw;
+  }
+
+  int? _asOptionalInt(Object? raw, String field, {int? min, int? max}) {
+    if (raw == null) return null;
+    int? value;
+    if (raw is int) {
+      value = raw;
+    } else if (raw is num) {
+      if (raw.isFinite && raw == raw.roundToDouble()) {
+        value = raw.toInt();
+      }
+    } else if (raw is String) {
+      value = int.tryParse(raw.trim());
+    }
+    if (value == null) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть целым числом.',
+      );
+    }
+    if ((min != null && value < min) || (max != null && value > max)) {
+      final range = min != null && max != null
+          ? ' ($min…$max)'
+          : (min != null ? ' (≥ $min)' : ' (≤ $max)');
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» вне допустимого диапазона$range.',
+      );
+    }
+    return value;
+  }
+
+  int _requireIntValue(Object? raw, String field) {
+    final value = _asOptionalInt(raw, field);
+    if (value == null) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» обязательно и должно быть целым числом.',
+      );
+    }
+    return value;
+  }
+
+  double _requireFiniteValue(Object? raw, String field) {
+    if (raw is num) {
+      if (raw.isFinite) return raw.toDouble();
+    } else if (raw is String) {
+      final parsed = double.tryParse(raw.trim().replaceAll(',', '.'));
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    throw ApiHttpException(
+      400,
+      'invalid_request',
+      'Поле «$field» обязательно и должно быть числом.',
+    );
+  }
+
+  Map<String, Object?> _asOptionalMap(Object? raw, String field) {
+    if (raw == null) return <String, Object?>{};
+    if (raw is! Map) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть объектом.',
+      );
+    }
+    return <String, Object?>{
+      for (final entry in raw.entries) '${entry.key}': entry.value,
+    };
+  }
+
+  /* ------------------------------------------------------ ответы и утилиты */
+
+  Future<_ApiReply> _enqueue({
+    required String kind,
+    required Map<String, Object?> input,
+    String? pipelineId,
+  }) async {
+    final jobId = await queue.enqueue(
+      JobRequest(kind: kind, input: input, pipelineId: pipelineId),
+    );
+    return _ApiReply.json(202, <String, Object?>{
+      'job_id': jobId,
+      'status': JobStatus.queued,
+      'created_at': _isoNow(),
+    });
+  }
+
+  String _isoNow() => _clock().toUtc().toIso8601String();
+
+  Future<List<String>> _discoverLanUrls() async {
+    final portValue = _server?.port;
+    if (portValue == null) return const <String>[];
+    if (config.bindAddress.isLoopback) return const <String>[];
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      final urls = <String>[];
+      for (final interface in interfaces) {
+        for (final address in interface.addresses) {
+          if (address.type != InternetAddressType.IPv4) continue;
+          if (address.isLoopback) continue;
+          final url = 'http://${address.address}:$portValue';
+          if (!urls.contains(url)) urls.add(url);
+        }
+      }
+      urls.sort();
+      return urls;
+    } on Object catch (error) {
+      AppLogger.debug(
+        _logTag,
+        'Список сетевых интерфейсов недоступен: ${error.runtimeType}',
+      );
+      return const <String>[];
+    }
+  }
+
+  Future<void> _writeReply(HttpRequest request, _ApiReply reply) async {
+    final response = request.response;
+    response.statusCode = reply.status;
+    response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/json; charset=utf-8',
+    );
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+    for (final entry in reply.headers.entries) {
+      response.headers.set(entry.key, entry.value);
+    }
+    final bytes = utf8.encode(jsonEncode(reply.body));
+    response.contentLength = bytes.length;
+    response.add(bytes);
+    await response.close();
+  }
+
+  Future<void> _safeWriteReply(HttpRequest request, _ApiReply reply) async {
+    try {
+      await _writeReply(request, reply);
+    } on Object catch (error) {
+      AppLogger.debug(
+        _logTag,
+        'Не удалось отправить HTTP-ответ: ${error.runtimeType}',
+      );
+    }
+  }
+}
+
+class _ApiReply {
+  const _ApiReply({
+    required this.status,
+    required this.body,
+    this.headers = const <String, String>{},
+  });
+
+  factory _ApiReply.json(
+    int status,
+    Object? body, {
+    Map<String, String> headers = const <String, String>{},
+  }) {
+    return _ApiReply(status: status, body: body, headers: headers);
+  }
+
+  factory _ApiReply.error(
+    int status,
+    String code,
+    String message, {
+    Map<String, String> headers = const <String, String>{},
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) {
+    return _ApiReply(
+      status: status,
+      body: <String, Object?>{'error': code, 'message': message, ...extra},
+      headers: headers,
+    );
+  }
+
+  final int status;
+  final Object? body;
+  final Map<String, String> headers;
+}

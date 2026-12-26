@@ -8,6 +8,8 @@ import '../image_tools/image_tools_screen.dart';
 import '../media_tools/media_tools_screen.dart';
 import '../ocr/ocr_tools_screen.dart';
 import '../pdf_tools/pdf_tools_screen.dart';
+import '../pipelines/pipelines_screen.dart';
+import '../preview/safe_preview_screen.dart';
 import '../scanner/scanner_screen.dart';
 
 class _ToolEntry {
@@ -80,6 +82,20 @@ class ToolsHomeScreen extends ConsumerWidget {
       titleKey: 'tools.documents.title',
       descriptionKey: 'tools.documents.desc',
       builder: (_) => const DocumentToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'pipelines',
+      icon: Icons.account_tree_outlined,
+      titleKey: 'tools.pipelines.title',
+      descriptionKey: 'tools.pipelines.desc',
+      builder: (_) => const PipelinesScreen(),
+    ),
+    _ToolEntry(
+      id: 'preview',
+      icon: Icons.verified_user_outlined,
+      titleKey: 'tools.preview.title',
+      descriptionKey: 'tools.preview.desc',
+      builder: (_) => const SafePreviewScreen(),
     ),
   ];
 

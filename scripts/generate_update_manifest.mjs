@@ -177,6 +177,16 @@ if (Object.keys(assets).length === 0) {
   process.exit(1);
 }
 
+// Дополнительные артефакты релиза (не участвуют в автообновлении, но входят в SHA256SUMS).
+for (const fileName of [
+  `OmniForge-setup-${version}.exe`,
+  "OmniForge-android-x86_64.apk",
+]) {
+  const filePath = join(dist, fileName);
+  if (!existsSync(filePath)) continue;
+  checksumLines.push(`${sha256(readFileSync(filePath))}  ${fileName}`);
+}
+
 const manifest = {
   format: 2,
   version,

@@ -20,6 +20,7 @@ import 'package:omniforge/features/dashboard/import_queue_controller.dart';
 import 'package:omniforge/features/image_tools/image_tools_screen.dart';
 import 'package:omniforge/features/media_tools/media_tools_screen.dart';
 import 'package:omniforge/features/ocr/ocr_tools_screen.dart';
+import 'package:omniforge/features/pipelines/pipelines_screen.dart';
 import 'package:omniforge/features/scanner/scanner_screen.dart';
 import 'package:path/path.dart' as p;
 
@@ -325,7 +326,7 @@ void main() {
   );
 
   testWidgets(
-    'вкладка «Инструменты»: хаб открывает изображения, OCR, сканер, медиа, архивы и документы',
+    'вкладка «Инструменты»: хаб открывает изображения, OCR, сканер, медиа, архивы, документы и пайплайны',
     (tester) async {
       _setSurface(tester, const Size(430, 1000));
       final harness = _Harness.create();
@@ -343,6 +344,7 @@ void main() {
       expect(find.text('Медиа'), findsOneWidget);
       expect(find.text('Архивы'), findsOneWidget);
       expect(find.text('Документы и данные'), findsOneWidget);
+      expect(find.text('Пайплайны'), findsOneWidget);
 
       await tester.tap(find.text('Изображения'));
       await tester.pumpAndSettle();
@@ -364,6 +366,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('OCR и реквизиты'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Мобильный сканер'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Мобильный сканер'));
       await tester.pumpAndSettle();
       expect(
@@ -404,6 +408,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(DocumentToolsScreen), findsNothing);
       expect(find.text('Документы и данные'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Пайплайны'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Пайплайны'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PipelinesScreen), findsOneWidget);
+      expect(find.text('Пайплайнов пока нет'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(PipelinesScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(PipelinesScreen), findsNothing);
+      expect(find.text('Пайплайны'), findsOneWidget);
       await _unmount(tester);
     },
   );

@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 
 import '../error/app_exception.dart';
+import '../jobs/job_statistics.dart';
 import '../logging/app_logger.dart';
 import '../search/ocr_models.dart';
 import '../search/ru_text_normalizer.dart';
@@ -659,6 +660,81 @@ END
     );
   }
 
+  /// Расширенная статистика по заданиям для экрана статистики очереди.
+  ///
+  /// Считается по строкам `jobs` без сырого SQL. Байты, длительность и
+  /// скорость учитываются только для успешных (`done`) заданий; `savedBytes`
+  /// — `max(0, totalBytesIn - totalBytesOut)`; средняя длительность — по
+  /// успешным заданиям; средняя скорость — по успешным заданиям с
+  /// положительной длительностью и ненулевым `bytesOut`.
+  Future<JobStatistics> jobStatistics() async {
+    final rows = await select(jobs).get();
+    var queued = 0;
+    var running = 0;
+    var paused = 0;
+    var done = 0;
+    var failed = 0;
+    var cancelled = 0;
+    var bytesIn = 0;
+    var bytesOut = 0;
+    var durationMs = 0;
+    var timedBytesOut = 0;
+    var timedDurationMs = 0;
+    int? lastCompletedAt;
+    for (final row in rows) {
+      switch (row.status) {
+        case JobStatus.queued:
+          queued++;
+        case JobStatus.running:
+          running++;
+        case JobStatus.paused:
+          paused++;
+        case JobStatus.done:
+          done++;
+          bytesIn += row.bytesIn ?? 0;
+          bytesOut += row.bytesOut ?? 0;
+          var duration = row.durationMs;
+          if ((duration == null || duration <= 0) && row.finishedAt != null) {
+            duration = row.finishedAt! - row.createdAt;
+          }
+          if (duration != null && duration > 0) {
+            durationMs += duration;
+            final out = row.bytesOut ?? 0;
+            if (out > 0) {
+              timedBytesOut += out;
+              timedDurationMs += duration;
+            }
+          }
+          if (row.finishedAt != null &&
+              (lastCompletedAt == null || row.finishedAt! > lastCompletedAt)) {
+            lastCompletedAt = row.finishedAt;
+          }
+        case JobStatus.failed:
+          failed++;
+        case JobStatus.cancelled:
+          cancelled++;
+      }
+    }
+    return JobStatistics(
+      total: rows.length,
+      queued: queued,
+      running: running,
+      paused: paused,
+      done: done,
+      failed: failed,
+      cancelled: cancelled,
+      totalBytesIn: bytesIn,
+      totalBytesOut: bytesOut,
+      savedBytes: bytesIn > bytesOut ? bytesIn - bytesOut : 0,
+      totalDurationMs: durationMs,
+      averageDurationMs: done > 0 ? durationMs / done : 0,
+      averageBytesPerSecond: timedDurationMs > 0
+          ? timedBytesOut * 1000 / timedDurationMs
+          : 0,
+      lastCompletedAt: lastCompletedAt,
+    );
+  }
+
   Future<void> addJobLog(String jobId, String level, String message) async {
     await into(jobLogs).insert(
       JobLogsCompanion.insert(
@@ -683,6 +759,88 @@ END
 
   Future<void> upsertPipeline(PipelinesCompanion pipeline) async {
     await into(pipelines).insertOnConflictUpdate(pipeline);
+  }
+
+  /// Сохраняет пайплайн (вставка или обновление по [id]).
+  ///
+  /// При обновлении `createdAt` сохраняется, `updatedAt` обновляется; признак
+  /// избранного не сбрасывается, если [isFavorite] не `true` (для управления
+  /// избранным используйте [setPipelineFavorite]). [graphJson] сохраняется как
+  /// есть. Пустые [id]/[name]/[graphJson] отклоняются.
+  Future<void> savePipeline({
+    required String id,
+    required String name,
+    String description = '',
+    required String graphJson,
+    bool isFavorite = false,
+    int version = 1,
+  }) async {
+    final trimmedId = id.trim();
+    if (trimmedId.isEmpty) {
+      throw ArgumentError.value(
+        id,
+        'id',
+        'Идентификатор пайплайна не может быть пустым',
+      );
+    }
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        'Название пайплайна не может быть пустым',
+      );
+    }
+    if (graphJson.trim().isEmpty) {
+      throw ArgumentError.value(
+        graphJson,
+        'graphJson',
+        'Граф пайплайна не может быть пустым',
+      );
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = await pipelineById(trimmedId);
+    await into(pipelines).insertOnConflictUpdate(
+      PipelinesCompanion.insert(
+        id: trimmedId,
+        name: trimmedName,
+        description: Value<String>(description),
+        version: Value<int>(version),
+        graphJson: graphJson,
+        isFavorite: Value<bool>(
+          existing?.isFavorite == true ? true : isFavorite,
+        ),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      ),
+    );
+  }
+
+  /// Возвращает пайплайн по [id] или `null`, если не найден.
+  Future<Pipeline?> pipelineById(String id) {
+    return (select(pipelines)..where((t) => t.id.equals(id))).getSingleOrNull();
+  }
+
+  /// Устанавливает или снимает признак избранного у пайплайна [id].
+  Future<void> setPipelineFavorite(String id, bool favorite) async {
+    await (update(pipelines)..where((t) => t.id.equals(id))).write(
+      PipelinesCompanion(
+        isFavorite: Value<bool>(favorite),
+        updatedAt: Value<int>(DateTime.now().millisecondsSinceEpoch),
+      ),
+    );
+  }
+
+  /// Избранные пайплайны (сначала недавно обновлённые), не более [limit].
+  Future<List<Pipeline>> favoritePipelines({int limit = 5}) {
+    if (limit <= 0) return Future<List<Pipeline>>.value(const <Pipeline>[]);
+    return (select(pipelines)
+          ..where((t) => t.isFavorite.equals(true))
+          ..orderBy(<OrderClauseGenerator<$PipelinesTable>>[
+            (t) => OrderingTerm.desc(t.updatedAt),
+          ])
+          ..limit(limit))
+        .get();
   }
 
   Stream<List<Pipeline>> watchPipelines() {

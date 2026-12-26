@@ -1,0 +1,635 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/process/temp_file_manager.dart';
+import 'package:omniforge/core/providers.dart';
+import 'package:omniforge/core/storage/app_database.dart';
+import 'package:omniforge/core/storage/app_paths.dart';
+import 'package:omniforge/features/integration/app_bootstrap.dart';
+import 'package:omniforge/platform/android_content_provider.dart';
+import 'package:omniforge/platform/android_external_intents.dart';
+import 'package:omniforge/platform/android_foreground_service.dart';
+import 'package:omniforge/platform/windows_shell.dart';
+import 'package:path/path.dart' as p;
+
+class _RecordedJob {
+  const _RecordedJob({
+    required this.id,
+    required this.kind,
+    required this.input,
+    required this.pipelineId,
+  });
+
+  final String id;
+  final String kind;
+  final Map<String, Object?> input;
+  final String? pipelineId;
+}
+
+/// Очередь-заглушка: записывает задания без фонового выполнения.
+class _RecordingQueue extends JobQueueService {
+  _RecordingQueue({required super.database, required super.tempFileManager})
+    : super(maxConcurrent: 1);
+
+  final List<_RecordedJob> jobs = <_RecordedJob>[];
+
+  @override
+  Future<String> enqueue(JobRequest request) async {
+    final id = 'job-${jobs.length + 1}';
+    jobs.add(
+      _RecordedJob(
+        id: id,
+        kind: request.kind,
+        input: Map<String, Object?>.unmodifiable(request.input),
+        pipelineId: request.pipelineId,
+      ),
+    );
+    return id;
+  }
+}
+
+const ExternalIntent _convertIntent = ExternalIntent(
+  type: ExternalIntentType.convert,
+  paths: <String>['/docs/report.docx'],
+  targetFormat: '.PDF',
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('parseStartupArgs', () {
+    test('разбирает --pipeline, --out-dir и позиционные файлы', () {
+      final parsed = parseStartupArgs(<String>[
+        '--pipeline',
+        'night',
+        'a.pdf',
+        'b.pdf',
+        '--out-dir',
+        '/tmp/out',
+      ]);
+      expect(parsed.pipeline, 'night');
+      expect(parsed.outputDir, '/tmp/out');
+      expect(parsed.inputs, <String>['a.pdf', 'b.pdf']);
+      expect(parsed.hasPipeline, isTrue);
+      expect(parsed.isEmpty, isFalse);
+    });
+
+    test('поддерживает формы =, «--» и игнорирует неизвестные флаги', () {
+      final parsed = parseStartupArgs(<String>[
+        '--pipeline=night',
+        '--unknown',
+        '--out-dir=/tmp/out dir',
+        '--',
+        '--weird.pdf',
+        'file.pdf',
+      ]);
+      expect(parsed.pipeline, 'night');
+      expect(parsed.outputDir, '/tmp/out dir');
+      expect(parsed.inputs, <String>['--weird.pdf', 'file.pdf']);
+    });
+
+    test('пустой список и только файлы без пайплайна', () {
+      final empty = parseStartupArgs(const <String>[]);
+      expect(empty.isEmpty, isTrue);
+      expect(empty.hasPipeline, isFalse);
+      final filesOnly = parseStartupArgs(<String>['one.pdf', 'two.pdf']);
+      expect(filesOnly.hasPipeline, isFalse);
+      expect(filesOnly.inputs, <String>['one.pdf', 'two.pdf']);
+    });
+
+    test('флаг без значения — FormatException', () {
+      expect(
+        () => parseStartupArgs(<String>['--pipeline']),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => parseStartupArgs(<String>['--out-dir=']),
+        throwsA(isA<FormatException>()),
+      );
+    });
+  });
+
+  group('dispatchExternalIntent / dispatchStartupPipeline', () {
+    late Directory sandbox;
+    late AppDatabase db;
+    late TempFileManager tempManager;
+    late _RecordingQueue queue;
+
+    setUp(() async {
+      sandbox = await Directory.systemTemp.createTemp('omniforge_boot_test_');
+      db = AppDatabase.memory();
+      tempManager = TempFileManager(Directory(p.join(sandbox.path, 'temp')));
+      queue = _RecordingQueue(database: db, tempFileManager: tempManager);
+      await db.savePipeline(
+        id: 'p1',
+        name: 'Ночной пайплайн',
+        description: 'Описание',
+        graphJson: '{"nodes":[],"edges":[]}',
+      );
+    });
+
+    tearDown(() async {
+      queue.dispose();
+      await db.close();
+      if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+    });
+
+    test('pipeline: по id, каталог по умолчанию pipeline_<id>', () async {
+      final defaultDir = Directory(p.join(sandbox.path, 'intent_out'));
+      final ids = await dispatchExternalIntent(
+        intent: const ExternalIntent(
+          type: ExternalIntentType.pipeline,
+          pipelineId: 'p1',
+          paths: <String>['/docs/a.pdf', ' /docs/b.pdf '],
+        ),
+        database: db,
+        queue: queue,
+        defaultOutputDir: defaultDir,
+      );
+      expect(ids, <String>['job-1']);
+      expect(queue.jobs, hasLength(1));
+      final job = queue.jobs.single;
+      expect(job.kind, 'pipeline.run');
+      expect(job.pipelineId, 'p1');
+      expect(job.input['pipelineId'], 'p1');
+      expect(job.input['inputs'], <String>['/docs/a.pdf', '/docs/b.pdf']);
+      final out = job.input['outputDir']! as String;
+      expect(out, p.join(defaultDir.path, 'pipeline_p1'));
+      expect(Directory(out).existsSync(), isTrue);
+    });
+
+    test('pipeline: поиск по точному имени и явный output_dir', () async {
+      final outDir = Directory(p.join(sandbox.path, 'explicit'));
+      final ids = await dispatchExternalIntent(
+        intent: ExternalIntent(
+          type: ExternalIntentType.pipeline,
+          pipelineName: 'Ночной пайплайн',
+          paths: const <String>['/docs/a.pdf'],
+          outputDir: outDir.path,
+        ),
+        database: db,
+        queue: queue,
+        defaultOutputDir: Directory(p.join(sandbox.path, 'ignored')),
+      );
+      expect(ids, hasLength(1));
+      final job = queue.jobs.single;
+      expect(job.input['pipelineId'], 'p1');
+      expect(job.input['outputDir'], outDir.path);
+      expect(outDir.existsSync(), isTrue);
+    });
+
+    test('pipeline: ошибки — не найден, нет файлов, нет ключа', () async {
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.pipeline,
+            pipelineId: 'missing',
+            paths: <String>['/docs/a.pdf'],
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.pipeline,
+            pipelineId: 'p1',
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.pipeline,
+            paths: <String>['/docs/a.pdf'],
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(queue.jobs, isEmpty);
+    });
+
+    test('convert: нормализация формата, output_dir и ошибки', () async {
+      final outDir = Directory(p.join(sandbox.path, 'conv_out'));
+      final ids = await dispatchExternalIntent(
+        intent: ExternalIntent(
+          type: ExternalIntentType.convert,
+          paths: const <String>['/docs/report.docx'],
+          targetFormat: '.PDF',
+          outputDir: outDir.path,
+        ),
+        database: db,
+        queue: queue,
+        defaultOutputDir: sandbox,
+      );
+      expect(ids, <String>['job-1']);
+      final job = queue.jobs.single;
+      expect(job.kind, 'convert.file');
+      expect(job.input['source'], '/docs/report.docx');
+      expect(job.input['targetFormat'], 'pdf');
+      expect(job.input['outputDir'], outDir.path);
+      expect(outDir.existsSync(), isTrue);
+
+      await dispatchExternalIntent(
+        intent: _convertIntent,
+        database: db,
+        queue: queue,
+        defaultOutputDir: sandbox,
+      );
+      expect(queue.jobs.last.input.containsKey('outputDir'), isFalse);
+
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: <String>['/docs/report.docx'],
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: <String>[],
+            targetFormat: 'pdf',
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('ocr: языки, виды заданий и пакетная постановка', () async {
+      Future<String> single({
+        List<String> languages = const <String>[],
+        String? outputFormat,
+      }) async {
+        queue.jobs.clear();
+        await dispatchExternalIntent(
+          intent: ExternalIntent(
+            type: ExternalIntentType.ocr,
+            paths: const <String>['/docs/scan.png'],
+            languages: languages,
+            outputFormat: outputFormat,
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        );
+        final job = queue.jobs.single;
+        expect(job.input['source'], '/docs/scan.png');
+        expect(job.input['extractRequisites'], isTrue);
+        expect(job.input['index'], isTrue);
+        expect(job.input.containsKey('outputDir'), isFalse);
+        return '${job.kind}|${job.input['language']}';
+      }
+
+      expect(await single(), 'ocr.recognize|cyrillic');
+      expect(
+        await single(languages: const <String>['en']),
+        'ocr.recognize|english',
+      );
+      expect(
+        await single(languages: const <String>['ru', 'en']),
+        'ocr.recognize|mixed',
+      );
+      expect(
+        await single(languages: const <String>['mixed']),
+        'ocr.recognize|mixed',
+      );
+      expect(
+        await single(outputFormat: 'searchable_pdf', languages: const ['en']),
+        'ocr.searchablePdf|english',
+      );
+      expect(await single(outputFormat: 'tables'), 'ocr.tables|cyrillic');
+
+      queue.jobs.clear();
+      final outDir = Directory(p.join(sandbox.path, 'ocr_out'));
+      final ids = await dispatchExternalIntent(
+        intent: ExternalIntent(
+          type: ExternalIntentType.ocr,
+          paths: const <String>['/docs/a.png', '/docs/b.pdf'],
+          languages: const <String>['ru', 'en'],
+          outputDir: outDir.path,
+        ),
+        database: db,
+        queue: queue,
+        defaultOutputDir: sandbox,
+      );
+      expect(ids, <String>['job-1', 'job-2']);
+      expect(queue.jobs, hasLength(2));
+      expect(queue.jobs[0].input['source'], '/docs/a.png');
+      expect(queue.jobs[1].input['source'], '/docs/b.pdf');
+      expect(queue.jobs[0].input['outputDir'], outDir.path);
+      expect(queue.jobs[1].input['outputDir'], outDir.path);
+
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(type: ExternalIntentType.ocr),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('dispatchStartupPipeline: явный и стандартный каталог', () async {
+      final args = parseStartupArgs(<String>[
+        '--pipeline',
+        'Ночной пайплайн',
+        'in.pdf',
+        'in2.pdf',
+        '--out-dir',
+        p.join(sandbox.path, 'startup_out'),
+      ]);
+      final jobId = await dispatchStartupPipeline(
+        args: args,
+        database: db,
+        queue: queue,
+        defaultOutputDir: Directory(p.join(sandbox.path, 'default_out')),
+      );
+      expect(jobId, 'job-1');
+      final job = queue.jobs.single;
+      expect(job.kind, 'pipeline.run');
+      expect(job.input['pipelineId'], 'p1');
+      expect(job.input['inputs'], <String>['in.pdf', 'in2.pdf']);
+      expect(
+        job.input['outputDir'],
+        p.normalize(p.absolute(p.join(sandbox.path, 'startup_out'))),
+      );
+
+      final defaultOut = Directory(p.join(sandbox.path, 'default_out'));
+      await dispatchStartupPipeline(
+        args: parseStartupArgs(<String>['--pipeline=p1', 'in.pdf']),
+        database: db,
+        queue: queue,
+        defaultOutputDir: defaultOut,
+      );
+      expect(queue.jobs.last.input['outputDir'], defaultOut.path);
+      expect(defaultOut.existsSync(), isTrue);
+
+      await expectLater(
+        dispatchStartupPipeline(
+          args: parseStartupArgs(<String>['--pipeline', 'p1']),
+          database: db,
+          queue: queue,
+          defaultOutputDir: defaultOut,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        dispatchStartupPipeline(
+          args: parseStartupArgs(<String>['--pipeline', 'nope', 'in.pdf']),
+          database: db,
+          queue: queue,
+          defaultOutputDir: defaultOut,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+  });
+
+  group('ContentProvider: buildProviderRows / handleContentProviderQuery', () {
+    late AppDatabase db;
+
+    setUp(() async {
+      db = AppDatabase.memory();
+      await db.savePipeline(
+        id: 'pipe-1',
+        name: 'Ночной',
+        description: 'Описание',
+        graphJson: '{"nodes":[],"edges":[]}',
+        isFavorite: true,
+      );
+    });
+
+    tearDown(() async {
+      await db.close();
+    });
+
+    test('health и неизвестный путь', () async {
+      final health = jsonDecode(
+        await handleContentProviderQuery(
+          const <String, Object?>{'path': 'health'},
+          database: db,
+          version: '1.2.3',
+        ),
+      ) as Map<String, Object?>;
+      expect(health, <String, Object?>{
+        'rows': <Object?>[
+          <String, Object?>{'status': 'ok', 'version': '1.2.3'},
+        ],
+      });
+      final unknown = await buildProviderRows(
+        args: const <String, Object?>{'path': 'unknown'},
+        database: db,
+        version: '1.2.3',
+      );
+      expect(unknown['rows'], isEmpty);
+    });
+
+    test('jobs и job по идентификатору', () async {
+      await db.enqueueJob(
+        id: 'job-1',
+        kind: 'ocr.recognize',
+        inputJson: '["/docs/a.pdf"]',
+      );
+      await db.markJobRunning('job-1');
+      await db.updateJobProgress('job-1', progress: 0.5, stage: 'ocr');
+      final outputs = jsonEncode(<String, Object?>{
+        'outputs': <String>['/docs/a.txt'],
+      });
+      await db.completeJob('job-1', outputJson: outputs);
+
+      final jobs = await buildProviderRows(
+        args: const <String, Object?>{'path': 'jobs'},
+        database: db,
+        version: '1.2.3',
+      );
+      final rows = jobs['rows']! as List<Map<String, Object?>>;
+      expect(rows, hasLength(1));
+      expect(rows.single['_id'], 'job-1');
+      expect(rows.single['kind'], 'ocr.recognize');
+      expect(rows.single['status'], 'done');
+      expect(rows.single['progress'], 1.0);
+      expect(rows.single['stage'], isNull);
+      expect(rows.single['error'], isNull);
+      expect(rows.single['created_at'], isA<int>());
+      expect(rows.single['finished_at'], isA<int>());
+      expect(rows.single['outputs_json'], outputs);
+
+      final single = await buildProviderRows(
+        args: const <String, Object?>{'path': 'job', 'id': 'job-1'},
+        database: db,
+        version: '1.2.3',
+      );
+      expect((single['rows']! as List), hasLength(1));
+      final missing = await buildProviderRows(
+        args: const <String, Object?>{'path': 'job', 'id': 'nope'},
+        database: db,
+        version: '1.2.3',
+      );
+      expect(missing['rows'], isEmpty);
+      final emptyId = await buildProviderRows(
+        args: const <String, Object?>{'path': 'job'},
+        database: db,
+        version: '1.2.3',
+      );
+      expect(emptyId['rows'], isEmpty);
+    });
+
+    test('presets и search', () async {
+      final presets = await buildProviderRows(
+        args: const <String, Object?>{'path': 'presets'},
+        database: db,
+        version: '1.2.3',
+      );
+      final rows = presets['rows']! as List<Map<String, Object?>>;
+      expect(rows, hasLength(1));
+      expect(rows.single, <String, Object?>{
+        '_id': 'pipe-1',
+        'name': 'Ночной',
+        'description': 'Описание',
+        'is_favorite': true,
+        'graph_json': '{"nodes":[],"edges":[]}',
+      });
+
+      await db.upsertOcrDocument(
+        path: '/docs/dogovor.pdf',
+        text: 'Договор поставки товара',
+        title: 'Скан договора',
+      );
+      final search = await buildProviderRows(
+        args: const <String, Object?>{'path': 'search', 'q': 'договор'},
+        database: db,
+        version: '1.2.3',
+      );
+      final hits = search['rows']! as List<Map<String, Object?>>;
+      expect(hits, hasLength(1));
+      expect(hits.single['_id'], isA<int>());
+      expect(hits.single['path'], '/docs/dogovor.pdf');
+      expect(hits.single['title'], 'Скан договора');
+      expect(hits.single['snippet'], isA<String>());
+      expect(hits.single['rank'], isA<double>());
+
+      final emptyQuery = await buildProviderRows(
+        args: const <String, Object?>{'path': 'search', 'q': '   '},
+        database: db,
+        version: '1.2.3',
+      );
+      expect(emptyQuery['rows'], isEmpty);
+    });
+  });
+
+  testWidgets(
+    'IntegrationBootstrap: запускает пайплайн из аргументов запуска',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sandbox = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('omniforge_boot_ui_'),
+      ))!;
+      final db = AppDatabase.memory();
+      final tempManager = TempFileManager(
+        Directory(p.join(sandbox.path, 'temp')),
+      );
+      final queue = _RecordingQueue(database: db, tempFileManager: tempManager);
+      final paths = AppPaths.create(
+        dataDir: Directory(p.join(sandbox.path, 'data')),
+        systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+      );
+      final shell = WindowsShell(isWindowsOverride: false);
+      final foreground = AndroidForegroundService(isAndroidOverride: false);
+      final intents = AndroidExternalIntents(isAndroidOverride: false);
+      final bridge = AndroidContentProviderBridge(isAndroidOverride: false);
+      await tester.runAsync(() async {
+        await db.savePipeline(
+          id: 'p1',
+          name: 'Ночной',
+          graphJson: '{"nodes":[],"edges":[]}',
+        );
+        await paths.ensureDirectories();
+      });
+
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final outDir = p.join(sandbox.path, 'out');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appPathsProvider.overrideWithValue(paths),
+            databaseProvider.overrideWith((ref) async => db),
+            jobQueueProvider.overrideWith((ref) async => queue),
+            windowsShellProvider.overrideWithValue(shell),
+            androidForegroundServiceProvider.overrideWithValue(foreground),
+            androidExternalIntentsProvider.overrideWithValue(intents),
+            androidContentProviderBridgeProvider.overrideWithValue(bridge),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: IntegrationBootstrap(
+              navigatorKey: navigatorKey,
+              startupArgs: <String>[
+                '--pipeline',
+                'p1',
+                p.join(sandbox.path, 'input.pdf'),
+                '--out-dir',
+                outDir,
+              ],
+              child: const Scaffold(body: Text('Готово')),
+            ),
+          ),
+        ),
+      );
+
+      for (var i = 0; i < 200 && queue.jobs.isEmpty; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(find.text('Готово'), findsOneWidget);
+      expect(queue.jobs, hasLength(1));
+      final job = queue.jobs.single;
+      expect(job.kind, 'pipeline.run');
+      expect(job.input['pipelineId'], 'p1');
+      expect(job.input['inputs'], <String>[p.join(sandbox.path, 'input.pdf')]);
+      expect(job.input['outputDir'], p.normalize(p.absolute(outDir)));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(() async {
+        await foreground.dispose();
+        await intents.dispose();
+        await bridge.stop();
+        await shell.dispose();
+        queue.dispose();
+        await db.close();
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+    },
+  );
+}

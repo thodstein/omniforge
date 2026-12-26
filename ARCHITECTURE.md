@@ -805,3 +805,240 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
 - **Android:** чистый Dart (данные/кодировки/книги EPUB/FB2/почта/контакты/spreadsheet/mail merge/переименование)
   работает; sidecar-движки LibreOffice/Pandoc/DjVuLibre/FFmpeg/7-Zip/Whisper на Android недоступны — UI показывает
   баннеры и блокирует запуск (честное ограничение платформы, runtime на устройстве не проверялся).
+
+## 13. Этап 6 — конструктор пайплайнов, горячие папки и системная интеграция
+
+### 13.1. Граф пайплайна и каталог операций
+
+- `lib/core/pipeline/pipeline_catalog.dart` — декларативный каталог из 32 операций пяти типов узлов (`input`,
+  `transform`, `intelligent`, `condition`, `output`): входы `input.files`/`input.directory`; OCR (`ocr.recognize`,
+  `ocr.searchablePdf`, `ocr.tables`, `ocr.requisites`); `convert.file`, `text.encoding`; изображения
+  (`image.toSize`, `image.resize`, `image.convert`, `image.preprocess`, `image.stripMetadata`); PDF (`pdf.compress`,
+  `pdf.toPdfA`, `pdf.redact`, `pdf.encrypt`, `pdf.sanitizeMetadata`, `pdf.linearize`); архивы (`archive.create`,
+  `archive.extract`); медиа (`media.compress`, `media.extractAudio`, `media.normalize`); `speech.transcribe`;
+  условия (`condition.fileSize`, `condition.extensionIn`, `condition.nameMatches`, `condition.variableEquals`,
+  `condition.hasTextLayer`); выходы `output.save` и `output.manifest` (sidecar `<файл>.omniforge.json` по контракту
+  `INTEGRATION_API.md`). Описание операции — `PipelineOperationSpec` с параметрами `PipelineParamSpec`
+  (`string`/`text`/`int`/`double`/`bool`/`enum`, значения по умолчанию, min/max, обязательность) и `jobKind`.
+  Мультифайловые операции (`pdf.merge`, `spreadsheet.merge`, `image.stitch`, `spreadsheet.mailMerge`) в граф не
+  входят и запускаются отдельными заданиями/UI.
+- `PipelineGraph`/`PipelineNode`/`PipelineEdge` — JSON-модель (`graph_json` таблицы `pipelines`), связи с меткой
+  `true`/`false` для ветвлений условия; `PipelineValidator.validate` проверяет дубли id, петли, разрыв связей,
+  достижимость выходов, обязательные параметры и диапазоны; `PipelineTemplates.all` — 5 готовых шаблонов:
+  `ocr-searchable-pdf`, `pdf-compress-5mb`, `convert-to-pdfa`, `archive-zip`, `transcribe-txt-srt`.
+- `PipelineExecutor` (`lib/core/pipeline/pipeline_executor.dart`) исполняет граф поверх `JobQueueService.runInline`:
+  каждый узел вызывает зарегистрированный обработчик задания (`ocr.*`, `convert.file`, `image.*`, `pdf.*`,
+  `archive.*`, `media.*`, `speech.transcribe`) в изолированном временном каталоге, условия выбирают ветку,
+  `output.save` коммитит результаты в `outputDir` через `TempFileManager.commitFile` (SHA-256 + атомарный перенос),
+  `output.manifest` пишет `.omniforge.json`; прогресс/журнал/метрики (`processed_inputs`, `failed_inputs`,
+  `skipped_inputs`, `nodes`, `duration_ms`, `outputs_count`, `errors_count`) транслируются в очередь. Ошибка одного
+  входа пакета не прерывает остальные, пока есть успешные; `stopOnError` останавливает пакет после первой ошибки.
+- Задание `pipeline.run` (`lib/features/pipelines/pipeline_jobs.dart`; регистрируется
+  `registerPipelineJobHandlers(queue, pdfEngine: ...)` в `jobQueueProvider`): вход `pipelineId` (имеет приоритет)
+  или `graph` (JSON/Map для запуска без сохранения), `inputs`/`inputPaths`/`source`, обязательный `outputDir`,
+  `variables`, `baseDir`, `stopOnError`. Если не обработан ни один вход и есть ошибки — задание завершается ошибкой.
+- Drift schema v2: таблицы `pipelines` (`savePipeline`, `pipelineById`, `listPipelines`, `deletePipeline`,
+  `setPipelineFavorite`, `favoritePipelines(limit: 5)`) и `watch_folders` (`upsertWatchFolder`, `listWatchFolders`,
+  `deleteWatchFolder`), `jobStatistics()` (`lib/core/jobs/job_statistics.dart`: done/failed/cancelled/queued/running,
+  суммарные вход/выход/экономия, средние длительность и скорость, success rate).
+
+### 13.2. UI пайплайнов, статистика и задачи
+
+- `lib/features/pipelines/pipelines_screen.dart` (карточка «Пайплайны» в хабе «Инструменты»): список сохранённых
+  пайплайнов с поиском, избранным (звезда), созданием/редактированием/удалением (с подтверждением), запуском и
+  разделом шаблонов (`PipelineTemplates.all` → уникальные id/имя, сохранение в БД). Состояния загрузки/ошибки с
+  «Повторить»/пустое с подсказкой; кнопки ≥ 48 dp, статичные индикаторы ожидания.
+- `PipelineEditorScreen` (`pipeline_editor_screen.dart`) — визуальный конструктор графа: прокручиваемая canvas с
+  карточками узлов и рёбрами (`CustomPainter`, подписи `true`/`false`), перетаскивание узлов, добавление/удаление
+  узлов и связей (с запретом петель и дублей), инспектор с динамической формой по `PipelineParamSpec`,
+  проверка `PipelineValidator.validate` с показом ошибок и сохранение в БД; запуск — `PipelineRunDialog`
+  (`pipeline_run_dialog.dart`, `initialRunFiles`/`initialRunOutputDir` для тестов/переходов): входы, каталог
+  результатов, постановка `pipeline.run`, снекбар с действием «Открыть задачи».
+- `JobStatsHeader` (`lib/features/jobs/job_stats_header.dart`) в «Задачах»: плитки статистики из
+  `jobStatistics()` (обработано/всего/с ошибкой/отменено/в очереди, байты, средние длительность и скорость,
+  успешность, пауза), ручное обновление и автоинвалидация при изменениях списка задач/очереди.
+
+### 13.3. Горячие папки (Watch Folders)
+
+- `WatchFolderService` (`lib/core/watch/watch_folder_service.dart`) и `watchFolderServiceProvider`
+  (`watch_folder_providers.dart`): для каждого включённого правила (`watch_folders`: `sourceDir`, `destDir`,
+  `pipelineId`, `extensionFilter`, `settleMs`, `enabled`, `lastEventAt`) рекурсивно наблюдает `sourceDir`,
+  применяет фильтр расширений, debounce по стабилизации размера/времени (`settleMs`, 100…60000 мс), игнорирует
+  `destDir` и `.omniforge`, ставит `pipeline.run` (`pipelineId`, `inputs: [path]`, `source`, `outputDir: destDir`,
+  `watchFolderId`) и обновляет `lastEventAt`. Статусы/ошибки правил доступны через `statuses`/`statusFor`/`lastError`;
+  операции сериализованы, `reload()` пересоздаёт наблюдатели после CRUD, `dispose()` закрывает watcher'ы и таймеры.
+- `WatchFoldersSection` (`lib/features/settings/watch_folders_section.dart`) в настройках: CRUD правил
+  (`WatchFolderDialog`, выбор папок через FilePicker, dropdown пайплайна, фильтр `*`, `settleMs`), переключатель
+  `enabled`, вывод статусов/ошибок сервиса, `reload()` после изменений; при отсутствии правил сервис не поднимается.
+  `.omniforge.json` формируется узлом `output.manifest` пайплайна (или реквизитами OCR).
+
+### 13.4. Профиль `.omniforge-config.json`
+
+- `ProfileCodec` (`lib/core/config/profile_codec.dart`): экспорт/импорт `format: omniforge-profile`, `version: 1`
+  (настройки, пайплайны, профили сжатия, горячие папки) с атомарной записью `writeProfileFile`. Ключи настроек с
+  `secret`/`token`/`password`/`passwd`/`pin`/`key`/`biometric`/`credential`/`salt`/`hash` и значения `ENC:`
+  исключаются при экспорте и пропускаются с предупреждениями при импорте; защищённые карточки и журналы не
+  переносятся. Импорт возвращает `ProfileImportResult` (счётчики + предупреждения), `overwriteExisting` управляет
+  заменой записей с совпадающими id; `watch_folder` с несуществующим `pipeline_id` пропускается без FK-ошибки.
+- `ProfileSection` (`lib/features/settings/profile_section.dart`) в настройках: экспорт через
+  `ProfileCodec.encodeProfile` + `FilePicker.saveFile` (имя `omniforge-<timestamp>.omniforge-config.json`), импорт
+  с подтверждением, ограничением 8 МБ, показом результата/предупреждений; после импорта инвалидируются
+  `settingsProvider`/`apiServerControllerProvider` и перезагружается `watchFolderServiceProvider`. Для тестов
+  предусмотрены колбэки `saveFile`/`pickFile`.
+
+### 13.5. Системная интеграция
+
+- **Windows:** `windows/runner/shell_integration.{h,cpp}` + `lib/platform/windows_shell.dart` (канал
+  `com.thodstein.omniforge/windows_shell`): запись `HKCU\Software\Classes\*\shell\OmniForge` (каскад с командой
+  `--pipeline "<id>" "%1"`, топ-5 избранных пайплайнов, без прав администратора, `SHChangeNotify`), системный трей
+  (иконка/меню «Показать OmniForge»/«Выход», сворачивание при закрытии по настройке, скрытие при
+  `integration.tray=true`); `IntegrationSection` настроек (`IntegrationKeys.contextMenu`, `IntegrationKeys.tray`)
+  управляет регистрацией и показывает русские ошибки; `IntegrationBootstrap` восстанавливает трей/меню при старте
+  только при сохранённых `true`. Ограничение: одна копия приложения не форсируется (без single-instance mutex),
+  drag-and-drop на иконку трея и Win11 top-меню не реализованы.
+- **Android:** `ForegroundService.kt` (тип `dataSync`, канал `com.thodstein.omniforge/foreground`, методы
+  `ping`/`start`/`update`/`stop`/`takeOpenScanner`, событие `onOpenScanner`), `NotificationState.kt` (прогресс
+  очереди), `ScannerTileService.kt` (Quick Settings Tile «Сканер OCR», `ACTION_OPEN_SCANNER`), `MainActivity`
+  (каналы `com.thodstein.omniforge/external` и `com.thodstein.omniforge/provider`), `AndroidForegroundService` в
+  `lib/platform/android_foreground_service.dart`; `IntegrationBootstrap` синхронизирует FGS с очередью
+  (`start`/`update`/`stop` по `runningCount`/`pendingCount`) и по `openScanner` открывает `ScannerScreen`.
+  Runtime-smoke на устройстве/эмуляторе — `BLOCKED` (проверены JVM/Dart-тесты и компиляция).
+
+### 13.6. Ограничения этапа 6
+
+- Мультифайловые операции, ветвления по нескольким входам и параллельное исполнение узлов внутри одного пайплайна
+  не поддерживаются (узлы выполняются последовательно для каждого входа; ветвление — по условиям с метками
+  `true`/`false`).
+- Позиции узлов на canvas локальны для редактора (в `graph_json` не сохраняются); drag-жесты мышью покрыты
+  реализацией, но не автоматизированы в widget-тестах.
+- `WatchFolderService` использует `Directory.watch` (рекурсивно); на сетевых/экзотических ФС события могут
+  теряться (для надёжности можно пересканировать правила через `reload()`); runtime-проверка выполнена на
+  временных каталогах локально, Windows-уведомления контекстного меню/трея и Android FGS/плитка — `BLOCKED`.
+- Профиль не переносит секреты, ключи, PIN, защищённые карточки, журналы, кэши, настройки обновлений и токен API
+  (он хранится в KeyStore); шаблоны переименования не сохраняются в БД как отдельные сущности (вводятся в форме).
+
+## 14. Этап 7 — интеграционный слой, стресс-тесты и релиз
+
+### 14.1. Локальный REST/WebSocket API
+
+- `lib/integration/api/` реализован на `dart:io` (`HttpServer`, `WebSocketTransformer`) без внешних зависимостей
+  (`shelf` не добавлялся): `ApiConfig` (loopback `127.0.0.1:48920` по умолчанию; `allowLan` → `0.0.0.0`, требует
+  непустой токен; порт 0…65535; `generateApiToken()` ≥ 256 бит), `ApiModels` (ошибки `ApiHttpException`),
+  `LocalApiServer` (`start`/`stop`/`port`/`loopbackUrl`/`lanUrls`).
+- Аутентификация: `GET /api/v1/health` открыт; для остальных эндпоинтов при заданном токене (а также в LAN-режиме,
+  где непустой токен обязателен по `ApiConfig`) требуется `Authorization: Bearer <token>` или `X-API-Token`;
+  `ApiServerController` всегда передаёт сохранённый токен, поэтому в приложении авторизация действует и на
+  loopback. Запросы пишутся в `audit_logs` (`interface='REST'`), тело ограничено `maxBodyBytes` (1 МиБ), пути
+  проверяются `PathGuard`/`allowedRoots` при наличии.
+- Эндпоинты: `GET /api/v1/health`, `GET /api/v1/presets`, `GET /api/v1/search`, `POST /api/v1/jobs/ocr`,
+  `/jobs/convert`, `/jobs/pipeline/<id|name>`, `/jobs/diff`, `/jobs/redact`, `/jobs/transcribe`, `/jobs/mail-merge`,
+  `/jobs/verify-signature`, `/jobs/merge` (несколько PDF → `pdf.merge`), `/jobs/compress` (только PDF →
+  `pdf.compress`; `max_size_bytes`/`target_size_kb`, `preset` `screen|office|ebook|print|prepress`,
+  `jpeg_quality`, `dpi`, `bitonal_optimize`, `linearize`), `POST /api/v1/lan-drop/share`,
+  `GET /api/v1/jobs/<job_id>`, `WS /api/v1/events` (снимки состояния по таймеру `eventPollInterval`). Все
+  job-эндпоинты ставят задания в `JobQueueService`; ошибки валидации → JSON-ошибка с кодом
+  400/401/403/404/405/409/413/422 (часть проверок `diff`/`redact`/`transcribe`/`verify-signature` — в обработчиках).
+- `ApiServerController`/`apiServerControllerProvider` (`api_providers.dart`): настройки `api.enabled`,
+  `api.allowLan`, `api.port` в `app_settings`, токен только в `KeyStore` (`omniforge.api.token`, при отсутствии
+  генерируется; не логируется), последовательный перезапуск сервера при изменении конфигурации, сохранение ошибок
+  bind в состоянии, `onDispose → stop()`, `lanDropShareHandler` для `/api/v1/lan-drop/share`. UI
+  `ApiSection` (`lib/features/settings/api_section.dart`) — статус/адреса/порт/переключатели/токен
+  (SelectableText, копирование, регенерация с подтверждением)/обновление; предупреждение об отсутствии TLS.
+
+### 14.2. CLI `omniforge-cli`
+
+- Чистый Dart (`lib/integration/cli/`): `omniforge_cli.dart` (парсер аргументов, команды, опрос заданий, вывод),
+  `cli_api_client.dart` (HTTP-транспорт `dart:io HttpClient`, таймауты, Bearer только при заданном токене,
+  закрытие в `finally`), `cli_size_parser.dart` (`B/KB/MB/GB`, `KiB/MiB/GiB`, запятая/точка). Точки входа:
+  `bin/omniforge_cli.dart` и `tool/omniforge_cli_entry.dart` — обёртка для `dart compile exe` (в корневом
+  Flutter-пакете `bin/` активирует build hooks `sqlite3`/`objective_c`, из-за чего компиляция из `bin/` падает;
+  `tool/` не активирует hooks, CLI использует только `dart:*`).
+- Команды: `health`, `search`, `ocr`, `convert`, `compress`, `merge`, `pipeline`, `transcribe`, `diff`, `redact`,
+  `mail-merge`, `verify-signature` (алиас `verify-sig`); флаги `--json`, `--api-url`/`OMNIFORGE_API_URL`,
+  `--token`/`OMNIFORGE_API_TOKEN`, `--async`, `--timeout <сек>`, `--help`, `--version`. Коды выхода:
+  `0` успех, `1` сеть/IO/недоступен API, `2` задание failed/cancelled или 409/5xx, `3` таймаут ожидания,
+  `4` ошибка аргументов/HTTP 400/401/403/404/405/413/422. В `--json` режиме печатается одна строка JSON
+  (ошибки — конверт `{"ok":false,"error":{"code":...,"message":"..."}}`), токен не выводится; LAN-URL без токена
+  отклоняется до подключения. Сборка: `dart compile exe tool/omniforge_cli_entry.dart -o build/omniforge-cli.exe`
+  (7,0 МБ), упаковывается в Windows ZIP, установщик и CI (шаг `Build omniforge-cli.exe`).
+
+### 14.3. Instant LAN Drop и Safe Preview
+
+- `LanDropService`/`LanDropSession` (`lib/integration/lan_drop/lan_drop_service.dart`): одноразовая раздача файлов
+  по локальной сети — случайный токен (≥ 256 бит), TTL (по умолчанию 10 мин), лимит скачиваний (по умолчанию 1),
+  `HttpServer` на LAN/loopback, `GET /d/<token>` (файл или список), `GET /s/<token>` (landing), отмена/истечение
+  сессии, без TLS (только доверенная сеть). `QrCodec.encodePng` формирует QR `qrPayload`; `showLanDropDialog`
+  (`lib/features/lan_drop/lan_drop_dialog.dart`) показывает файлы/ссылки/QR/срок/лимит, копирует ссылку, отменяет
+  сессию при закрытии; в «Задачах» кнопка отправки доступна для `done`-задач с непустыми `outputs`.
+- `SafePreviewService` (`lib/core/preview/safe_preview_service.dart`) и `SafePreviewScreen`
+  (`lib/features/preview/safe_preview_screen.dart`): PDF рендерится постранично через `PdfEngine` (PNG → `Image.memory`),
+  DOCX разбирается как ZIP/XML текст, EML/MSG — офлайн-парсерами `EmlParser`/`MsgParser` (текст + вложения);
+  макросы/скрипты/внешние ссылки/сеть не выполняются, показываются предупреждения и вложения без открытия;
+  ошибки/пустой текст/неподдерживаемый формат — понятные состояния; `initialFile` для перехода из других экранов.
+
+### 14.4. Android Intents и ContentProvider
+
+- **Custom Intents:** действия `com.thodstein.omniforge.action.RUN_PIPELINE`, `.CONVERT`, `.OCR` (intent-filter в
+  `MainActivity`); extras `pipeline_id`/`pipeline_name`, `input_paths`/`input_path`/`EXTRA_STREAM`/`data`,
+  `output_dir`, `target_format`, `output_format`, `languages`; `content://` копируется в `cache/external_inbox/`
+  (лимит 200 МиБ, безопасное имя, откат при ошибке), `file://`/пути проверяются, очистка action/extras/кэша.
+  `ExternalIntentParser.kt` нормализует вход (до 100 путей/16 языков, ошибки → `BAD_ARGS`), `MainActivity` передаёт
+  JSON-событие в Dart через канал `com.thodstein.omniforge/external`; `AndroidExternalIntents.events` слушает его,
+  `IntegrationBootstrap` вызывает `dispatchExternalIntent` → постановка `pipeline.run`/`convert.file`/`ocr.*` в
+  очередь (`pipeline` по id или точному имени; язык OCR: ru+en/mixed → `mixed`, только en → `english`, иначе
+  `cyrillic`; output по умолчанию `appPaths.dataDir/pipeline_outputs` или `defaultOutputDir`).
+- **ContentProvider:** `OmniForgeContentProvider` (`com.thodstein.omniforge.provider`, read-only, permission
+  `com.thodstein.omniforge.permission.READ_RESULTS`, `exported=true`, `grantUriPermissions=false`) — пути `health`,
+  `jobs` (`selection` только `status = ?`, `sortOrder` только `limit=N` 0…500), `jobs/<id>`, `presets`,
+  `search?q=...`; `insert/update/delete` → `UnsupportedOperationException`. `MiniJson.kt` — строгий JSON-кодек без
+  `org.json`; `ProviderContract.kt` — authorities/пути/колонки/MIME/URI; `ProviderCursorMapper.kt` — нормализация
+  строк и JSON-конверта `{"rows":[...]}`. Dart-обработчик через `AndroidContentProviderBridge`
+  (канал `com.thodstein.omniforge/provider`) — `handleContentProviderQuery`/`buildProviderRows` в `app_bootstrap.dart`
+  (health → `status/version`, jobs/presets/search из Drift); при отсутствии/ошибке Dart — fallback
+  `health: not_ready`, остальные — пустой курсор. Runtime smoke через binder — `BLOCKED`.
+
+### 14.5. Bootstrap и запуск
+
+- `lib/features/integration/app_bootstrap.dart`: `parseStartupArgs` (`--pipeline <id|name>`, `--out-dir <dir>`,
+  позиционные файлы; Windows runner передаёт аргументы в `main(List<String> args)`), `dispatchStartupPipeline`,
+  `dispatchExternalIntent`, `buildProviderRows`/`handleContentProviderQuery`, виджет `IntegrationBootstrap`,
+  обёрнутый вокруг `AppShell` в `lib/app.dart` (под `MaterialApp` с `GlobalKey<NavigatorState>`). Шаги изолированы:
+  аргументы `--pipeline`, горячие папки (только при наличии включённых правил), восстановление трея/контекстного
+  меню (`integration.tray/contextMenu`), авто-старт API при `api.enabled=true`, Android FGS sync и `openScanner`,
+  внешние Intents, ContentProvider-мост; ошибки логируются `AppLogger`, не роняя UI; подписки/сервисы
+  освобождаются в `dispose`.
+
+### 14.6. Стресс-тесты и аудит
+
+- `test/stress/stress_test.dart` (запуск `OMNIFORGE_STRESS=1 flutter test --no-pub test/stress/stress_test.dart`,
+  по умолчанию skipped): 10 000 файлов через `JobQueueService` (создание/постановка/обработка, RSS, 0 ошибок,
+  пустой temp) и PDF на 1200 страниц (создание Roboto-шрифтом, `info`/`pageGeometries`/рендер 300 и 600 DPI/
+  извлечение текста последней страницы, RSS < 1,5 ГБ). Локальные результаты: 10 000 файлов — 2,2 с создание,
+  9,6 с постановка, 31,7 с обработка (~315 файлов/с), RSS 215→265 МБ; PDF 1200 стр. — 852 КБ, `info` 78 мс,
+  геометрии 42 мс, рендер 300/600 DPI 165/578 мс, RSS ~290 МБ.
+- `test/security/offline_zero_telemetry_audit_test.dart`: статический аудит Zero Telemetry — запрещённые SDK в
+  `pubspec.yaml`/`pubspec.lock`, ограничение импортов `package:http` (`providers.dart`, `update_service.dart`),
+  `HttpClient(` (только CLI), серверов `HttpServer.bind` (только `LocalApiServer`/`LanDropService`), allowlist
+  внешних хостов в `lib/` (зеркала обновлений, loopback, XML-неймспейсы), отсутствие доменов телеметрии в
+  `lib`/`android/app/src/main`/`windows/runner`, удаление телеметрии ONNX Runtime и лишних permission в
+  `AndroidManifest.xml`. Чистый след проверяется `temp_file_manager_test.dart` (затирание нулями + удаление) и
+  `sweepStale`.
+- `test/integration/api_extra_jobs_test.dart` (merge/compress) и `test/integration/cli_real_api_e2e_test.dart`
+  (реальный CLI ↔ реальный `LocalApiServer` + `JobQueueService`: health/токен, OCR/compress/convert, сбой
+  задания → exit 2 и JSON-конверт ошибки).
+
+### 14.7. Релизные сборки
+
+- Windows: `flutter build windows --release` → `build/windows/x64/runner/Release/` (23 файла, ~46 МБ), staging
+  `build/windows/package/OmniForge` + `omniforge-cli.exe`; ZIP `OmniForge-windows-x64.zip`; установщик Inno Setup
+  (`installer/omniforge.iss`, `AppId` фиксирован, установка per-user `{autopf}\OmniForge` без UAC,
+  `PrivilegesRequired=lowest`, ярлыки меню/рабочего стола, `unins000.exe`, русский язык, сжатие lzma2/max,
+  `OmniForge-setup-<version>.exe` ~17,6 МБ). CI: шаг `Ensure Inno Setup` (ищет `ISCC.exe` или ставит
+  `choco install innosetup`) → `Build Windows installer`; в установщик попадает staging (включая `engines/` и
+  `models/`, если `bundle_engines=true` и движки скачаны). Локально проверены сборка, тихая установка, запуск
+  приложения/CLI и тихое удаление.
+- Android: `flutter build apk --release --split-per-abi` (arm64-v8a, armeabi-v7a, x86_64) + universal APK; CI
+  копирует все три split APK (`OmniForge-android-*.apk`) и universal в `dist`; `apksigner verify` проверяет
+  подписи. AAB не собирается (в ТЗ фигурируют APK; при необходимости добавляется отдельным шагом).
+- Манифест обновлений (`scripts/generate_update_manifest.mjs`): известные ассеты автообновления — universal,
+  arm64, armv7, Windows ZIP; установщик и x86_64 APK добавляются в `SHA256SUMS.txt`, но не в манифест.

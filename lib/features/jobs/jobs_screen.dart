@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,6 +7,9 @@ import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/widgets/status_views.dart';
+import '../../integration/api/api_models.dart';
+import '../lan_drop/lan_drop_dialog.dart';
+import 'job_stats_header.dart';
 
 /// Поток последних заданий из Drift (обновляется реактивно).
 final recentJobsProvider = StreamProvider<List<Job>>((ref) async* {
@@ -42,6 +47,9 @@ class JobsScreen extends ConsumerWidget {
     final hasFinished = jobs.any(
       (job) => JobStatus.finished.contains(job.status),
     );
+    ref.listen(recentJobsProvider, (previous, next) {
+      if (next.hasValue) ref.invalidate(jobStatsProvider);
+    });
 
     return Padding(
       padding: const EdgeInsets.all(20),
@@ -79,7 +87,9 @@ class JobsScreen extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          const JobStatsHeader(),
+          const SizedBox(height: 12),
           Expanded(
             child: jobsAsync.when(
               loading: () => LoadingState(label: context.tr('common.loading')),
@@ -154,6 +164,9 @@ class _JobTile extends ConsumerWidget {
     final theme = Theme.of(context);
     final color = _statusColor(theme.colorScheme);
     final statusKey = 'jobs.status.${job.status}';
+    final outputs = job.status == JobStatus.done
+        ? parseJobOutputJson(job.outputJson).outputs
+        : const <String>[];
     final createdAt = DateTime.fromMillisecondsSinceEpoch(job.createdAt)
         .toLocal();
     final detailsParts = <String>[
@@ -224,15 +237,48 @@ class _JobTile extends ConsumerWidget {
                 ],
               ),
             ),
-            IconButton(
-              tooltip: context.tr('jobs.details'),
-              icon: const Icon(Icons.info_outline),
-              onPressed: () => _showDetails(context, ref, job),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (outputs.isNotEmpty)
+                  IconButton(
+                    tooltip: context.tr('lanDrop.sendAction'),
+                    icon: const Icon(Icons.qr_code_2),
+                    onPressed: () => _sendLanDrop(context, ref, outputs),
+                  ),
+                IconButton(
+                  tooltip: context.tr('jobs.details'),
+                  icon: const Icon(Icons.info_outline),
+                  onPressed: () => _showDetails(context, ref, job),
+                ),
+              ],
             ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _sendLanDrop(
+    BuildContext context,
+    WidgetRef ref,
+    List<String> outputs,
+  ) async {
+    final files = <File>[];
+    for (final path in outputs) {
+      final file = File(path);
+      if (await file.exists()) {
+        files.add(file);
+      }
+    }
+    if (!context.mounted) return;
+    if (files.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(context.tr('lanDrop.noFiles'))));
+      return;
+    }
+    await showLanDropDialog(context, files: files);
   }
 
   Future<void> _showDetails(

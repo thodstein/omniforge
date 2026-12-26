@@ -5,6 +5,7 @@ import 'core/l10n/app_localizations.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/status_views.dart';
 import 'features/dashboard/import_queue_controller.dart';
+import 'features/integration/app_bootstrap.dart';
 import 'features/security/app_lock_controller.dart';
 import 'features/security/lock_screen.dart';
 import 'features/settings/app_settings.dart';
@@ -14,13 +15,18 @@ import 'platform/shared_inbox.dart';
 
 /// Корневой виджет приложения.
 class OmniForgeApp extends ConsumerStatefulWidget {
-  const OmniForgeApp({super.key});
+  const OmniForgeApp({super.key, this.startupArgs = const <String>[]});
+
+  /// Аргументы командной строки запуска (передаются в [IntegrationBootstrap]).
+  final List<String> startupArgs;
 
   @override
   ConsumerState<OmniForgeApp> createState() => _OmniForgeAppState();
 }
 
 class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
   @override
   void initState() {
     super.initState();
@@ -43,6 +49,7 @@ class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
     final lockAsync = ref.watch(appLockProvider);
 
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'OmniForge',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
@@ -57,7 +64,13 @@ class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
       home: lockAsync.when(
         loading: () => const _StartupScreen(),
         error: (error, _) => _StartupError(error: error),
-        data: (unlocked) => unlocked ? const AppShell() : const LockScreen(),
+        data: (unlocked) => unlocked
+            ? IntegrationBootstrap(
+                navigatorKey: _navigatorKey,
+                startupArgs: widget.startupArgs,
+                child: const AppShell(),
+              )
+            : const LockScreen(),
       ),
     );
   }

@@ -58,6 +58,7 @@ class JobRunContext {
     required this.tempFileManager,
     required this.onProgress,
     required this.onLog,
+    this.pipelineId,
   });
 
   final String jobId;
@@ -69,6 +70,9 @@ class JobRunContext {
   final TempFileManager tempFileManager;
   final void Function(double fraction, {String? stage}) onProgress;
   final void Function(String level, String message) onLog;
+
+  /// Идентификатор пайплайна, если задание запущено в его составе.
+  final String? pipelineId;
 
   String? get sourcePath {
     final raw = input['source'];
@@ -164,6 +168,65 @@ class JobQueueService extends ChangeNotifier {
 
   void registerHandler(String kind, JobHandler handler) {
     _handlers[kind] = handler;
+  }
+
+  /// Выполняет зарегистрированный обработчик [kind] вне очереди (inline).
+  ///
+  /// Используется исполнителем пайплайнов для промежуточных шагов: создаётся
+  /// отдельный временный workspace `inline_<uuid>` в [tempFileManager], который
+  /// затирается в `finally` (включая случай ошибки или отмены). Прогресс и
+  /// журнал транслируются в [onProgress]/[onLog]. Запись в таблице `jobs` **не**
+  /// создаётся, чтобы не засорять историю и статистику, а воркеры очереди не
+  /// задействуются (ожидающие задания не блокируются). Ошибки обработчика и
+  /// [CancelledException] пробрасываются вызывающему.
+  Future<JobOutcome> runInline(
+    String kind,
+    Map<String, Object?> input, {
+    required CancellationToken cancel,
+    void Function(double fraction, {String? stage})? onProgress,
+    void Function(String level, String message)? onLog,
+    String? pipelineId,
+  }) async {
+    final handler = _handlers[kind];
+    if (handler == null) {
+      throw EngineException(
+        'Для задания «$kind» не зарегистрирован обработчик.',
+      );
+    }
+    final inlineId = 'inline_${uuid.v4()}';
+    final workspace = await tempFileManager.createJob(inlineId);
+    try {
+      cancel.throwIfCancelled();
+      final context = JobRunContext(
+        jobId: inlineId,
+        kind: kind,
+        input: input,
+        workspace: workspace,
+        cancel: cancel,
+        database: database,
+        tempFileManager: tempFileManager,
+        pipelineId: pipelineId,
+        onProgress: (fraction, {stage}) {
+          final clamped = fraction.isFinite
+              ? fraction.clamp(0.0, 1.0).toDouble()
+              : 0.0;
+          onProgress?.call(clamped, stage: stage);
+        },
+        onLog: (level, message) => onLog?.call(level, message),
+      );
+      final outcome = await handler(context);
+      cancel.throwIfCancelled();
+      return outcome;
+    } finally {
+      try {
+        await tempFileManager.wipeJob(workspace);
+      } on Object catch (error) {
+        AppLogger.warn(
+          'jobs',
+          'Не удалось зачистить temp inline-задания $inlineId: $error',
+        );
+      }
+    }
   }
 
   /// Помечает задания, прерванные завершением прошлого запуска, как failed.
@@ -360,6 +423,7 @@ class JobQueueService extends ChangeNotifier {
         tempFileManager: tempFileManager,
         onProgress: reportProgress,
         onLog: reportLog,
+        pipelineId: job.request.pipelineId,
       );
       token.throwIfCancelled();
       final outcome = await handler(context);

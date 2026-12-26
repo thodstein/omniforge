@@ -5,16 +5,16 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                      | Комментарий                                                              |
-| ---------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                | См. журнал ниже                                                          |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)        | См. чек-лист этапа 1                                                     |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)           | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)  | См. журнал и чек-лист этапа 3                                            |
-| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
-| 5. Конвертация, медиа, архивы                        | ✅ выполнено (903 Flutter + 103 Kotlin, CI green, build 13) | См. журнал и чек-лист этапа 5; LibreOffice runtime — `BLOCKED`           |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                  |                                                                          |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                  |                                                                          |
+| Этап                                                 | Статус                                                      | Комментарий                                                                                           |
+| ---------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                | См. журнал ниже                                                                                       |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)        | См. чек-лист этапа 1                                                                                  |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)           | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                                                   |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)  | См. журнал и чек-лист этапа 3                                                                         |
+| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED`                              |
+| 5. Конвертация, медиа, архивы                        | ✅ выполнено (903 Flutter + 103 Kotlin, CI green, build 13) | См. журнал и чек-лист этапа 5; LibreOffice runtime — `BLOCKED`                                        |
+| 6. Пайплайны, автоматизация, UX                      | ✅ выполнено (см. журнал и CI)                              | Конструктор графа, горячие папки, профиль `.omniforge-config.json`, Windows shell, Android FGS/плитка |
+| 7. Интеграция, стресс-тесты, релиз                   | ✅ выполнено (см. журнал и CI)                              | REST/WS API, CLI, Android Intents/ContentProvider, LAN Drop, Safe Preview, стресс-тесты, установщик   |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
@@ -170,17 +170,31 @@ doAngle/numThread`; work-loop stdin/stdout для пакетов (уточняе
 - **Архивы:** 7-Zip CLI (`7za.exe`) ZIP/7Z, AES-256, потоковая упаковка/распаковка, `ArchiveCorruptedException`;
   **whisper.cpp** — офлайн-транскрибация (TXT/SRT), **Mail Merge** XLSX→DOCX/PDF, **XLSX Diff**.
 
-### Этап 6 — пайплайны и автоматизация
+### Этап 6 — пайплайны и автоматизация (закрыт)
 
-- Визуальный конструктор графа (узлы-инструменты, условные ветвления, параметры), сохранение пресетов в Drift,
-  запуск через `JobQueueService`; watch-папки с debounce и `.omniforge.json`; контекстное меню Windows,
-  трей, фоновый сервис Android, drag-and-drop директорий, история/прогресс.
+- **Закрыт.** Визуальный конструктор графа (`PipelineCatalog` 32 операции, `PipelineValidator`, 5 шаблонов,
+  `PipelineExecutor` поверх `JobQueueService.runInline`, `output.save`/`output.manifest` → `.omniforge.json`),
+  сохранение пресетов в Drift schema v2 (`pipelines`, `watch_folders`), `pipeline.run`; горячие папки
+  (`WatchFolderService`: рекурсивный watcher, фильтр, debounce, игнор `destDir/.omniforge`, статусы/ошибки);
+  профиль `.omniforge-config.json` (`ProfileCodec` + `ProfileSection` в настройках); контекстное меню Windows
+  `HKCU\Software\Classes\*\shell\OmniForge` и трей; Android `ForegroundService` (`dataSync`) и Quick Settings Tile;
+  статистика задач; drag-and-drop каталогов в Dashboard; история/прогресс очереди. Локально: **1181**
+  Flutter-тест (2 stress-skip) + **154** Kotlin-теста, `flutter analyze` 0, guard 6/6, Windows release + установщик
+  Inno Setup (тихая установка/запуск/удаление), Android release split/universal. CI и релиз — см. «Журнал CI/CD»
+  ниже; интерактивный Windows-трей/меню и Android FGS/плитка на устройстве — `BLOCKED`.
 
-### Этап 7 — интеграция и релиз
+### Этап 7 — интеграция и релиз (закрыт)
 
-- Локальный REST + WebSocket (`shelf`, порт 48920 по умолчанию), `omniforge-cli --json`, Android Intents/
-  ContentProvider, Instant LAN Drop (QR), нагрузочные/стресс-тесты, финальные Windows ZIP/установщик и Android
-  release APK/AAB, проверка обновлений и релиз.
+- **Закрыт.** Локальный REST + WebSocket на `dart:io` (`LocalApiServer`, loopback/LAN + Bearer/`X-API-Token`, аудит,
+  `POST /jobs/{ocr,convert,pipeline,diff,redact,transcribe,mail-merge,verify-signature,merge,compress}`,
+  `/lan-drop/share`, `/events`), `ApiServerController`/`ApiSection`; CLI `omniforge-cli` (13 команд, `--json`,
+  коды 0–4, AOT exe через `tool/omniforge_cli_entry.dart`); Android Custom Intents и read-only ContentProvider
+  (`READ_RESULTS`, `health/jobs/presets/search`) с Dart-мостами; Instant LAN Drop (QR, TTL, лимит скачиваний);
+  Safe Preview (PDF/DOCX/EML/MSG); bootstrap (`--pipeline`, watch-папки, Windows tray/menu, API, Android FGS/Intents/
+  ContentProvider); стресс-тесты (10 000 файлов; PDF 1200 страниц при 300/600 DPI); Zero Telemetry аудит;
+  Windows ZIP + установщик Inno Setup; Android APK universal + `arm64-v8a`/`armeabi-v7a`/`x86_64`. Локально:
+  **1181** Flutter-тест (2 stress-skip; отдельный прогон stress — 2/2 PASS) + 154 Kotlin-теста, analyze 0,
+  guard 6/6, реальный CLI ↔ API E2E; Android runtime smoke — `BLOCKED`.
 
 ## Журнал
 
@@ -828,3 +842,233 @@ saveFileDHash`. `ru_text_normalizer.dart` (lower, `ё→е`, токены-пре
 - **Android:** чистый Dart (данные, кодировки, EPUB/FB2, почта, VCF/ICS, XLSX/Mail Merge, переименование) работает;
   sidecar-инструменты (LibreOffice/Pandoc/DjVuLibre/FFmpeg/7-Zip/Whisper) на Android недоступны — UI показывает
   баннеры; runtime на устройстве не проверялся.
+
+### 2026-12-27 — Этап 6. Пайплайны, автоматизация и системная интеграция (реализация)
+
+**Что реализовано**
+
+- **Каталог, модель и валидатор графа.** `lib/core/pipeline/pipeline_catalog.dart`: 32 операции пяти типов узлов
+  (`input`/`transform`/`intelligent`/`condition`/`output`), `PipelineParamSpec` (string/text/int/double/bool/enum,
+  default/min/max/required), `PipelineNodeTypes`, операции `input.files|directory`, `ocr.recognize|searchablePdf|
+tables|requisites`, `convert.file`, `text.encoding`, `image.toSize|resize|convert|preprocess|stripMetadata`,
+  `pdf.compress|toPdfA|redact|encrypt|sanitizeMetadata|linearize`, `archive.create|extract`,
+  `media.compress|extractAudio|normalize`, `speech.transcribe`, `condition.fileSize|extensionIn|nameMatches|
+variableEquals|hasTextLayer`, `output.save|manifest`. `PipelineGraph`/`PipelineNode`/`PipelineEdge` (JSON,
+  ветвления `true`/`false`), `PipelineValidator.validate` (дубли id, циклы/петли, достижимость, параметры, связи),
+  `PipelineTemplates.all` — 5 шаблонов (`ocr-searchable-pdf`, `pdf-compress-5mb`, `convert-to-pdfa`, `archive-zip`,
+  `transcribe-txt-srt`).
+- **Исполнитель и задание `pipeline.run`.** `PipelineExecutor` (`lib/core/pipeline/pipeline_executor.dart`):
+  последовательное исполнение узлов поверх `JobQueueService.runInline` (изолированный workspace + отмена +
+  прогресс/журнал дочернего обработчика), ветвления условий, `output.save` через `TempFileManager.commitFile`
+  (SHA-256 + атомарный перенос), `output.manifest` (sidecar `<файл>.omniforge.json`), `variables`/`extracted`
+  реквизиты, `stopOnError`, метрики. `lib/features/pipelines/pipeline_jobs.dart`:
+  `registerPipelineJobHandlers(queue, pdfEngine: ...)`; вход `pipelineId`/`graph`, `inputs`/`inputPaths`/`source`,
+  обязательный `outputDir`, `variables`, `baseDir`, `stopOnError`; ошибка одного входа не валит пакет, пока есть
+  успешные; `JobQueueService.runInline` добавлен в ядро очереди; `registerPipelineJobHandlers` подключён в
+  `jobQueueProvider`.
+- **Drift/БД.** `pipelines` и `watch_folders` (schema v2): `savePipeline`, `pipelineById`, `listPipelines`,
+  `deletePipeline`, `setPipelineFavorite`, `favoritePipelines(limit: 5)`, `upsertWatchFolder`, `listWatchFolders`,
+  `deleteWatchFolder`, `jobStatistics()` (`lib/core/jobs/job_statistics.dart` — done/failed/cancelled/queued/running,
+  вход/выход/экономия, средние длительность/скорость, success rate).
+- **UI пайплайнов и статистики.** `lib/features/pipelines/pipelines_screen.dart` (поиск, избранное, CRUD,
+  шаблоны, запуск), `pipeline_editor_screen.dart` (canvas с узлами/рёбрами `CustomPainter`, перетаскивание,
+  добавление/удаление узлов и связей с валидацией, инспектор параметров, «Проверить»/«Сохранить»/«Запустить»),
+  `pipeline_run_dialog.dart` (входы/каталог, `pipeline.run`, снекбар «Открыть задачи», `initialRunFiles`/
+  `initialRunOutputDir` для тестов), карточка «Пайплайны» в хабе; `JobStatsHeader` в «Задачах» с автообновлением;
+  l10n ru/en (~150 ключей).
+- **Горячие папки.** `lib/core/watch/watch_folder_service.dart` + `watch_folder_providers.dart`
+  (`watchFolderServiceProvider`): рекурсивный watcher, фильтр расширений, debounce/стабилизация размера
+  (`settleMs`), игнор `destDir` и `.omniforge`, постановка `pipeline.run` (`inputs:[path]`, `outputDir: destDir`,
+  `watchFolderId`), `lastEventAt`, статусы/ошибки правил, serial-очередь операций, `reload()`/`dispose()`.
+  `WatchFoldersSection`/`WatchFolderDialog` (CRUD, папки через FilePicker, dropdown пайплайна, фильтр, settleMs,
+  переключатель enabled, статусы/ошибки, reload; без правил сервис не стартует).
+- **Профиль `.omniforge-config.json`.** `lib/core/config/profile_codec.dart` (`format: omniforge-profile`,
+  `version: 1`, экспорт/импорт настроек с фильтром секретов/`ENC:`, пайплайнов, профилей сжатия, горячих папок;
+  атомарная запись; `ProfileImportResult` с предупреждениями; пропуск watch_folder с несуществующим pipeline).
+  `ProfileSection` (`lib/features/settings/profile_section.dart`): экспорт (`ProfileCodec.encodeProfile` +
+  `FilePicker.saveFile`, имя `omniforge-<timestamp>.omniforge-config.json`), импорт с подтверждением/лимитом 8 МБ/
+  сводкой/предупреждениями, инвалидация `settingsProvider`/`apiServerControllerProvider`, `reload()` горячих папок;
+  колбэки `saveFile`/`pickFile` для тестов; подключена в `SettingsScreen`.
+- **Windows.** `windows/runner/shell_integration.{h,cpp}` + `flutter_window`/`CMakeLists.txt` (сборка `/W4 /WX`):
+  запись `HKCU\Software\Classes\*\shell\OmniForge` (каскад, `--pipeline "<id>" "%1"`, топ-5 избранных,
+  `SHChangeNotify`), трей (иконка/меню «Показать/Выйти», сворачивание в трей по настройке); канал
+  `com.thodstein.omniforge/windows_shell`; Dart `lib/platform/windows_shell.dart` (`WindowsShell`,
+  `PipelineMenuItem`, `WindowsShellException`); `IntegrationSection` (тумблеры контекстного меню/трея, настройки
+  `integration.contextMenu`/`integration.tray`, «Обновить меню из избранного», русские ошибки); восстановление в
+  `IntegrationBootstrap` при старте только при сохранённых `true`.
+- **Android.** `ForegroundService.kt` (`dataSync`, `startForeground`/`start`/`update`/`stop`, уведомление),
+  `NotificationState.kt`, `ScannerTileService.kt` (QS Tile «Сканер OCR», `OPEN_SCANNER`),
+  `lib/platform/android_foreground_service.dart` (канал `com.thodstein.omniforge/foreground`, `openScanner`),
+  `MainActivity`/`AndroidManifest.xml` (FGS permissions/services, tile), sync очереди в bootstrap; 8 JVM-тестов
+  (`NotificationStateTest` и др.).
+- **Документация/память:** `ARCHITECTURE.md` §13, этот журнал, `README.md`, факты в `docs/AGENTS-MEMORY.md`.
+
+**Проверки этапа 6 (локально, 2026-12-27)**
+
+| Проверка                | Команда                                                                                           | Результат                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Форматирование Dart     | `dart format --output=none --set-exit-if-changed lib test bin tool`                               | PASS (313 файлов, 0 changed)                                                                           |
+| Статический анализ      | `flutter analyze --no-pub`                                                                        | PASS (No issues found)                                                                                 |
+| Flutter-тесты           | `flutter test --no-pub`                                                                           | PASS (1181 passed, 2 skipped — stress-тесты)                                                           |
+| Ядро пайплайнов         | `flutter test --no-pub test/core/pipeline_*_test.dart`                                            | PASS (каталог/валидатор/БД/исполнитель/inline/шаблоны — 48 тестов H)                                   |
+| Горячие папки + профиль | `test/core/watch_folder_service_test.dart`, `profile_codec_test.dart`                             | PASS (19 тестов I: watcher/debounce/игнор destDir/reload; экспорт/импорт/секреты/FK)                   |
+| UI пайплайнов/настроек  | `test/widget/{pipelines,watch_folders,settings_integration,jobs_stats,profile_section}_test.dart` | PASS (конструктор, CRUD/запуск, watch CRUD, Windows-канал с mocked MethodChannel, статистика, профиль) |
+| Windows shell/трей      | `test/platform/windows_shell_test.dart`                                                           | PASS (21)                                                                                              |
+| Android FGS             | `test/platform/android_foreground_service_test.dart`                                              | PASS (14 Dart) + 8 Kotlin JVM                                                                          |
+| Kotlin JVM-тесты        | `gradlew :app:testDebugUnitTest`                                                                  | PASS (**154/154**, 16 suites, 0 ошибок)                                                                |
+| Guard-проверки          | `node scripts/of-guard.mjs all`                                                                   | PASS (6/6)                                                                                             |
+| Синтаксис плагинов      | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                   | PASS                                                                                                   |
+| Windows release         | `flutter build windows --release --no-pub`                                                        | PASS (exe 222 208 Б; 23 файла, 46 080 456 Б; процесс жив после запуска 8 с)                            |
+| Установщик Inno Setup   | `ISCC.exe` + `/VERYSILENT` установка/запуск/удаление                                              | PASS (см. этап 7: сборка, установка, CLI `--version`, запуск, удаление)                                |
+
+**Чек-лист этапа 6 (SPEC §7 Этап 6 + §5)**
+
+| Критерий                                                                                    | Статус         | Доказательство                                                                                                                                              |
+| ------------------------------------------------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Графический конструктор пайплайнов (узлы, ветвления/условия, параметры, сохранение, запуск) | PASS           | `pipeline_catalog_test`/`pipeline_validator_test`/`pipeline_executor_test`/`pipeline_database_test`, `pipelines_test` (редактор/запуск)                     |
+| Сохранение пресетов в Drift и запуск через `JobQueueService` (`pipeline.run`, `runInline`)  | PASS           | `pipeline_inline_test`, `pipeline_database_test`, `pipelines_test`, `lib/features/pipelines/pipeline_jobs.dart`                                             |
+| Watch Folders: debounce, фильтр, автоматический запуск и `.omniforge.json`                  | PASS           | `watch_folder_service_test.dart`, `watch_folders_test.dart`, `output.manifest` в `pipeline_executor`/каталоге                                               |
+| Многопоточная очередь с изоляцией ошибок и прогрессом                                       | PASS           | `JobQueueService` (Stage 1/2) + `runInline`, ошибки по входам в `pipeline_executor_test`, `JobStatsHeader`/`jobs_stats_test`                                |
+| Windows: контекстное меню HKCU (топ-5 избранных) и сворачивание в трей                      | PASS / BLOCKED | `windows_shell_test` (mock-канал, HKCU/топ-5/ошибки), `settings_integration_test`, Windows release PASS; интерактивная проверка Проводника/трея — `BLOCKED` |
+| Android: Foreground Service и Quick Settings Tile                                           | PASS / BLOCKED | `android_foreground_service_test` (14), `NotificationStateTest` + Kotlin-тесты 154/154, merged manifest/компиляция; runtime на устройстве — `BLOCKED`       |
+| Профиль `.omniforge-config.json` (экспорт/импорт без секретов)                              | PASS           | `profile_codec_test` (9), `profile_section_test` (4), UI в настройках                                                                                       |
+
+**Ограничения этапа 6**
+
+- Пайплайны исполняют узлы последовательно для каждого входа; мультифайловые операции (`pdf.merge`,
+  `spreadsheet.merge`, `image.stitch`, `spreadsheet.mailMerge`) в граф не включены; параллельные ветви одного
+  графа не выполняются одновременно.
+- Позиции узлов на canvas локальны для редактора; drag мышью реализован, но не автоматизирован в тестах;
+  FilePicker-диалоги в widget-тестах не вызываются (пути подставляются/вводятся вручную).
+- Windows: single-instance mutex нет; drag-and-drop на иконку трея и Win11 top-меню не реализованы;
+  интерактивная работа контекстного меню/трея в Проводнике не проверялась (`BLOCKED`), проверены mock-канал,
+  запись/очистка логики и сборка runner.
+- Android: FGS-уведомление, плитка Quick Settings, синхронизация очереди и канал `openScanner` проверены
+  JVM/Dart-тестами и компиляцией; runtime на устройстве/эмуляторе — `BLOCKED`.
+- `WatchFolderService` опирается на `Directory.watch`; сетевые/экзотические ФС могут терять события (помогает
+  `reload()`), debounce по размеру/времени не гарантирует целостность файла, который пишется очень медленно
+  дольше `settleMs`.
+- Профиль не переносит секреты, токен API, PIN, защищённые карточки, журналы, кэши; шаблоны переименования не
+  хранятся в БД отдельными сущностями (остаются полем формы).
+
+### 2026-12-27 — Этап 7. Интеграционный слой, стресс-тесты и релиз (реализация)
+
+**Что реализовано**
+
+- **REST/WebSocket API.** `lib/integration/api/{api_config,api_models,local_api_server}.dart` на `dart:io`
+  (`HttpServer`/`WebSocketTransformer`, без внешних зависимостей): loopback `127.0.0.1:48920`, LAN-режим
+  `0.0.0.0` только с непустым токеном, `Authorization: Bearer`/`X-API-Token`, health открыт, аудит в
+  `audit_logs`, лимит тела 1 МиБ, `PathGuard` при `allowedRoots`. Эндпоинты: `GET /health`, `/presets`, `/search`,
+  `/jobs/<id>`; `POST /jobs/ocr`, `/convert`, `/pipeline/<id|name>`, `/diff`, `/redact`, `/transcribe`,
+  `/mail-merge`, `/verify-signature`, `/merge` (`pdf.merge`), `/compress` (`pdf.compress`, пресеты
+  `screen|office|ebook|print|prepress`, `max_size_bytes`/`target_size_kb`, `jpeg_quality`, `dpi`,
+  `bitonal_optimize`, `linearize`), `/lan-drop/share`; `WS /events`. 42 теста `api_local_api_server_test` +
+  `api_extra_jobs_test` (2: merge/compress).
+- **Контроллер и настройки API.** `ApiServerController`/`apiServerControllerProvider`
+  (`lib/integration/api/api_providers.dart`): настройки `api.enabled`/`api.allowLan`/`api.port`, токен в `KeyStore`
+  (`omniforge.api.token`, генерация `generateApiToken()` при отсутствии, никогда не логируется), последовательный
+  перезапуск/остановка, ошибки bind в состоянии, `lanDropShareHandler`, `onDispose → stop()`. `ApiSection`
+  (`lib/features/settings/api_section.dart`): статус/адреса/порт/переключатели/токен (SelectableText,
+  копирование, регенерация с подтверждением)/обновление/предупреждение об отсутствии TLS; 2 widget-теста с
+  реальным bind/занятым портом/регенерацией.
+- **CLI.** `lib/integration/cli/{omniforge_cli,cli_api_client,cli_size_parser}.dart` + `bin/omniforge_cli.dart` +
+  `tool/omniforge_cli_entry.dart`: команды `health`, `search`, `ocr`, `convert`, `compress`, `merge`, `pipeline`,
+  `transcribe`, `diff`, `redact`, `mail-merge`, `verify-signature` (`verify-sig`); флаги `--json`, `--api-url`/
+  `OMNIFORGE_API_URL`, `--token`/`OMNIFORGE_API_TOKEN`, `--async`, `--timeout`, `--help`, `--version`; коды 0/1/2/3/4;
+  токен не выводится, LAN-URL без токена отклоняется; AOT-сборка через `tool/omniforge_cli_entry.dart` (обход
+  build hooks `sqlite3`/`objective_c` в `bin/`): `build/omniforge-cli.exe` **7 038 464 Б**, `--version`/`--help`
+  exit 0. 35 CLI-тестов + сквозной `cli_real_api_e2e_test` (3).
+- **Android Custom Intents и ContentProvider.** `MainActivity.kt` (каналы `external` и `provider`, копирование
+  `content://` в `cache/external_inbox`, очистка), `ExternalIntentParser.kt`, `MiniJson.kt`,
+  `ProviderContract.kt`, `ProviderCursorMapper.kt`, `OmniForgeContentProvider.kt` (read-only, permission
+  `READ_RESULTS`, `health/jobs/jobs/<id>/presets/search`), манифест (intent-filter
+  `RUN_PIPELINE`/`CONVERT`/`OCR`, provider, permission); Dart-обёртки `AndroidExternalIntents`/
+  `AndroidContentProviderBridge`; обработка в `IntegrationBootstrap` (`dispatchExternalIntent`,
+  `handleContentProviderQuery`/`buildProviderRows`); 43 JVM-теста Q + 24 Dart-теста; merged manifest проверен.
+- **LAN Drop и Safe Preview.** `lib/integration/lan_drop/lan_drop_service.dart` (случайный токен ≥256 бит, TTL по
+  умолчанию 10 мин, лимит скачиваний 1, `/d/<token>`, `/s/<token>`, отмена/истечение, локальный HTTP-сервер) и
+  `lib/features/lan_drop/lan_drop_dialog.dart` (URL-ы, QR `QrCodec.encodePng`, копирование, отмена при закрытии;
+  кнопка в «Задачах» для `done`-задач с выходами). `lib/core/preview/safe_preview_service.dart` +
+  `SafePreviewScreen` (PDF-страницы через `PdfEngine`, DOCX ZIP/XML, EML/MSG парсеры, предупреждения/вложения,
+  без выполнения макросов/ссылок/сети); карточка «Безопасный просмотр» в хабе.
+- **Bootstrap/запуск.** `lib/features/integration/app_bootstrap.dart`: `parseStartupArgs` (`--pipeline <id|name>`,
+  `--out-dir`, позиционные файлы; Windows runner передаёт `main(List<String> args)`), `dispatchStartupPipeline`,
+  `dispatchExternalIntent`, `buildProviderRows`/`handleContentProviderQuery`, `IntegrationBootstrap` вокруг
+  `AppShell` в `app.dart`; изолированные шаги (startup args, горячие папки, Windows tray/menu, API если
+  `api.enabled=true`, Android FGS sync + `openScanner` → `ScannerScreen`, внешние Intents, ContentProvider-мост);
+  ошибки только в `AppLogger`; освобождение подписок/сервисов.
+- **Стресс-тесты и аудит.** `test/stress/stress_test.dart` (10 000 файлов и PDF 1200 страниц; запуск
+  `OMNIFORGE_STRESS=1 flutter test --no-pub test/stress/stress_test.dart`, иначе skip);
+  `test/security/offline_zero_telemetry_audit_test.dart` (5 тестов: зависимости, сетевые клиенты, хосты, домены
+  телеметрии, AndroidManifest); чистый след — `temp_file_manager_test.dart` (затирание + удаление, `sweepStale`).
+- **Сборки/релиз.** Windows ZIP + установщик Inno Setup `installer/omniforge.iss` (per-user, без UAC, русский
+  язык, `lzma2/max`, ярлыки, uninstall); шаги CI: `Build omniforge-cli.exe`, `Ensure Inno Setup`,
+  `Build Windows installer (Inno Setup)`, копирование `x86_64` APK; `scripts/generate_update_manifest.mjs`
+  дополняет `SHA256SUMS.txt` установщиком и x86_64 APK (вне манифеста автообновления). Локально: `OmniForge-setup-0.1.0.exe`
+  **17 625 425 Б** (сборка после финального кода), тихая установка (`/VERYSILENT`), запуск
+  `omniforge.exe`/`omniforge-cli.exe --version`, тихое удаление (`unins000.exe`) — PASS.
+- **Документация/память:** `ARCHITECTURE.md` §14, `README.md`, этот журнал, `docs/AGENTS-MEMORY.md`.
+
+**Проверки этапа 7 (локально, 2026-12-27)**
+
+| Проверка                   | Команда                                                                                                                        | Результат                                                                                                                                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование Dart        | `dart format --output=none --set-exit-if-changed lib test bin tool`                                                            | PASS (313 файлов, 0 changed)                                                                                                                                                                                  |
+| Статический анализ         | `flutter analyze --no-pub`                                                                                                     | PASS (No issues found)                                                                                                                                                                                        |
+| Flutter-тесты              | `flutter test --no-pub`                                                                                                        | PASS (**1181 passed, 2 skipped** — stress; ~4 мин)                                                                                                                                                            |
+| API                        | `flutter test --no-pub test/integration/api_*_test.dart`                                                                       | PASS (config/сервер/merge/compress)                                                                                                                                                                           |
+| CLI                        | `flutter test --no-pub test/integration/cli_*_test.dart`                                                                       | PASS (35 + 3 E2E против реального `LocalApiServer`)                                                                                                                                                           |
+| Android Intents/Provider   | `flutter test --no-pub test/platform/android_{external_intents,content_provider}_test.dart` + `gradlew :app:testDebugUnitTest` | PASS (24 Dart; 43 JVM Q; всего Kotlin **154/154**)                                                                                                                                                            |
+| Safe Preview / LAN Drop    | `test/core/preview_safe_preview_service_test.dart`, `test/widget/{safe_preview,lan_drop}_test.dart`                            | PASS (14 + 5 + 4)                                                                                                                                                                                             |
+| Bootstrap                  | `test/features/integration/app_bootstrap_test.dart`                                                                            | PASS (14: startup args, external intents, provider rows, dispatch)                                                                                                                                            |
+| Настройки API / профиль    | `test/widget/{api_settings,profile_section}_test.dart`                                                                         | PASS (2 + 4; реальный bind/порт/токен; экспорт/импорт/ошибки/предупреждения)                                                                                                                                  |
+| Zero Telemetry аудит       | `flutter test --no-pub test/security/offline_zero_telemetry_audit_test.dart`                                                   | PASS (5/5)                                                                                                                                                                                                    |
+| Стресс 10 000 файлов       | `OMNIFORGE_STRESS=1 flutter test --no-pub test/stress/stress_test.dart`                                                        | PASS: создание 2 238 мс, постановка 9 646 мс, обработка 31 714 мс (~315 файлов/с), 10 000 done / 0 ошибок, RSS 215→265 МБ, temp пуст                                                                          |
+| Стресс PDF 1200 стр.       | то же                                                                                                                          | PASS: PDF 852 КБ, `info` 78 мс, `pageGeometries` 42 мс, рендер стр. 1 300/600 DPI 165/578 мс, `extractText` последней стр. (1200), RSS 289→290 МБ; все 1200 стр. не рендерились (только метаданные/геометрии) |
+| Guard / плагины / Prettier | `node scripts/of-guard.mjs all`, `plugin-syntax-check.cjs`, `prettier@3 --check …`                                             | PASS (6/6; см. ниже)                                                                                                                                                                                          |
+| Windows release            | `flutter build windows --release --no-pub --build-name=0.1.0 --build-number=14`                                                | PASS (exe 222 208 Б, 23 файла, 46 080 456 Б; запуск — жив 8 с)                                                                                                                                                |
+| Установщик Inno Setup      | `ISCC.exe` → `OmniForge-setup-0.1.0.exe`; `/VERYSILENT` install → launch → `unins000.exe`                                      | PASS (17 625 425 Б; install exit 0, CLI `omniforge-cli 0.1.0`, app жив 6 с, uninstall exit 0, каталог удалён)                                                                                                 |
+| Android release split      | `flutter build apk --release --no-pub --split-per-abi`                                                                         | PASS (570,2 с: armeabi-v7a 91 814 396 Б, arm64-v8a 103 776 130 Б, x86_64 114 900 855 Б)                                                                                                                       |
+| Android release universal  | `flutter build apk --release --no-pub`                                                                                         | PASS (259,3 с: 239 224 093 Б)                                                                                                                                                                                 |
+| CLI AOT                    | `dart compile exe tool/omniforge_cli_entry.dart -o build/omniforge-cli.exe`                                                    | PASS (7 038 464 Б; `--version`/`--help` exit 0, 44 строки справки)                                                                                                                                            |
+| CI GitHub Actions          | `.github/workflows/build.yml` (guards + flutter + android + windows + publish)                                                 | см. «Журнал CI/CD» ниже (обновляется после пуша)                                                                                                                                                              |
+
+**Чек-лист этапа 7 (SPEC §7 Этап 7 + §5)**
+
+| Критерий                                                                | Статус         | Доказательство                                                                                                                                                                     |
+| ----------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local REST API (HTTP) и WebSocket на Windows, loopback/LAN-токен, аудит | PASS           | `api_local_api_server_test` (42), `api_extra_jobs_test` (2), `cli_real_api_e2e_test` (3); `LocalApiServer`/`ApiServerController`; `api_settings_test` (2)                          |
+| CLI `--json` с выполнением сохранённых пресетов                         | PASS           | `cli_omniforge_cli_test` (33) + `cli_size_parser_test` (2), `cli_real_api_e2e_test` (3), AOT exe собран; `pipeline --preset id\|name`, коды 0–4                                    |
+| Android Custom Intents (`RUN_PIPELINE`/`CONVERT`/`OCR`)                 | PASS / BLOCKED | `ExternalIntentParserTest` (16 JVM), `android_external_intents_test` (13 Dart), `app_bootstrap_test`, merged manifest/compile; межпроцессный smoke на устройстве — `BLOCKED`       |
+| Android read-only ContentProvider (`READ_RESULTS`)                      | PASS / BLOCKED | `ProviderContractTest` (11), `ProviderCursorMapperTest` (16), `android_content_provider_test` (11), `handleContentProviderQuery` tests; binder/device smoke — `BLOCKED`            |
+| Instant LAN Drop (QR, TTL, лимит скачиваний)                            | PASS           | `lan_drop_service_test` (часть 22 M), `lan_drop_test` (4), `api_local_api_server_test` (`/lan-drop/share`), QR `QrCodec.encodePng`                                                 |
+| Safe Preview (PDF/DOCX/EML/MSG, без выполнения макросов/ссылок/сети)    | PASS           | `preview_safe_preview_service_test` (14), `safe_preview_test` (5), карточка хаба и l10n                                                                                            |
+| Нагрузочное стресс-тестирование 10 000+ файлов                          | PASS           | `stress_test.dart` (10 000 файлов, 0 ошибок, temp пуст, RSS 265 МБ)                                                                                                                |
+| Стресс PDF 1000+ страниц 300–600 DPI с мониторингом памяти              | PASS           | `stress_test.dart` (PDF 1200 стр., info/geometries всех страниц, рендер стр. 1 в 300/600 DPI, текст стр. 1200; RSS ~290 МБ)                                                        |
+| Аудит безопасности: «Чистый след» и Zero Telemetry                      | PASS           | `temp_file_manager_test` (затирание/удаление, `sweepStale`), `offline_zero_telemetry_audit_test` (5/5), guard secrets/no-python/stubs 6/6                                          |
+| Релиз Windows: Portable ZIP + автономный установщик (Inno Setup)        | PASS / CI      | Локально ZIP-упаковка воспроизведена (staging + Compress-Archive в CI), установщик собран/проверен (тихая установка/запуск/удаление); финальная сборка ZIP+setup и публикация — CI |
+| Релиз Android: APK universal + arm64-v8a, armeabi-v7a, x86_64           | PASS / CI      | Локально собраны все 4 APK (размеры выше); CI копирует все split APK и проверяет `apksigner verify`; AAB не собирается (не требуется SPEC)                                         |
+| Проверка обновлений и релиз                                             | PASS / CI      | Существующий механизм кнопки «Проверить обновления» (Stage 1, docs/08_UPDATES.md); манифест/онлайн-релиз обновляются CI после пуша — см. «Журнал CI/CD»                            |
+
+**Ограничения этапа 7**
+
+- **Android runtime smoke — `BLOCKED`:** реальные межпроцессные Intents/ContentProvider через binder, FGS-уведомление
+  и плитка Quick Settings, LAN Drop-скачивание с телефона на устройстве/эмуляторе не проверялись (только
+  JVM/Dart-тесты, merged manifest, компиляция и сборка APK).
+- **Windows интерактив — `BLOCKED`:** контекстное меню Проводника и иконка трея проверены unit/mock-тестами,
+  сборкой runner и запуском приложения, но без ручного клика в Проводнике/трее; single-instance нет.
+- **API/LAN Drop без TLS:** осознанно для доверенной локальной сети; LAN-режим слушает `0.0.0.0` с Bearer-токеном,
+  LAN Drop — одноразовые ссылки с TTL/лимитом без шифрования. `shelf` не добавлялся — сервер на `dart:io`
+  (`HttpServer`/`WebSocketTransformer`) с сопоставимым контрактом эндпоинтов/ошибок.
+- **CLI:** требует запущенный локальный API приложения; AOT-сборка идёт через `tool/omniforge_cli_entry.dart`
+  (обёртка над `bin/omniforge_cli.dart`); `verify-signature` с `valid:false` — успешный результат проверки (exit 0);
+  справка `--help --json` остаётся текстовой.
+- **Установщик:** per-user установка без UAC; по умолчанию в CI `bundle_engines=false` — движки/модели в
+  установщик и ZIP попадают только при `bundle_engines=true` (скачивание ~500 МБ + модели Whisper вручную);
+  интерактивная установка мышью не проверялась (проверен `/VERYSILENT`).
+- **Стресс-тест PDF:** проверяет метаданные/геометрию всех 1200 страниц, рендер первой страницы в 300/600 DPI и
+  извлечение текста последней страницы; полный рендер всех 1200 страниц не выполнялся (время/память).
+- **CLI/UI-тесты с реальными сокетами:** занимают эфемерный порт loopback (`port: 0`), в CI на Linux могут иметь
+  другую скорость; в `test/` по умолчанию 2 stress-теста пропускаются (нужен `OMNIFORGE_STRESS=1`).
+- **AAB** не собирается: SPEC §7 Этап 7 п.4 требует APK-архитектуры; universal APK используется автообновлением,
+  split APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`) — для ручной установки.

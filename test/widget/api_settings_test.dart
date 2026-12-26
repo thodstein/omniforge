@@ -1,0 +1,513 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/app_version.dart';
+import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/process/temp_file_manager.dart';
+import 'package:omniforge/core/providers.dart';
+import 'package:omniforge/core/security/auth_service.dart';
+import 'package:omniforge/core/storage/app_database.dart';
+import 'package:omniforge/core/storage/app_paths.dart';
+import 'package:omniforge/core/storage/key_store.dart';
+import 'package:omniforge/features/settings/api_section.dart';
+import 'package:omniforge/integration/api/api_providers.dart';
+import 'package:path/path.dart' as p;
+
+class _FakeBiometrics implements BiometricAuthenticator {
+  const _FakeBiometrics();
+
+  @override
+  Future<BiometricAvailability> availability() async =>
+      const BiometricAvailability.unsupported();
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
+}
+
+class _ApiHarness {
+  _ApiHarness({
+    required this.sandbox,
+    required this.db,
+    required this.keyStore,
+    required this.tempManager,
+    required this.queue,
+    required this.paths,
+    required this.auth,
+  });
+
+  final Directory sandbox;
+  final AppDatabase db;
+  final InMemoryKeyStore keyStore;
+  final TempFileManager tempManager;
+  final JobQueueService queue;
+  final AppPaths paths;
+  final AuthService auth;
+  bool _disposed = false;
+
+  static Future<_ApiHarness> create() async {
+    final sandbox = await Directory.systemTemp.createTemp('omniforge_api_ui_');
+    final db = AppDatabase.memory();
+    final keyStore = InMemoryKeyStore();
+    final tempManager = TempFileManager(
+      Directory(p.join(sandbox.path, 'temp')),
+    );
+    final queue = JobQueueService(
+      database: db,
+      tempFileManager: tempManager,
+      maxConcurrent: 1,
+    );
+    final paths = AppPaths.create(
+      dataDir: Directory(p.join(sandbox.path, 'data')),
+      systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+    );
+    await paths.ensureDirectories();
+    final auth = AuthService(
+      keyStore: keyStore,
+      biometrics: const _FakeBiometrics(),
+    );
+    return _ApiHarness(
+      sandbox: sandbox,
+      db: db,
+      keyStore: keyStore,
+      tempManager: tempManager,
+      queue: queue,
+      paths: paths,
+      auth: auth,
+    );
+  }
+
+  Widget app() {
+    return ProviderScope(
+      overrides: [
+        appPathsProvider.overrideWithValue(paths),
+        keyStoreProvider.overrideWithValue(keyStore),
+        authServiceProvider.overrideWithValue(auth),
+        databaseProvider.overrideWith((ref) async => db),
+        tempFileManagerProvider.overrideWithValue(tempManager),
+        jobQueueProvider.overrideWith((ref) async => queue),
+        currentVersionProvider.overrideWithValue(
+          const AppVersion(1, 2, 3, build: 4),
+        ),
+      ],
+      child: MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: const Scaffold(
+          body: SingleChildScrollView(
+            padding: EdgeInsets.all(16),
+            child: ApiSection(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> dispose(WidgetTester tester) async {
+    if (_disposed) return;
+    _disposed = true;
+    if (find.byType(ScaffoldMessenger).evaluate().isNotEmpty) {
+      for (final state in tester.stateList<ScaffoldMessengerState>(
+        find.byType(ScaffoldMessenger),
+      )) {
+        if (state.mounted) state.removeCurrentSnackBar();
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    });
+    await tester.pump(const Duration(milliseconds: 30));
+    queue.dispose();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await db.close();
+      if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+    });
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+void _setSurface(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+Future<void> _waitFor(
+  WidgetTester tester,
+  bool Function() predicate, {
+  String reason = 'условие не выполнилось',
+  int attempts = 300,
+}) async {
+  for (var i = 0; i < attempts; i++) {
+    if (predicate()) return;
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 8));
+    });
+    await tester.pump(const Duration(milliseconds: 4));
+  }
+  fail(reason);
+}
+
+Future<void> _waitForState(
+  WidgetTester tester,
+  _ApiHarness h,
+  bool Function(ApiServerState state) predicate, {
+  String reason = 'состояние API не изменилось',
+  int attempts = 300,
+}) async {
+  await _waitFor(
+    tester,
+    () {
+      final state = _readState(tester, h);
+      return state != null && predicate(state);
+    },
+    reason: reason,
+    attempts: attempts,
+  );
+}
+
+ApiServerState? _readState(WidgetTester tester, _ApiHarness h) {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(ApiSection)),
+  );
+  return container.read(apiServerControllerProvider).asData?.value;
+}
+
+Future<ApiServerState> _awaitState(WidgetTester tester, _ApiHarness h) async {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(ApiSection)),
+  );
+  final state = await tester.runAsync(
+    () => container.read(apiServerControllerProvider.future),
+  );
+  return state!;
+}
+
+Future<void> _tapAsync(
+  WidgetTester tester,
+  Finder finder, {
+  int delayMs = 70,
+}) async {
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.runAsync(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await tester.tap(finder);
+    await Future<void>.delayed(Duration(milliseconds: delayMs));
+  });
+  await tester.pump();
+}
+
+Future<void> _dismissSnackBar(WidgetTester tester) async {
+  if (find.byType(ScaffoldMessenger).evaluate().isNotEmpty) {
+    for (final state in tester.stateList<ScaffoldMessengerState>(
+      find.byType(ScaffoldMessenger),
+    )) {
+      if (state.mounted) state.removeCurrentSnackBar();
+    }
+  }
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump(const Duration(seconds: 5));
+  await tester.pump(const Duration(milliseconds: 50));
+}
+
+Future<int> _freePort() async {
+  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}
+
+Future<bool> _canBind(int port) async {
+  try {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+    await socket.close();
+    return true;
+  } on SocketException {
+    return false;
+  }
+}
+
+bool _hasSelectable(String value) {
+  return find
+      .byWidgetPredicate(
+        (widget) => widget is SelectableText && (widget.data ?? '') == value,
+      )
+      .evaluate()
+      .isNotEmpty;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'Локальный API: запуск, адреса, токен, LAN-режим и регенерация токена',
+    (tester) async {
+      _setSurface(tester, const Size(430, 2600));
+      final h = (await tester.runAsync(_ApiHarness.create))!;
+      addTearDown(() async {
+        await h.dispose(tester);
+      });
+      final port = (await tester.runAsync(_freePort))!;
+      await tester.runAsync(() async {
+        await h.db.setSetting(ApiSettingKeys.port, '$port');
+        await h.db.setSetting(ApiSettingKeys.enabled, 'true');
+      });
+
+      await tester.pumpWidget(h.app());
+      await _waitFor(
+        tester,
+        () => _hasSelectable('http://127.0.0.1:$port'),
+        reason: 'адрес локального API не появился',
+      );
+      expect(find.textContaining('Запущен'), findsOneWidget);
+
+      final initial = await _awaitState(tester, h);
+      expect(initial.enabled, isTrue);
+      expect(initial.running, isTrue);
+      expect(initial.port, port);
+      expect(initial.loopbackUrl, 'http://127.0.0.1:$port');
+      expect(initial.token.length, greaterThanOrEqualTo(64));
+      expect(_hasSelectable(initial.token), isTrue);
+      final storedToken = await tester.runAsync(
+        () => h.keyStore.read(ApiSettingKeys.token),
+      );
+      expect(storedToken, initial.token);
+
+      // LAN-режим: предупреждение, сохранение настройки, сервер перезапущен.
+      await _tapAsync(
+        tester,
+        find.text('Разрешить доступ из локальной сети (LAN)'),
+      );
+      await _waitFor(
+        tester,
+        () =>
+            find.textContaining('Внимание: в LAN-режиме').evaluate().isNotEmpty,
+        reason: 'предупреждение LAN не появилось',
+      );
+      await _waitForState(
+        tester,
+        h,
+        (state) => state.allowLan && state.running,
+        reason: 'LAN-режим не применился',
+      );
+      final lanState = await _awaitState(tester, h);
+      expect(lanState.allowLan, isTrue);
+      expect(lanState.running, isTrue);
+      expect(lanState.token, initial.token);
+      expect(
+        await tester.runAsync(() => h.db.getSetting(ApiSettingKeys.allowLan)),
+        'true',
+      );
+      await _dismissSnackBar(tester);
+
+      // Регенерация токена: подтверждение, новый токен в KeyStore и UI.
+      final oldToken = lanState.token;
+      await _tapAsync(tester, find.text('Регенерировать токен'));
+      await _waitFor(
+        tester,
+        () => find.text('Регенерировать токен доступа?').evaluate().isNotEmpty,
+        reason: 'диалог подтверждения не открылся',
+      );
+      await _tapAsync(tester, find.text('Регенерировать'));
+      await _waitForState(
+        tester,
+        h,
+        (state) => state.token != oldToken && state.running,
+        reason: 'токен не обновился',
+      );
+      final regenerated = await _awaitState(tester, h);
+      expect(regenerated.token, isNot(oldToken));
+      expect(regenerated.token.length, greaterThanOrEqualTo(64));
+      expect(regenerated.allowLan, isTrue);
+      expect(
+        await tester.runAsync(() => h.keyStore.read(ApiSettingKeys.token)),
+        regenerated.token,
+      );
+      await _waitFor(
+        tester,
+        () => _hasSelectable(regenerated.token),
+        reason: 'новый токен не отображён',
+      );
+      expect(_hasSelectable(oldToken), isFalse);
+      await _dismissSnackBar(tester);
+
+      // Неверный порт: ошибка валидации, настройка не меняется.
+      await tester.enterText(find.byKey(const Key('api-port-field')), '80');
+      await tester.pump();
+      await _tapAsync(tester, find.text('Применить и перезапустить'));
+      await _waitFor(
+        tester,
+        () => find
+            .text('Порт должен быть целым числом от 1024 до 65535.')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'ошибка валидации порта не показана',
+      );
+      final afterInvalid = await _awaitState(tester, h);
+      expect(afterInvalid.port, port);
+      expect(afterInvalid.running, isTrue);
+      expect(
+        await tester.runAsync(() => h.db.getSetting(ApiSettingKeys.port)),
+        '$port',
+      );
+      await _dismissSnackBar(tester);
+
+      // Остановка: выключение сервера, статус «Остановлен», порт свободен.
+      await tester.enterText(find.byKey(const Key('api-port-field')), '$port');
+      await tester.pump();
+      await _tapAsync(tester, find.text('Запускать локальный API'));
+      await _waitForState(
+        tester,
+        h,
+        (state) => !state.enabled && !state.running,
+        reason: 'сервер не остановился',
+      );
+      expect(
+        await tester.runAsync(() => h.db.getSetting(ApiSettingKeys.enabled)),
+        'false',
+      );
+      await _waitFor(
+        tester,
+        () => find.textContaining('Остановлен').evaluate().isNotEmpty,
+        reason: 'статус «Остановлен» не показан',
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .byWidgetPredicate(
+              (widget) =>
+                  widget is SelectableText &&
+                  (widget.data ?? '').contains('http://127.0.0.1:$port'),
+            )
+            .evaluate()
+            .isEmpty,
+        reason: 'адрес остановленного API остался на экране',
+      );
+      await _dismissSnackBar(tester);
+      var freed = false;
+      for (var i = 0; i < 60 && !freed; i++) {
+        freed = await tester.runAsync(() => _canBind(port)) ?? false;
+        if (!freed) {
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          });
+          await tester.pump();
+        }
+      }
+      expect(freed, isTrue, reason: 'порт не освободился после остановки');
+      await h.dispose(tester);
+    },
+  );
+
+  testWidgets(
+    'Локальный API: занятый порт показывает ошибку, смена порта перезапускает сервер',
+    (tester) async {
+      _setSurface(tester, const Size(430, 2600));
+      final h = (await tester.runAsync(_ApiHarness.create))!;
+      addTearDown(() async {
+        await h.dispose(tester);
+      });
+      final freePort = (await tester.runAsync(_freePort))!;
+      final blocker = (await tester.runAsync(
+        () => ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+      ))!;
+      var blockerClosed = false;
+      addTearDown(() async {
+        if (!blockerClosed) {
+          blockerClosed = true;
+          try {
+            await blocker.close();
+          } on Object {
+            // Сокет уже закрыт тестом.
+          }
+        }
+      });
+      final busyPort = blocker.port;
+      await tester.runAsync(() async {
+        await h.db.setSetting(ApiSettingKeys.port, '$busyPort');
+        await h.db.setSetting(ApiSettingKeys.enabled, 'true');
+      });
+
+      await tester.pumpWidget(h.app());
+      await _waitForState(
+        tester,
+        h,
+        (state) => state.enabled && !state.running && state.error != null,
+        reason: 'ошибка занятого порта не появилась',
+      );
+      final errorState = await _awaitState(tester, h);
+      expect(errorState.error, contains('Не удалось запустить локальный API'));
+      await _waitFor(
+        tester,
+        () => find
+            .textContaining('Не удалось запустить локальный API')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'текст ошибки не показан',
+      );
+      expect(find.textContaining('Ошибка запуска'), findsOneWidget);
+
+      // Свободный порт: применяем и перезапускаем сервер.
+      await tester.enterText(
+        find.byKey(const Key('api-port-field')),
+        '$freePort',
+      );
+      await tester.pump();
+      await _tapAsync(tester, find.text('Применить и перезапустить'));
+      await _waitForState(
+        tester,
+        h,
+        (state) =>
+            state.enabled &&
+            state.running &&
+            state.port == freePort &&
+            (state.error == null || state.error!.isEmpty),
+        reason: 'сервер не запустился на свободном порту',
+      );
+      await _waitFor(
+        tester,
+        () => _hasSelectable('http://127.0.0.1:$freePort'),
+        reason: 'новый адрес API не появился',
+      );
+      expect(find.textContaining('Ошибка запуска'), findsNothing);
+      expect(
+        await tester.runAsync(() => h.db.getSetting(ApiSettingKeys.port)),
+        '$freePort',
+      );
+      await _dismissSnackBar(tester);
+
+      // «Обновить статус» сохраняет работающий сервер.
+      await _tapAsync(tester, find.text('Обновить статус'));
+      await _waitForState(
+        tester,
+        h,
+        (state) => state.running && state.port == freePort,
+        reason: 'сервер не работает после обновления статуса',
+      );
+      await _dismissSnackBar(tester);
+
+      // Снимаем блокировку и закрываем приложение — порт освобождается.
+      blockerClosed = true;
+      await tester.runAsync(() => blocker.close());
+      await h.dispose(tester);
+      var freed = false;
+      for (var i = 0; i < 60 && !freed; i++) {
+        freed = await tester.runAsync(() => _canBind(freePort)) ?? false;
+        if (!freed) {
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          });
+          await tester.pump();
+        }
+      }
+      expect(freed, isTrue, reason: 'порт не освободился после закрытия');
+    },
+  );
+}

@@ -1,0 +1,812 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../core/jobs/job_queue.dart';
+import '../../core/logging/app_logger.dart';
+import '../../core/providers.dart';
+import '../../core/storage/app_database.dart';
+import '../../core/watch/watch_folder_providers.dart';
+import '../../integration/api/api_providers.dart';
+import '../../platform/android_content_provider.dart';
+import '../../platform/android_external_intents.dart';
+import '../../platform/android_foreground_service.dart';
+import '../../platform/windows_shell.dart';
+import '../scanner/scanner_screen.dart';
+import '../settings/integration_section.dart' show IntegrationKeys;
+
+/// Разобранные аргументы командной строки запуска OmniForge.
+class StartupArgs {
+  const StartupArgs({
+    this.pipeline,
+    this.outputDir,
+    this.inputs = const <String>[],
+  });
+
+  /// Идентификатор или точное имя пайплайна (`--pipeline`).
+  final String? pipeline;
+
+  /// Каталог результатов (`--out-dir`).
+  final String? outputDir;
+
+  /// Позиционные входные файлы.
+  final List<String> inputs;
+
+  bool get hasPipeline => pipeline != null && pipeline!.isNotEmpty;
+
+  bool get isEmpty => !hasPipeline && outputDir == null && inputs.isEmpty;
+
+  @override
+  String toString() =>
+      'StartupArgs(pipeline: $pipeline, outputDir: $outputDir, '
+      'inputs: ${inputs.length})';
+}
+
+/// Разбирает аргументы запуска `--pipeline <id|name>`, `--out-dir <dir>`
+/// (также формы с `=`) и позиционные пути входных файлов.
+///
+/// Бросает [FormatException], если флаг `--pipeline`/`--out-dir` указан без
+/// значения. Неизвестные флаги игнорируются; после `--` все токены считаются
+/// позиционными путями.
+StartupArgs parseStartupArgs(List<String> args) {
+  String? pipeline;
+  String? outputDir;
+  final inputs = <String>[];
+  var index = 0;
+  var positionalOnly = false;
+  while (index < args.length) {
+    final token = args[index];
+    if (!positionalOnly && token == '--') {
+      positionalOnly = true;
+      index++;
+      continue;
+    }
+    if (!positionalOnly &&
+        (token == '--pipeline' ||
+            token == '--out-dir' ||
+            token.startsWith('--pipeline=') ||
+            token.startsWith('--out-dir='))) {
+      final eq = token.indexOf('=');
+      final name = eq > 0 ? token.substring(0, eq) : token;
+      String value;
+      if (eq > 0) {
+        value = token.substring(eq + 1);
+        index++;
+      } else {
+        if (index + 1 >= args.length) {
+          throw FormatException('Флаг $name требует значение.');
+        }
+        value = args[index + 1];
+        index += 2;
+      }
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) {
+        throw FormatException('Флаг $name требует значение.');
+      }
+      if (name == '--pipeline') {
+        pipeline = trimmed;
+      } else {
+        outputDir = trimmed;
+      }
+      continue;
+    }
+    if (!positionalOnly && token.startsWith('--')) {
+      index++;
+      continue;
+    }
+    final trimmed = token.trim();
+    if (trimmed.isNotEmpty) inputs.add(trimmed);
+    index++;
+  }
+  return StartupArgs(
+    pipeline: pipeline,
+    outputDir: outputDir,
+    inputs: List<String>.unmodifiable(inputs),
+  );
+}
+
+/// Запускает пайплайн из аргументов командной строки: разрешает пайплайн по
+/// идентификатору или точному имени, создаёт каталог результатов и ставит
+/// задание `pipeline.run` в очередь.
+Future<String> dispatchStartupPipeline({
+  required StartupArgs args,
+  required AppDatabase database,
+  required JobQueueService queue,
+  required Directory defaultOutputDir,
+}) async {
+  final key = args.pipeline?.trim() ?? '';
+  final pipeline = await _resolvePipeline(database, key);
+  final inputs = _normalizePaths(args.inputs);
+  if (inputs.isEmpty) {
+    throw const FormatException(
+      'Не переданы входные файлы для пайплайна (позиционные аргументы).',
+    );
+  }
+  final Directory outputDir;
+  final rawOut = args.outputDir?.trim();
+  if (rawOut != null && rawOut.isNotEmpty) {
+    outputDir = await _prepareDirectory(rawOut);
+  } else {
+    try {
+      await defaultOutputDir.create(recursive: true);
+    } on FileSystemException catch (error) {
+      throw FormatException(
+        'Не удалось создать каталог результатов '
+        '«${defaultOutputDir.path}»: ${error.message}',
+      );
+    }
+    outputDir = defaultOutputDir;
+  }
+  return queue.enqueue(
+    JobRequest(
+      kind: 'pipeline.run',
+      pipelineId: pipeline.id,
+      input: <String, Object?>{
+        'pipelineId': pipeline.id,
+        'inputs': inputs,
+        'outputDir': outputDir.path,
+      },
+    ),
+  );
+}
+
+/// Обрабатывает внешний Android Intent (`RUN_PIPELINE`/`CONVERT`/`OCR`):
+/// ставит соответствующие задания в очередь и возвращает их идентификаторы.
+///
+/// Бросает [FormatException] при невалидном намерении (не найден пайплайн,
+/// нет входных файлов, некорректный целевой формат, неизвестный тип).
+Future<List<String>> dispatchExternalIntent({
+  required ExternalIntent intent,
+  required AppDatabase database,
+  required JobQueueService queue,
+  required Directory defaultOutputDir,
+}) async {
+  switch (intent.type) {
+    case ExternalIntentType.pipeline:
+      final key = intent.pipelineId?.trim().isNotEmpty == true
+          ? intent.pipelineId!.trim()
+          : (intent.pipelineName?.trim() ?? '');
+      final pipeline = await _resolvePipeline(database, key);
+      final inputs = _normalizePaths(intent.paths);
+      if (inputs.isEmpty) {
+        throw const FormatException('Не переданы входные файлы для пайплайна.');
+      }
+      final Directory outputDir;
+      final rawOut = intent.outputDir?.trim();
+      if (rawOut != null && rawOut.isNotEmpty) {
+        outputDir = await _prepareDirectory(rawOut);
+      } else {
+        try {
+          await defaultOutputDir.create(recursive: true);
+        } on FileSystemException catch (error) {
+          throw FormatException(
+            'Не удалось создать каталог результатов '
+            '«${defaultOutputDir.path}»: ${error.message}',
+          );
+        }
+        outputDir = await _prepareDirectory(
+          p.join(defaultOutputDir.path, 'pipeline_${pipeline.id}'),
+        );
+      }
+      final id = await queue.enqueue(
+        JobRequest(
+          kind: 'pipeline.run',
+          pipelineId: pipeline.id,
+          input: <String, Object?>{
+            'pipelineId': pipeline.id,
+            'inputs': inputs,
+            'outputDir': outputDir.path,
+          },
+        ),
+      );
+      return <String>[id];
+    case ExternalIntentType.convert:
+      final paths = _normalizePaths(intent.paths);
+      if (paths.isEmpty) {
+        throw const FormatException('Не переданы файлы для конвертации.');
+      }
+      final target = _normalizeTargetFormat(intent.targetFormat);
+      final outputDir = await _optionalDirectory(intent.outputDir);
+      final input = <String, Object?>{
+        'source': paths.first,
+        'targetFormat': target,
+      };
+      if (outputDir != null) input['outputDir'] = outputDir.path;
+      final id = await queue.enqueue(
+        JobRequest(kind: 'convert.file', input: input),
+      );
+      return <String>[id];
+    case ExternalIntentType.ocr:
+      final paths = _normalizePaths(intent.paths);
+      if (paths.isEmpty) {
+        throw const FormatException('Не переданы файлы для OCR.');
+      }
+      final kind = _ocrKindFor(intent.outputFormat);
+      final language = _ocrLanguageFor(intent.languages);
+      final outputDir = await _optionalDirectory(intent.outputDir);
+      final ids = <String>[];
+      for (final path in paths) {
+        final input = <String, Object?>{
+          'source': path,
+          'language': language,
+          'extractRequisites': true,
+          'index': true,
+        };
+        if (outputDir != null) input['outputDir'] = outputDir.path;
+        final id = await queue.enqueue(JobRequest(kind: kind, input: input));
+        ids.add(id);
+      }
+      return ids;
+  }
+}
+
+/// Строит JSON-конверт `{"rows":[...]}` для Android ContentProvider
+/// (`ProviderCursorMapper.kt`): `health`, `jobs`, `job`, `presets`, `search`.
+Future<Map<String, Object?>> buildProviderRows({
+  required Map<String, Object?> args,
+  required AppDatabase database,
+  required String version,
+}) async {
+  final rawPath = args['path'];
+  final path = rawPath is String ? rawPath.trim().toLowerCase() : '';
+  try {
+    switch (path) {
+      case 'health':
+        return <String, Object?>{
+          'rows': <Map<String, Object?>>[
+            <String, Object?>{'status': 'ok', 'version': version},
+          ],
+        };
+      case 'jobs':
+        final jobs = await database.recentJobs(limit: 500);
+        return <String, Object?>{
+          'rows': jobs.map(_jobProviderRow).toList(growable: false),
+        };
+      case 'job':
+        final rawId = args['id'];
+        final id = rawId is String ? rawId.trim() : '';
+        if (id.isEmpty) {
+          return const <String, Object?>{'rows': <Object?>[]};
+        }
+        final job = await database.jobById(id);
+        return <String, Object?>{
+          'rows': job == null
+              ? const <Object?>[]
+              : <Map<String, Object?>>[_jobProviderRow(job)],
+        };
+      case 'presets':
+        final pipelines = await database.listPipelines();
+        return <String, Object?>{
+          'rows': <Map<String, Object?>>[
+            for (final pipeline in pipelines)
+              <String, Object?>{
+                '_id': pipeline.id,
+                'name': pipeline.name,
+                'description': pipeline.description,
+                'is_favorite': pipeline.isFavorite,
+                'graph_json': pipeline.graphJson,
+              },
+          ],
+        };
+      case 'search':
+        final rawQuery = args['q'];
+        final query = rawQuery is String ? rawQuery.trim() : '';
+        if (query.isEmpty) {
+          return const <String, Object?>{'rows': <Object?>[]};
+        }
+        final hits = await database.searchOcrDocuments(query, limit: 20);
+        return <String, Object?>{
+          'rows': <Map<String, Object?>>[
+            for (final hit in hits)
+              <String, Object?>{
+                '_id': hit.id,
+                'path': hit.path,
+                'title': hit.title,
+                'snippet': hit.snippet,
+                'rank': hit.rank,
+              },
+          ],
+        };
+      default:
+        return const <String, Object?>{'rows': <Object?>[]};
+    }
+  } on Object catch (error) {
+    AppLogger.warn(
+      'bootstrap',
+      'Запрос ContentProvider «$path»: ${error.runtimeType}',
+    );
+    return const <String, Object?>{'rows': <Object?>[]};
+  }
+}
+
+/// Обработчик моста ContentProvider: возвращает JSON-строку-конверт
+/// `{"rows":[...]}` (см. [buildProviderRows]).
+Future<String> handleContentProviderQuery(
+  Map<String, Object?> args, {
+  required AppDatabase database,
+  required String version,
+}) async {
+  final envelope = await buildProviderRows(
+    args: args,
+    database: database,
+    version: version,
+  );
+  return jsonEncode(envelope);
+}
+
+Map<String, Object?> _jobProviderRow(Job job) {
+  return <String, Object?>{
+    '_id': job.id,
+    'kind': job.kind,
+    'status': job.status,
+    'progress': job.progress,
+    'stage': job.stage,
+    'error': job.error,
+    'created_at': job.createdAt,
+    'finished_at': job.finishedAt,
+    'outputs_json': job.outputJson ?? '',
+  };
+}
+
+Future<Pipeline> _resolvePipeline(AppDatabase database, String key) async {
+  final trimmed = key.trim();
+  if (trimmed.isEmpty) {
+    throw const FormatException('Не указан идентификатор или имя пайплайна.');
+  }
+  final byId = await database.pipelineById(trimmed);
+  if (byId != null) return byId;
+  final all = await database.listPipelines();
+  for (final pipeline in all) {
+    if (pipeline.name.trim() == trimmed) return pipeline;
+  }
+  throw FormatException('Пайплайн «$trimmed» не найден.');
+}
+
+List<String> _normalizePaths(List<String> paths) {
+  final result = <String>[];
+  for (final raw in paths) {
+    final trimmed = raw.trim();
+    if (trimmed.isNotEmpty) result.add(trimmed);
+  }
+  return List<String>.unmodifiable(result);
+}
+
+String _normalizeTargetFormat(String? raw) {
+  var value = (raw ?? '').trim().toLowerCase();
+  while (value.startsWith('.')) {
+    value = value.substring(1);
+  }
+  if (value.isEmpty || !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(value)) {
+    throw FormatException(
+      raw == null || raw.trim().isEmpty
+          ? 'Не указан целевой формат конвертации.'
+          : 'Недопустимый целевой формат «$raw».',
+    );
+  }
+  return value;
+}
+
+String _ocrKindFor(String? raw) {
+  final format = (raw ?? '').trim().toLowerCase().replaceAll('-', '_');
+  if (format == 'searchable_pdf' ||
+      format == 'searchable' ||
+      format == 'searchablepdf') {
+    return 'ocr.searchablePdf';
+  }
+  if (format == 'tables' || format == 'table' || format == 'xlsx') {
+    return 'ocr.tables';
+  }
+  return 'ocr.recognize';
+}
+
+String _ocrLanguageFor(List<String> languages) {
+  var hasRu = false;
+  var hasEn = false;
+  var hasMixed = false;
+  for (final raw in languages) {
+    for (final token
+        in raw
+            .toLowerCase()
+            .split(RegExp(r'[\s,;+]+'))
+            .where((part) => part.isNotEmpty)) {
+      if (token == 'mixed' ||
+          token == 'ru+en' ||
+          token == 'ru-en' ||
+          token == 'ruen' ||
+          token == 'auto') {
+        hasMixed = true;
+      } else if (token == 'ru' ||
+          token == 'rus' ||
+          token == 'russian' ||
+          token == 'cyrillic' ||
+          token == 'русский' ||
+          token == 'кириллица') {
+        hasRu = true;
+      } else if (token == 'en' ||
+          token == 'eng' ||
+          token == 'english' ||
+          token == 'lat' ||
+          token == 'latin') {
+        hasEn = true;
+      }
+    }
+  }
+  if (hasMixed || (hasRu && hasEn)) return 'mixed';
+  if (hasEn) return 'english';
+  return 'cyrillic';
+}
+
+Future<Directory> _prepareDirectory(String path) async {
+  final dir = Directory(p.normalize(p.absolute(path)));
+  try {
+    await dir.create(recursive: true);
+  } on FileSystemException catch (error) {
+    throw FormatException(
+      'Не удалось создать каталог результатов «$path»: ${error.message}',
+    );
+  }
+  return dir;
+}
+
+Future<Directory?> _optionalDirectory(String? raw) async {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  return _prepareDirectory(trimmed);
+}
+
+/// Фоновая инициализация интеграций Этапа 7 после разблокировки приложения:
+/// аргументы запуска, горячие папки, Windows-контекст/трей, автозапуск API,
+/// Android Foreground Service/плитка, внешние Intent и мост ContentProvider.
+///
+/// Ни один шаг не блокирует UI и не роняет приложение: ошибки пишутся в
+/// [AppLogger].
+class IntegrationBootstrap extends ConsumerStatefulWidget {
+  const IntegrationBootstrap({
+    super.key,
+    required this.child,
+    required this.navigatorKey,
+    this.startupArgs = const <String>[],
+  });
+
+  final Widget child;
+  final GlobalKey<NavigatorState> navigatorKey;
+  final List<String> startupArgs;
+
+  @override
+  ConsumerState<IntegrationBootstrap> createState() =>
+      _IntegrationBootstrapState();
+}
+
+class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
+  static const String _logTag = 'bootstrap';
+
+  JobQueueService? _queue;
+  AndroidForegroundService? _foregroundService;
+  AndroidContentProviderBridge? _contentProviderBridge;
+  // Подписки отменяются в dispose; анализатор не отслеживает поля.
+  // ignore: cancel_subscriptions
+  StreamSubscription<String>? _foregroundEvents;
+  // ignore: cancel_subscriptions
+  StreamSubscription<ExternalIntent>? _intentEvents;
+  bool _foregroundStarted = false;
+  String? _foregroundSignature;
+  bool _started = false;
+  bool _disposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposed) return;
+      unawaited(_bootstrap());
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    final queue = _queue;
+    _queue = null;
+    if (queue != null) {
+      queue.removeListener(_syncForeground);
+    }
+    final foregroundService = _foregroundService;
+    _foregroundService = null;
+    if (foregroundService != null && _foregroundStarted) {
+      _foregroundStarted = false;
+      unawaited(_stopForegroundQuietly(foregroundService));
+    }
+    final bridge = _contentProviderBridge;
+    _contentProviderBridge = null;
+    if (bridge != null) {
+      unawaited(_stopBridgeQuietly(bridge));
+    }
+    final foregroundSub = _foregroundEvents;
+    _foregroundEvents = null;
+    if (foregroundSub != null) {
+      unawaited(foregroundSub.cancel());
+    }
+    final intentSub = _intentEvents;
+    _intentEvents = null;
+    if (intentSub != null) {
+      unawaited(intentSub.cancel());
+    }
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    if (_started) return;
+    _started = true;
+    final AppDatabase database;
+    try {
+      database = await ref.read(databaseProvider.future);
+    } on Object catch (error) {
+      AppLogger.error(
+        _logTag,
+        'База данных недоступна для фоновых интеграций',
+        error: error,
+      );
+      return;
+    }
+    if (_disposed) return;
+    await _runStep('аргументы запуска', () => _handleStartupArgs(database));
+    if (_disposed) return;
+    await _runStep('горячие папки', () => _startWatchFolders(database));
+    if (_disposed) return;
+    await _runStep(
+      'Windows-интеграция',
+      () => _restoreWindowsIntegration(database),
+    );
+    if (_disposed) return;
+    await _runStep('локальный API', () => _autoStartApi(database));
+    if (_disposed) return;
+    await _runStep('фоновый сервис Android', _initForegroundService);
+    if (_disposed) return;
+    await _runStep(
+      'внешние Intent Android',
+      () => _initExternalIntents(database),
+    );
+    if (_disposed) return;
+    await _runStep(
+      'мост ContentProvider',
+      () => _initContentProviderBridge(database),
+    );
+  }
+
+  Future<void> _runStep(String label, Future<void> Function() action) async {
+    try {
+      await action();
+    } on Object catch (error) {
+      AppLogger.warn(_logTag, 'Шаг «$label» пропущен: ${_describe(error)}');
+    }
+  }
+
+  Future<void> _handleStartupArgs(AppDatabase database) async {
+    if (widget.startupArgs.isEmpty) return;
+    final StartupArgs parsed;
+    try {
+      parsed = parseStartupArgs(widget.startupArgs);
+    } on FormatException catch (error) {
+      AppLogger.warn(_logTag, 'Аргументы запуска: ${error.message}');
+      return;
+    }
+    if (!parsed.hasPipeline) return;
+    final queue = await ref.read(jobQueueProvider.future);
+    if (_disposed) return;
+    final appPaths = ref.read(appPathsProvider);
+    final defaultOutput = Directory(
+      p.join(appPaths.dataDir.path, 'pipeline_output'),
+    );
+    final jobId = await dispatchStartupPipeline(
+      args: parsed,
+      database: database,
+      queue: queue,
+      defaultOutputDir: defaultOutput,
+    );
+    AppLogger.info(_logTag, 'Пайплайн из аргументов запуска поставлен: $jobId');
+  }
+
+  Future<void> _startWatchFolders(AppDatabase database) async {
+    final rules = await database.listWatchFolders();
+    if (!rules.any((rule) => rule.enabled)) return;
+    await ref.read(watchFolderServiceProvider.future);
+  }
+
+  Future<void> _restoreWindowsIntegration(AppDatabase database) async {
+    final shell = ref.read(windowsShellProvider);
+    if (!shell.isSupported) return;
+    final tray = await database.getSetting(IntegrationKeys.tray);
+    if (_disposed) return;
+    if (tray == 'true') {
+      try {
+        final result = await shell.setTrayEnabled(
+          enabled: true,
+          tooltip: 'OmniForge',
+        );
+        if (!result.ok) {
+          AppLogger.warn(_logTag, 'Трей Windows недоступен при запуске');
+        }
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Не удалось включить трей Windows: ${_describe(error)}',
+        );
+      }
+    }
+    final contextMenu = await database.getSetting(IntegrationKeys.contextMenu);
+    if (_disposed) return;
+    if (contextMenu == 'true') {
+      try {
+        final favorites = await database.favoritePipelines(limit: 5);
+        if (favorites.isEmpty) return;
+        await shell.registerContextMenu(<PipelineMenuItem>[
+          for (final pipeline in favorites)
+            PipelineMenuItem(id: pipeline.id, title: pipeline.name),
+        ]);
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Не удалось восстановить контекстное меню: ${_describe(error)}',
+        );
+      }
+    }
+  }
+
+  Future<void> _autoStartApi(AppDatabase database) async {
+    final enabled =
+        (await database.getSetting(ApiSettingKeys.enabled)) == 'true';
+    if (!enabled) return;
+    await ref.read(apiServerControllerProvider.future);
+  }
+
+  Future<void> _initForegroundService() async {
+    final foregroundService = ref.read(androidForegroundServiceProvider);
+    if (!foregroundService.isSupported) return;
+    final queue = await ref.read(jobQueueProvider.future);
+    if (_disposed) return;
+    _queue = queue;
+    _foregroundService = foregroundService;
+    _foregroundSignature = null;
+    queue.addListener(_syncForeground);
+    _syncForeground();
+    _foregroundEvents = foregroundService.events.listen(_handleForegroundEvent);
+  }
+
+  Future<void> _initExternalIntents(AppDatabase database) async {
+    final intents = ref.read(androidExternalIntentsProvider);
+    if (!intents.isSupported) return;
+    _intentEvents = intents.events.listen((intent) {
+      unawaited(_handleExternalIntent(intent, database));
+    });
+  }
+
+  Future<void> _initContentProviderBridge(AppDatabase database) async {
+    final bridge = ref.read(androidContentProviderBridgeProvider);
+    if (!bridge.isSupported) return;
+    final version = ref.read(currentVersionProvider).semver;
+    _contentProviderBridge = bridge;
+    await bridge.start((args) async {
+      try {
+        return await handleContentProviderQuery(
+          args,
+          database: database,
+          version: version,
+        );
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Запрос ContentProvider не обработан: ${error.runtimeType}',
+        );
+        return jsonEncode(<String, Object?>{'rows': <Object?>[]});
+      }
+    });
+  }
+
+  void _syncForeground() {
+    if (_disposed) return;
+    final foregroundService = _foregroundService;
+    final queue = _queue;
+    if (foregroundService == null || queue == null) return;
+    final busy = queue.isBusy;
+    final running = queue.runningCount;
+    final pending = queue.pendingCount;
+    final signature = '$busy:$running:$pending';
+    if (signature == _foregroundSignature) return;
+    _foregroundSignature = signature;
+    unawaited(
+      _applyForeground(
+        foregroundService,
+        busy: busy,
+        running: running,
+        pending: pending,
+      ),
+    );
+  }
+
+  Future<void> _applyForeground(
+    AndroidForegroundService service, {
+    required bool busy,
+    required int running,
+    required int pending,
+  }) async {
+    final text = 'Выполняется задач: $running, в очереди: $pending';
+    try {
+      if (busy) {
+        if (_foregroundStarted) {
+          await service.update(title: 'OmniForge', text: text);
+        } else {
+          await service.start(title: 'OmniForge', text: text);
+          _foregroundStarted = true;
+        }
+      } else if (_foregroundStarted) {
+        await service.stop();
+        _foregroundStarted = false;
+      }
+    } on Object catch (error) {
+      AppLogger.warn(_logTag, 'Фоновый сервис Android: ${error.runtimeType}');
+    }
+  }
+
+  void _handleForegroundEvent(String event) {
+    if (_disposed || event != 'openScanner') return;
+    final navigator = widget.navigatorKey.currentState;
+    if (navigator == null) return;
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const ScannerScreen()),
+      ),
+    );
+  }
+
+  Future<void> _handleExternalIntent(
+    ExternalIntent intent,
+    AppDatabase database,
+  ) async {
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      if (_disposed) return;
+      final appPaths = ref.read(appPathsProvider);
+      await dispatchExternalIntent(
+        intent: intent,
+        database: database,
+        queue: queue,
+        defaultOutputDir: Directory(
+          p.join(appPaths.dataDir.path, 'intent_output'),
+        ),
+      );
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Внешний Intent не обработан: ${_describe(error)}',
+      );
+    }
+  }
+
+  Future<void> _stopForegroundQuietly(AndroidForegroundService service) async {
+    try {
+      await service.stop();
+    } on Object catch (error) {
+      AppLogger.debug(_logTag, 'Остановка FGS: ${error.runtimeType}');
+    }
+  }
+
+  Future<void> _stopBridgeQuietly(AndroidContentProviderBridge bridge) async {
+    try {
+      await bridge.stop();
+    } on Object catch (error) {
+      AppLogger.debug(_logTag, 'Остановка моста: ${error.runtimeType}');
+    }
+  }
+
+  static String _describe(Object error) {
+    if (error is FormatException) return error.message;
+    return error.runtimeType.toString();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

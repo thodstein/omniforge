@@ -5,9 +5,13 @@ import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
 import '../../core/widgets/status_views.dart';
 import '../updates/update_section.dart';
+import 'api_section.dart';
 import 'engines_section.dart';
+import 'integration_section.dart';
+import 'profile_section.dart';
 import 'security_section.dart';
 import 'settings_controller.dart';
+import 'watch_folders_section.dart';
 
 /// Экран настроек: оформление, обновления, движки, безопасность, данные.
 class SettingsScreen extends ConsumerWidget {
@@ -102,6 +106,14 @@ class SettingsScreen extends ConsumerWidget {
               const UpdateSection(),
               const SizedBox(height: 16),
               const EnginesSection(),
+              const SizedBox(height: 16),
+              const WatchFoldersSection(),
+              const SizedBox(height: 16),
+              const IntegrationSection(),
+              const SizedBox(height: 16),
+              const ApiSection(),
+              const SizedBox(height: 16),
+              const ProfileSection(),
               const SizedBox(height: 16),
               const SecuritySection(),
               const SizedBox(height: 16),

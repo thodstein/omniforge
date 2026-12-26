@@ -51,6 +51,7 @@ app.*.map.json
 
 # Local runtime data, temp, exports
 /.omniforge/
+/dist/
 *.tmp
 temp_out.txt
 temp_err.txt

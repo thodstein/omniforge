@@ -12,11 +12,19 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Камера используется только мобильным сканером документов (по кнопке). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Foreground Service длительных задач (тип dataSync, API 34+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Камера не обязательна: на устройствах без неё доступны остальные модули. -->
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
+
+    <!-- Разрешение на чтение статусов задач/пресетов/поиска через read-only ContentProvider. -->
+    <permission
+        android:name="com.thodstein.omniforge.permission.READ_RESULTS"
+        android:protectionLevel="normal" />
 
     <application
         android:label="OmniForge"
@@ -55,7 +63,33 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="*/*"/>
             </intent-filter>
+            <!-- Внешние приложения: запуск пайплайна, конвертация и OCR (явные action с extras). -->
+            <intent-filter>
+                <action android:name="com.thodstein.omniforge.action.RUN_PIPELINE"/>
+                <action android:name="com.thodstein.omniforge.action.CONVERT"/>
+                <action android:name="com.thodstein.omniforge.action.OCR"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
         </activity>
+
+        <!-- Фоновый сервис длительных задач с неотклоняемым уведомлением. -->
+        <service
+            android:name=".ForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <!-- Плитка быстрых настроек «Сканер OCR» (запуск сканера камеры). -->
+        <service
+            android:name=".ScannerTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_scanner"
+            android:label="Сканер OCR"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Доступ к APK-обновлению и принятым файлам Share Intent только по временным URI. -->
         <provider
@@ -67,6 +101,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Read-only ContentProvider: статусы задач, пресеты, поиск (только чтение по разрешению). -->
+        <provider
+            android:name=".OmniForgeContentProvider"
+            android:authorities="com.thodstein.omniforge.provider"
+            android:exported="true"
+            android:readPermission="com.thodstein.omniforge.permission.READ_RESULTS"
+            android:grantUriPermissions="false" />
 
         <meta-data
             android:name="flutterEmbedding"

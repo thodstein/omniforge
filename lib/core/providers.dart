@@ -25,8 +25,14 @@ import '../features/convert/convert_jobs.dart';
 import '../features/image_tools/image_jobs.dart';
 import '../features/ocr/ocr_jobs.dart';
 import '../features/pdf_tools/pdf_jobs.dart';
+import '../features/pipelines/pipeline_jobs.dart';
 import '../features/updates/update_service.dart';
+import '../integration/lan_drop/lan_drop_service.dart';
+import '../platform/android_content_provider.dart';
+import '../platform/android_external_intents.dart';
+import '../platform/android_foreground_service.dart';
 import '../platform/windows_quick_capture.dart';
+import '../platform/windows_shell.dart';
 import 'app_config.dart';
 import 'app_version.dart';
 import 'jobs/job_queue.dart';
@@ -192,6 +198,44 @@ final whisperEngineProvider = Provider<WhisperEngine>((ref) {
   return engine;
 });
 
+/// Windows shell-интеграция: контекстное меню HKCU и системный трей.
+final windowsShellProvider = Provider<WindowsShell>((ref) {
+  final shell = WindowsShell();
+  ref.onDispose(shell.dispose);
+  return shell;
+});
+
+/// Android Foreground Service + Quick Settings Tile.
+final androidForegroundServiceProvider = Provider<AndroidForegroundService>((
+  ref,
+) {
+  final service = AndroidForegroundService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+/// Android Custom Intents (RUN_PIPELINE/CONVERT/OCR) → события для Dart.
+final androidExternalIntentsProvider = Provider<AndroidExternalIntents>((ref) {
+  final intents = AndroidExternalIntents();
+  ref.onDispose(intents.dispose);
+  return intents;
+});
+
+/// Мост Android ContentProvider → Dart-обработчик запросов.
+final androidContentProviderBridgeProvider =
+    Provider<AndroidContentProviderBridge>((ref) {
+      final bridge = AndroidContentProviderBridge();
+      ref.onDispose(bridge.stop);
+      return bridge;
+    });
+
+/// Instant LAN Drop: одноразовая локальная раздача файлов по QR/ссылке.
+final lanDropServiceProvider = Provider<LanDropService>((ref) {
+  final service = LanDropService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
 /// Защищённые карточки реквизитов (AES-256-GCM, ключ из ключа БД).
 final secureCardsServiceProvider = FutureProvider<SecureCardsService>((
   ref,
@@ -236,6 +280,7 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     archiveEngine: ref.watch(archiveEngineProvider),
     whisperEngine: ref.watch(whisperEngineProvider),
   );
+  registerPipelineJobHandlers(queue, pdfEngine: ref.watch(pdfEngineProvider));
   await queue.recoverInterrupted();
   ref.onDispose(queue.dispose);
   return queue;
