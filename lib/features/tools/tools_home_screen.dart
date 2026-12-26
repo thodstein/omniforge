@@ -2,7 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../archive_tools/archive_tools_screen.dart';
+import '../convert/document_tools_screen.dart';
 import '../image_tools/image_tools_screen.dart';
+import '../media_tools/media_tools_screen.dart';
 import '../ocr/ocr_tools_screen.dart';
 import '../pdf_tools/pdf_tools_screen.dart';
 import '../scanner/scanner_screen.dart';
@@ -56,6 +59,27 @@ class ToolsHomeScreen extends ConsumerWidget {
       titleKey: 'tools.ocr.title',
       descriptionKey: 'tools.ocr.desc',
       builder: (_) => const OcrToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'media',
+      icon: Icons.perm_media_outlined,
+      titleKey: 'tools.media.title',
+      descriptionKey: 'tools.media.desc',
+      builder: (_) => const MediaToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'archives',
+      icon: Icons.folder_zip_outlined,
+      titleKey: 'tools.archives.title',
+      descriptionKey: 'tools.archives.desc',
+      builder: (_) => const ArchiveToolsScreen(),
+    ),
+    _ToolEntry(
+      id: 'documents',
+      icon: Icons.description_outlined,
+      titleKey: 'tools.documents.title',
+      descriptionKey: 'tools.documents.desc',
+      builder: (_) => const DocumentToolsScreen(),
     ),
   ];
 

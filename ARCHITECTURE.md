@@ -636,3 +636,172 @@ ENGINE_ERROR/UNSUPPORTED`.
 - **Реквизиты:** эвристики без реестров ФНС (КПП `NNNN` не сверяется), только перечисленные форматы дат/ОПФ,
   отрицательные суммы/прочие падежи месяцев не поддерживаются; sidecar пишется в открытом виде рядом с файлом —
   это явное действие пользователя (настройка/предупреждение в UI).
+
+## 12. Этап 5 — конвертация документов, книги, медиа и архивы
+
+### 12.1. Реестр конвертаций и общая диспетчеризация
+
+- `lib/core/convert/conversion_registry.dart`: `ConversionCategory` (`office`, `document`, `book`, `data`, `media`,
+  `email`, `contacts`), `ConverterIds` (`libreoffice`, `pandoc`, `djvulibre`, `book`, `ffmpeg`, `data`, `email`,
+  `vcard`, `ics`), `ConversionRoute(inputExtension, outputExtension, converterId, category, priority)` и
+  `ConversionRegistry` (курируемая матрица вместо 166k объявленных пар ConvertX; алиасы `jpeg→jpg`, `tif→tiff`,
+  `htm/xhtml→html`, `yml→yaml`, `markdown→md`, `text→txt`, `djv→djvu`; составные псевдо-цели `3cx.wav`,
+  `h264.mp4`, `h265.mp4`, `h265.mkv`, `av1.mp4`). Методы: `normalizeExtension`, `extensionOfPath` (последнее
+  расширение, для `call.3cx.wav` → `wav`), `targetsFor(ext, {category})` (сортировка по приоритету/категории),
+  `routesFor(from,to)` по приоритету, `categoryFor`, `inputExtensions/outputExtensions`.
+- `lib/features/convert/convert_jobs.dart` (`registerStage5JobHandlers`): `convert.file` выбирает первый доступный
+  маршрут по приоритету (проверяет `isInstalled`/`supportsTarget` у LibreOffice/Pandoc/DjVuLibre/FFmpeg; чистый Dart
+  всегда доступен); целевой путь `planOutputPath(..., extension: '.$targetFormat', suffix: '')` — для псевдо-целей
+  получается `<base>.h265.mp4`/`<base>.3cx.wav`, что использует `MediaTargetSpec.parse` FFmpeg-движка. Остальные
+  виды: `text.encoding`, `media.{extractAudio,trim,normalize,compress,frames,cover}`, `speech.transcribe`,
+  `spreadsheet.{diff,merge,mailMerge}`, `archive.{create,extract}` (все результаты — `.omniforge/temp/<job>/` +
+  SHA-256 `commitFile`, исходники только читаются; пароли не логируются).
+
+### 12.2. Офисные движки и книги
+
+- `lib/engines/office/office_models.dart`: `DocumentConvertEngine implements ProcessingEngineAdapter`
+  (`isInstalled`, `supportedInputExtensions`, `supportedTargetFormats`, `supportsTarget`, `convert`, `execute` для
+  `operation: 'convert'`); `OfficeFilterPair`.
+- `LibreOfficeEngine` (`libreoffice`): поиск `engines/LibreOfficePortable/program/soffice.exe` → `engines/soffice.exe`
+  → `OMNIFORGE_SOFFICE` → PATH (Windows only); запуск
+  `--headless --norestore --nolockcheck --nodefault --nofirststartwizard -env:UserInstallation=<временный профиль>
+[--infilter=<f>] --convert-to <ext>[:<filter>] --outdir <dir> <in>`; фильтры Writer/Calc/Impress из ConvertX
+  (`LibreOfficeFilters.{text,calc,impress,impressPdfExport}`; `.wps` — авто/null; для цели `pdf` фильтры не
+  передаются); временный профиль/каталог удаляются в `finally`, результат ищется в `outdir` и при ином имени
+  переносится в target; пустой/отсутствующий результат → `EngineException`; на не-Windows `isInstalled=false`.
+- `PandocEngine` (`pandoc`): `pandoc.exe`/PATH; `pandoc in -f <reader> -t <writer> -o out` (+ `--standalone` для
+  html/docx/odt/epub/rtf/latex/rst/org/mediawiki/…); алиасы `md→markdown`, `tex→latex`, `txt→markdown/plain`;
+  цель `pdf` запрещена (нет XeLaTeX/TeX Live, сообщение с подсказкой использовать LibreOffice); на Android/
+  не-Windows недоступен.
+- `DjvuEngine` (`djvulibre`): `ddjvu.exe`; `probe` через `--help` (код 1 + баннер `DjVu decompression utility`),
+  версия `3.5.29`; `convert`: `-format=pdf|tiff <in> <out>`.
+- `lib/core/books/`: `BookDocument`/`BookChapter`/`BookAsset` (`toPlainText`, `toMarkdown`, `toHtml`),
+  `BookHtml` (HTML→Markdown/TXT: заголовки, списки, цитаты, ссылки, изображения-alt, сущности, удаление
+  script/style), `EpubReader` (ZIP + container.xml + OPF spine/manifest, NAV/NCX, главы/изображения/обложка),
+  `Fb2Reader` (XML, UTF-8/UTF-16 BOM/windows-1251, секции/эпиграфы/стихи/ссылки, `<binary>` пропускается),
+  `BookPdfWriter` (A4, Roboto Regular/Bold через `PdfFonts`, авто-переносы/пагинация).
+
+### 12.3. Структурированные данные, кодировки, переименование
+
+- `lib/core/data/`: `StructuredFormat {json,yaml,xml,csv,tsv,xlsx}`, `StructuredDataCodec`/`StructuredDataConverter`
+  (канонические `null/bool/int/double/String/List/Map`, `StructuredDataException`). JSON — `dart:convert`;
+  YAML — собственный парсер/сериализатор (block/flow, скаляры с типами, комментарии, `|`/`>`, документ `---`;
+  без якорей/алиасов/тегов/нескольких документов); XML — типизированная схема `<data type="…">`, списки `<item>`,
+  экранирование и сохранение невалидных XML-имён через `name="…"`; CSV/TSV — строгий RFC 4180 с BOM/CRLF;
+  XLSX — чтение `archive`+`xml` (sharedStrings/inlineStr/rich text, числа, bool, cached формулы, несколько
+  листов, `sheetName`) и запись через существующий `XlsxWriter` (без стилей/дат/формул).
+- `text_encoding.dart`: `TextEncodingKind {utf8,utf8Bom,utf16Le,utf16Be,windows1251,cp866,koi8r,iso88595}`,
+  полные таблицы CP1251/CP866/KOI8-R/ISO-8859-5, BOM + эвристика детекции (`detectEncoding`), `decodeBytes`,
+  `encodeText(strict)`, `convertBytes`, `normalizeLineEndings`/`convertLineEndingsBytes` (LF/CRLF).
+- `rename_template.dart`: `RenameTemplate.{render,plan,apply,transliterate,sanitizeFileName}`; переменные
+  `{orig_name}` (без расширения), `{orig_filename}`, `{ext}`/`{orig_ext}`, `{date}`, `{year}`, `{doc_type}`,
+  `{counter}`/`{counter:03d}`, `{regex_match}`/`{regex_match:N}`, произвольные `{key}` из metadata, `{{`/`}}`;
+  транслитерация ГОСТ 7.79-2000 система Б; санитизация Windows (запрещённые символы, reserved-имена, хвостовые
+  точки/пробелы); план с уникальными именами `_2`, `_3`; `apply(dryRun:false)` с откатом при ошибке — вызывается
+  из UI только после явного подтверждения.
+
+### 12.4. Почта, контакты, календарь
+
+- `lib/core/mail/`: `EmailAddress`/`EmailAttachment`/`EmailMessage` (`saveAttachments`, санитизация имён);
+  `EmlParser`/`parseEmlFile` (RFC 5322: folded-заголовки, encoded-words B/Q, адреса, даты, multipart mixed/
+  alternative/related/signed, base64/quoted-printable, filename/filename* RFC 2231/5987, charset UTF-8/ASCII/
+  windows-1251/1252/KOI8-R/ISO-8859-1/5/UTF-16); минимальный CFB-ридер (`cfb_reader.dart`) и `MsgParser`
+  (свойства MAPI: subject/sender/recipients/body/HTML/headers/attachments, ANSI по codepage); `EmailHtmlParser`
+  (безопасный HTML→блоки/текст); `buildEmailPdf` (`pdf` + Roboto Regular/Bold: шапка От/Кому/Копия/Дата/Тема,
+  HTML-заголовки/абзацы/списки/ссылки/таблицы строками, plain-текст, список вложений, «Стр. N из M»).
+- `lib/core/comm/vcf_ics.dart`: `VcfParser` (FN/N/ORG/TITLE/TEL/EMAIL/ADR/BDAY/NOTE/URL, folded строки, QP,
+  несколько карточек) и `IcsParser` (VEVENT: SUMMARY/DTSTART/DTEND/LOCATION/DESCRIPTION/ORGANIZER/ATTENDEE/UID/
+  RRULE/CATEGORIES; VTIMEZONE пропускается); `toCsv` (UTF-8 BOM) и `toXlsxBytes` (листы «Контакты»/«События»).
+
+### 12.5. Медиа (FFmpeg) и архивы (7-Zip)
+
+- `lib/engines/media/`: `MediaEngine implements ProcessingEngineAdapter` (`isInstalled`, `probeMedia(File)` —
+  не `probe(File)` из-за конфликта с health-check `probe()`, `convert`, `extractAudio(codec:)`, `trim`,
+  `normalizeLoudness`, `compressToSize`, `extractFrames`, `extractCover`), `MediaProbe`/`MediaStreamInfo`/
+  `MediaCompressResult`, `parseFfprobeJson`; `FfmpegMediaEngine` (`ffmpeg`/`ffprobe` из `SidecarPaths`).
+  `ffmpeg_arguments.dart`: `MediaTargetSpec.parse` (псевдо-кодеки `h264/h265/av1` в имени цели, `3cx.wav`, `h266` →
+  ошибка об отсутствии libx266), рецепты ConvertX (аудио-обложки для m4a/m4b/mp3/flac/ogg, `-vn` для wav/aac/
+  3cx.wav, `-an` для кадров из аудио, ico ≤256, `3cx.wav` pcm_s16le 8 кГц mono), 2-pass libx264 до целевого веса
+  (расчёт битрейта из duration, вычитание аудио/контейнера, до 3 попыток, очистка passlog в `finally`), stream-copy
+  trim (`-ss -i -t -c copy -avoid_negative_ts make_zero`) и точное перекодирование, EBU R128 (`loudnorm`),
+  извлечение кадров/обложки; промежуточные файлы — временный `.<name>.of_part_*` с атомарной подменой target.
+- `lib/engines/archive/`: `ArchiveEngine implements ProcessingEngineAdapter` (`listArchive`, `list`, `create`,
+  `extract`, `test`), `ArchiveFormat {zip, sevenZip, tar, gzip, bzip2, xz}`, `ArchiveEntryInfo`/`ArchiveListResult`/
+  `ArchiveCreateOptions`/`ArchiveCreateResult`, исключения `ArchiveException/ArchiveCorruptedException/
+ArchivePasswordException/ArchivePathException`; `SevenZipEngine` (`7za` 9.20, Windows): `-sccUTF-8`, пустой `-p`
+  для list/extract/test, ZIP AES-256 `-mem=AES256`, 7z AES-256 + `-mhe=on`, многотомность `-v<bytes>b` с возвратом
+  реальных `.001/.002/...`, проверка путей (path traversal/абсолютные/симлинки отклоняются, проверка канонического
+  вхождения в outputDir), пароль вычищается из сообщений; ZSTD/RAR не поддерживаются установленным `7za 9.20`.
+- `lib/engines/speech/whisper_engine.dart`: `WhisperEngine` (`whisper-cli.exe` + `models/whisper/
+ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (язык, потоки, translate, txt/srt/vtt,
+  модель, таймаут), `WhisperResult`/`WhisperSegment`; всегда `-osrt` + `-pp`, парсинг SRT/прогресса, временный
+  каталог удаляется; версия `1.9.6` (сборка b5907); Windows-only sidecar.
+
+### 12.6. XLSX Diff/Merge и Mail Merge
+
+- `lib/core/spreadsheet/`: `XlsxWorkbook.read/readBytes` (sharedStrings/inlineStr/rich text/numbers/bool/cached
+  formulas/ошибки как строки/даты как строки; стили/формулы не вычисляются), `XlsxDiff.compare` (позиционное
+  сравнение листов/ячеек: added/removed/changed; числа математически `1 == 1.0`, строки точно; отчёт XLSX
+  «Изменения»/«Сводка» + CSV), `XlsxMerger.merge` (стратегии `appendRows` — выравнивание по заголовкам,
+  `separateSheets` — уникальные имена листов, `replace` — замена содержимого), `MailMerge.run` (XLSX строки +
+  DOCX-шаблон: ZIP `word/document.xml`, header/footer/footnotes/endnotes; плейсхолдеры `{{Колонка}}`/`{Колонка}`
+  с пробелами, склейка `<w:t>`-ранов в абзаце, XML-экранирование, уникальные имена, неизвестные плейсхолдеры
+  остаются с предупреждениями).
+
+### 12.7. Задания, провайдеры и UI
+
+- `lib/core/providers.dart`: `libreOfficeEngineProvider`, `pandocEngineProvider`, `djvuEngineProvider`
+  (`DocumentConvertEngine`), `mediaEngineProvider` (`MediaEngine`), `archiveEngineProvider` (`ArchiveEngine`),
+  `whisperEngineProvider` (`WhisperEngine`); включены в `engineRegistryProvider` вместо generic sidecar-спек
+  (`rapidocr`, `ffmpeg`, `7zip`, `pandoc`, `djvulibre`, `whisper`) + `libreoffice`; `registerStage5JobHandlers`
+  вызывается в `jobQueueProvider`.
+- `lib/features/convert/document_tools_screen.dart` («Документы и данные», 8 режимов): универсальная конвертация
+  по реестру (пересечение целей выбранных файлов, проверка доступности первого доступного маршрута, баннер
+  недоступного конвертера), почта EML/MSG, VCF/ICS, перекодировка/переводы строк, шаблонное переименование с
+  предпросмотром/конфликтами/подтверждением, Mail Merge, XLSX Diff и Merge.
+- `lib/features/media_tools/media_tools_screen.dart` («Медиа», 8 режимов): конвертация по медиа-реестру,
+  извлечение аудио, trim (HH:MM:SS или секунды, stream copy), нормализация громкости, сжатие до размера,
+  кадры/обложка, транскрибация whisper с выбором языка/потоков/форматов; баннеры доступности FFmpeg/Whisper.
+- `lib/features/archive_tools/archive_tools_screen.dart` («Архивы», 3 режима): создание (формат/сжатие/пароль/
+  шифрование заголовков 7z/тома/папки), распаковка, просмотр содержимого через `listArchive` (формат/записи/
+  размеры/шифрование, первые 200 записей).
+- Хаб «Инструменты»: карточки «Медиа», «Архивы», «Документы и данные»; l10n ru/en (~214 новых ключей на язык,
+  паритет проверяется тестом); все экраны — Material 3, адаптивные `ListView`/`Wrap`, снекбары через
+  `removeCurrentSnackBar`, статичные индикаторы ожидания, кнопки 48 dp.
+
+### 12.8. Ограничения и осознанные решения этапа 5
+
+- **LibreOffice:** локально не установлен — адаптер, фильтры, изолированный профиль, ошибки/очистка проверены
+  unit/fake-тестами; реальная конвертация офисных форматов в PDF остаётся `BLOCKED` до установки
+  `engines/LibreOfficePortable` (или `OMNIFORGE_SOFFICE`/PATH). На Linux CI/Android движок недоступен; Pandoc
+  покрывает docx/odt/rtf → md/html/txt/json, книги/разметку.
+- **Книги:** EPUB/FB2 → Markdown/TXT/HTML/PDF; вложения EPUB в пакет не извлекаются; MOBI/AZW3 (KF8) и Calibre не
+  поддерживаются (осознанно не добавлялись); DjVu — только probe/аргументы и `ddjvu -format=pdf|tiff` (реальная
+  конвертация без DjVu-фикстуры не запускалась).
+- **Данные:** YAML — подмножество без якорей/тегов/нескольких документов; XML — собственная типизированная схема
+  (совместимый простой XML читается, но список — при повторе ≥2 или `type="array"`); CSV/TSV строгие RFC 4180;
+  XLSX-ридер не вычисляет формулы/даты/стили; при экспорте XLSX стили/формулы/ширины не сохраняются.
+- **Кодировки/имена:** KOI8-R не содержит `№` (→ `?`, strict → ошибка); детекция однобайтовых кодировок —
+  эвристика; транслитерация — ГОСТ 7.79-2000 система Б; переименование in-place по подтверждению, с откатом при
+  ошибке.
+- **Почта:** EML — полный MIME-разбор; MSG — CFB-ридер и MAPI-свойства, проверено на синтетическом CFB, реальный
+  Outlook-файл не проверялся; RTF-тело и встроенные MSG-вложения (`AttachMethod=5`) пропускаются; HTML→PDF — без
+  изображений/CSS/интерактивных ссылок.
+- **Медиа:** `libx266`/H.266 и `libvvenc` не заявляются (ошибка с пояснением); AV1-псевдо-цель покрыта
+  тестами аргументов (реальное кодирование в тестах — h264/h265/3cx/аудио); 2-pass `compressToSize` работает для
+  mp4/mov/mkv/m4v (libx264+aac) и аудио mp3/m4a/m4b/aac/ogg/oga/opus; lossless/3cx — ошибка; trim stream copy
+  зависит от ключевых кадров (точность обеспечивается перекодированием); качество/скорость на больших файлах не
+  профилировались.
+- **Архивы:** `7za 9.20` не поддерживает ZSTD и RAR-форматы в нашем контракте (пути `.zst/.zstd` отклоняются);
+  многотомность только ZIP/7Z, gzip/bzip2/xz — только один файл; пароль передаётся 7-Zip CLI аргументом `-p`
+  (вычищается из логов/ошибок; в системе процессов может быть виден кратковременно); симлинки в архивах
+  отклоняются.
+- **Whisper:** Windows-only sidecar; модель `ggml-small-q5_1.bin` (~190 МБ) не коммитится; реальный smoke 1 с WAV
+  ~8,8 с локально, качество текста/тихая тишина (галлюцинации) не оценивались; длинные файлы — по таймауту 30 мин.
+- **XLSX Diff/Merge/Mail Merge:** Diff позиционный (вставка строки даёт каскад изменений), листы по точному
+  имени; Merge не сохраняет стили/формулы; Mail Merge только DOCX (PDF-результат не генерируется), в абзацах с
+  плейсхолдерами все `<w:t>`-раны сворачиваются в первый; качество открытия в Microsoft Word не проверялось
+  (проверено ZIP/XML).
+- **Android:** чистый Dart (данные/кодировки/книги EPUB/FB2/почта/контакты/spreadsheet/mail merge/переименование)
+  работает; sidecar-движки LibreOffice/Pandoc/DjVuLibre/FFmpeg/7-Zip/Whisper на Android недоступны — UI показывает
+  баннеры и блокирует запуск (честное ограничение платформы, runtime на устройстве не проверялся).

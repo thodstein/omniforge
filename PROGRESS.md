@@ -5,16 +5,16 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                      | Комментарий                                                              |
-| ---------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                | См. журнал ниже                                                          |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)        | См. чек-лист этапа 1                                                     |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)           | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)  | См. журнал и чек-лист этапа 3                                            |
-| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
-| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                  |                                                                          |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                  |                                                                          |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                  |                                                                          |
+| Этап                                                 | Статус                                                                    | Комментарий                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                              | См. журнал ниже                                                          |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)                      | См. чек-лист этапа 1                                                     |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)                         | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                      |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)                | См. журнал и чек-лист этапа 3                                            |
+| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12)               | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED` |
+| 5. Конвертация, медиа, архивы                        | ✅ выполнено локально (903 Flutter + 103 Kotlin; сборки Win/Android PASS) | См. журнал и чек-лист этапа 5; LibreOffice runtime — `BLOCKED`           |
+| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                                |                                                                          |
+| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                                |                                                                          |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
@@ -136,6 +136,13 @@ doAngle/numThread`; work-loop stdin/stdout для пакетов (уточняе
   о приватности (пишется рядом в открытом виде).
 
 ### Этап 5 — конвертация, книги, медиа, архивы
+
+- **Закрыт локально.** Реализация и доказательства — в журнале «2026-12-27 — Этап 5…»: реестр конвертаций, движки
+  LibreOffice/Pandoc/DjVuLibre, книги EPUB/FB2→MD/TXT/HTML/PDF, структурированные данные и кодировки, шаблонное
+  переименование, EML/MSG→PDF+вложения, VCF/ICS, FFmpeg-медиа, 7-Zip-архивы, whisper.cpp, XLSX Diff/Merge,
+  Mail Merge, 14 обработчиков заданий и 3 экрана с карточками хаба. 903 Flutter-теста (+393), analyze 0, guard 6/6,
+  Windows release + smoke, Android release split; реальные тесты FFmpeg/7za/Pandoc/ddjvu/whisper пройдены локально.
+  Ниже сохранены исходные решения исследования.
 
 - **Матрица конвертаций по мотивам ConvertX (`donors/ConvertX`, AGPL-3.0, `4f74327`/0.20.0):** декларативный
   реестр `input ext → converter → targets` с категориями, алиасами (`jpg/jfif→jpeg`, `md→markdown`, `glb2→glb`)
@@ -684,3 +691,130 @@ saveFileDHash`. `ru_text_normalizer.dart` (lower, `ё→е`, токены-пре
 - **Реквизиты:** без реестров ФНС (КПП `NNNN` не сверяется), только перечисленные форматы дат/ОПФ; отрицательные
   суммы/иные падежи месяцев не поддерживаются; sidecar `.omniforge.json` пишется рядом с файлом в открытом виде
   по явному действию пользователя.
+
+### 2026-12-27 — Этап 5. Конвертация документов, книги, медиа и архивы (реализация)
+
+**Что реализовано**
+
+- **Реестр конвертаций и диспетчер.** `lib/core/convert/conversion_registry.dart`: 7 категорий
+  (`office/document/book/data/media/email/contacts`), 9 идентификаторов конвертеров, курируемые маршруты
+  `input→converter→target` с приоритетом/fallback, алиасы (`jpeg→jpg`, `tif→tiff`, `htm/xhtml→html`, `yml→yaml`,
+  `markdown→md`, `text→txt`), составные псевдо-цели (`3cx.wav`, `h264.mp4`, `h265.mp4`, `h265.mkv`, `av1.mp4`),
+  без H.266. `convert.file` выбирает первый доступный маршрут (LibreOffice/Pandoc/DjVuLibre/FFmpeg — по
+  `isInstalled`/`supportsTarget`, чистый Dart — всегда), коммитит через `.omniforge/temp/<job>/` + SHA-256.
+- **Офисные движки.** `DocumentConvertEngine` (`lib/engines/office/office_models.dart`);
+  `LibreOfficeEngine` — поиск `engines/LibreOfficePortable/program/soffice.exe` → `engines/soffice.exe` →
+  `OMNIFORGE_SOFFICE` → PATH, headless-конвертация с изолированным `-env:UserInstallation` во временном каталоге,
+  фильтры Writer/Calc/Impress из ConvertX (`.wps` авто, PDF без фильтра), очистка профиля в `finally`,
+  проверка/поиск результата; `PandocEngine` — `-f/-t/-o` + `--standalone`, алиасы форматов, цель PDF запрещена
+  (нет XeLaTeX); `DjvuEngine` — `ddjvu -format=pdf|tiff`, probe по баннеру `--help` (код 1 допустим).
+- **Книги.** `lib/core/books/`: `BookDocument`/`BookChapter`/`BookAsset` (`toPlainText/toMarkdown/toHtml`),
+  `BookHtml` (HTML→Markdown/TXT), `EpubReader` (ZIP/container.xml/OPF spine/NAV/NCX/главы/активы), `Fb2Reader`
+  (UTF-8/UTF-16 BOM/windows-1251, секции/эпиграфы/стихи), `BookPdfWriter` (A4, Roboto через `PdfFonts`,
+  авто-переносы/пагинация).
+- **Данные, кодировки, переименование.** `lib/core/data/`: `StructuredDataCodec`/`StructuredDataConverter`
+  (JSON↔YAML↔XML↔CSV↔TSV↔XLSX; свой YAML-кодек block/flow, типизированный XML `<data type="…">`, строгий
+  RFC 4180 CSV/TSV, XLSX-ридер sharedStrings/inlineStr/rich text/числа/bool/cached-формулы/листы и запись через
+  `XlsxWriter`); `TextEncodingKind` + полные таблицы CP1251/CP866/KOI8-R/ISO-8859-5, BOM/эвристическая детекция,
+  `decodeBytes`/`encodeText`/`convertBytes`, LF/CRLF-нормализация; `RenameTemplate` (`{date}`, `{year}`,
+  `{counter:03d}`, `{orig_name}`, `{ext}`, `{doc_type}`, `{regex_match:N}`, metadata, транслитерация
+  ГОСТ 7.79-2000 система Б, санитизация Windows, план с коллизиями `_2`, `apply` с откатом).
+- **Почта, контакты, календарь.** `lib/core/mail/`: `EmlParser` (RFC 5322, encoded-words B/Q, адреса, даты,
+  multipart mixed/alternative/related/signed, base64/QP, RFC 2231/5987, charset UTF-8/ASCII/CP1251/1252/KOI8-R/
+  ISO-8859-1/5/UTF-16), `CfbReader` + `MsgParser` (MAPI-свойства писем/получателей/вложений), `EmailHtmlParser`,
+  `buildEmailPdf` (шапка От/Кому/Копия/Дата/Тема, HTML/plain тело, список вложений, страницы); `saveAttachments`
+  с безопасными именами и уникализацией. `lib/core/comm/vcf_ics.dart`: `VcfParser`/`IcsParser` → CSV/XLSX
+  (контакты/события, folded строки, QP, несколько карточек/событий).
+- **Медиа (FFmpeg).** `MediaEngine`/`FfmpegMediaEngine` (`probeMedia`, `convert`, `extractAudio(codec:)`, `trim`,
+  `normalizeLoudness`, `compressToSize`, `extractFrames`, `extractCover`), `ffmpeg_arguments.dart`:
+  рецепты ConvertX (аудио-обложки, `-vn`, `-an`, ico ≤256, `3cx.wav` pcm_s16le 8кГц mono, псевдо-кодеки
+  h264/h265/av1, h266 → понятная ошибка), 2-pass libx264 до целевого веса с очисткой passlog, stream-copy trim
+  и точное перекодирование, EBU R128 `loudnorm`, кадры/обложка, временный intermediate + атомарная подмена.
+- **Архивы (7-Zip).** `ArchiveEngine`/`SevenZipEngine`: `listArchive`/`list` (парсер `l -slt`, кириллица
+  `-sccUTF-8`), `create` (ZIP/7Z/TAR/GZ/BZ2/XZ, уровень 1–9, пароль, AES-256 для ZIP `-mem=AES256`, 7Z +
+  `-mhe=on`, многотомность `-v<bytes>b`, `overwrite=false`), `extract` (выборочно, проверка path traversal/
+  симлинков/вхождения в outputDir), `test`; пароли вычищаются из логов/ошибок.
+- **Whisper.** `WhisperEngine` (`whisper-cli.exe` + `models/whisper/ggml-small-q5_1.bin` / `OMNIFORGE_WHISPER_MODEL`):
+  `WhisperOptions` (язык/потоки/translate/txt/srt/vtt/модель/таймаут), `transcribe` с `-osrt -pp`, парсингом SRT
+  и прогресса, очисткой временного каталога; `execute('transcribe')`.
+- **XLSX Diff/Merge и Mail Merge.** `XlsxWorkbook.read` (sharedStrings/inlineStr/числа/bool/cached-формулы),
+  `XlsxDiff.compare` (позиционный Diff листов/ячеек, отчёт XLSX «Изменения»/«Сводка» + CSV),
+  `XlsxMerger.merge` (appendRows по заголовкам / separateSheets / replace), `MailMerge.run` (XLSX + DOCX:
+  `{{поле}}`/`{поле}` через склейку `<w:t>`-ранов, XML-экранирование, уникальные имена, предупреждения).
+- **Задания.** `lib/features/convert/convert_jobs.dart` + `convert_media_jobs.dart` + `convert_spreadsheet_jobs.dart`
+  - `convert_archive_jobs.dart`: `registerStage5JobHandlers` — `convert.file`, `text.encoding`,
+    `media.{extractAudio,trim,normalize,compress,frames,cover}`, `speech.transcribe`,
+    `spreadsheet.{diff,merge,mailMerge}`, `archive.{create,extract}`; всё через `TempFileManager`/SHA-256/commit,
+    пароли не логируются, temp зачищается очередью.
+- **Провайдеры и реестр движков.** `lib/core/providers.dart`: `libreOfficeEngineProvider`, `pandocEngineProvider`,
+  `djvuEngineProvider`, `mediaEngineProvider`, `archiveEngineProvider`, `whisperEngineProvider`; заменяют generic
+  sidecar-спеки в `engineRegistryProvider`, `registerStage5JobHandlers` подключён в `jobQueueProvider`.
+- **UI.** `lib/features/convert/document_tools_screen.dart` («Документы и данные», 8 режимов: конвертация по
+  реестру с общими целями и проверкой доступности, почта, VCF/ICS, кодировки/переводы строк, переименование с
+  предпросмотром/подтверждением, Mail Merge, XLSX Diff/Merge); `lib/features/media_tools/media_tools_screen.dart`
+  («Медиа», 8 режимов + баннеры FFmpeg/Whisper); `lib/features/archive_tools/archive_tools_screen.dart` («Архивы»:
+  создание/распаковка/просмотр списка с лимитом 200). Хаб «Инструменты» — карточки «Медиа», «Архивы»,
+  «Документы и данные»; l10n ru/en (+~214 ключей, паритет), кнопки 48 dp, статичные индикаторы, снекбары.
+- **Документация/память:** `ARCHITECTURE.md` §12, `README.md` (возможности/команды/движки), этот журнал,
+  `docs/AGENTS-MEMORY.md` (FFmpeg/7za, офис/книги, тестовые ловушки/контракты заданий).
+
+**Проверки (локально, 2026-12-27)**
+
+| Проверка                 | Команда                                                                                                                        | Результат                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование Dart      | `dart format --output=none --set-exit-if-changed lib test`                                                                     | PASS (247 файлов, 0 changed)                                                                                                                |
+| Статический анализ       | `flutter analyze --no-pub`                                                                                                     | PASS (No issues found)                                                                                                                      |
+| Flutter-тесты            | `flutter test --no-pub`                                                                                                        | PASS (**903/903**; +393 к этапу 4: A 81, B 86, C 70, D 48, E 41, F 42, G 18, реестр 7)                                                      |
+| Реальные движки в тестах | `flutter test --no-pub test/engines/{media_ffmpeg,archive_sevenzip,office_pandoc,office_djvu,speech_whisper}_engine_test.dart` | PASS локально: FFmpeg/FFprobe 14, 7-Zip 11, Pandoc 3.15 (md→html/docx), ddjvu probe, whisper-cli 1.9.6 (1 с WAV ~8,8 с); на Linux CI — skip |
+| Kotlin JVM-тесты         | не изменялись (нативный слой Android без правок)                                                                               | 103/103 по этапу 4                                                                                                                          |
+| Guard-проверки           | `node scripts/of-guard.mjs all`                                                                                                | PASS (6/6)                                                                                                                                  |
+| Синтаксис плагинов       | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                                                | PASS                                                                                                                                        |
+| Prettier                 | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md`                   | PASS                                                                                                                                        |
+| Windows release          | `flutter build windows --release --no-pub`                                                                                     | PASS (69,1 с; `omniforge.exe` 192 512 Б)                                                                                                    |
+| Smoke Windows exe        | запуск `omniforge.exe`, 8 с                                                                                                    | PASS (процесс жив; завершён)                                                                                                                |
+| Android release split    | `flutter build apk --release --no-pub --split-per-abi`                                                                         | PASS (100,8 с; 86,3 / 97,9 / 108,4 МБ = 90 533 772 / 102 642 966 / 113 702 155 Б для armeabi-v7a / arm64-v8a / x86_64)                      |
+
+**Чек-лист Этапа 5 (SPEC §7 Этап 5 + план)**
+
+| Критерий                                                                                                                              | Статус         | Доказательство                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Курируемый реестр конвертаций (ConvertX-идеи), алиасы, composite-цели, приоритет/fallback                                             | PASS           | `test/core/convert/conversion_registry_test.dart` (7), `convert_jobs_test.dart` (выбор маршрута/fallback/ошибки)                                                           |
+| Офисные документы DOCX/DOC/ODT/RTF/PPTX/XLSX → PDF/офисные (LibreOffice headless, изолированный профиль, фильтры Writer/Calc/Impress) | PASS / BLOCKED | `office_libreoffice_engine_test.dart` (фильтры/аргументы/ошибки/очистка на fake-runner); реальный LibreOffice локально не установлен — runtime `BLOCKED`                   |
+| Лёгкая разметка и офисные тексты через Pandoc (без TeX/PDF)                                                                           | PASS           | `office_pandoc_engine_test.dart`; реальная конвертация markdown→html/docx на pandoc 3.15                                                                                   |
+| Книги EPUB/FB2 → Markdown/TXT/HTML/PDF; DjVu → PDF/TIFF                                                                               | PASS           | `books_*_test.dart` (4 файла), `office_djvu_engine_test.dart` (probe/аргументы; реальная конвертация DjVu без фикстуры не запускалась)                                     |
+| Данные JSON↔YAML↔XML↔CSV↔TSV↔XLSX; кодировки UTF-8/CP1251/CP866/KOI8-R/ISO-8859-5; LF/CRLF                                            | PASS           | `data_*_test.dart` (6 файлов, 70 тестов), `convert_jobs_test.dart` (encoding/data jobs)                                                                                    |
+| Шаблонное переименование (переменные, regex, ГОСТ 7.79-2000, санитизация, коллизии, откат)                                            | PASS           | `data_rename_template_test.dart`, `document_tools_test.dart` (preview/подтверждение/переименование temp-файлов)                                                            |
+| Почта EML/MSG → PDF с шапкой/телом/вложениями, HTML/TXT                                                                               | PASS           | `mail_*_test.dart` (4 файла + CFB-синтетика MSG), `comm_vcf_ics_test.dart`, `convert_jobs_test.dart` (PDF+вложения; ручная проверка PDF через mutool)                      |
+| VCF/ICS → CSV/XLSX                                                                                                                    | PASS           | `comm_vcf_ics_test.dart`, `convert_jobs_test.dart`                                                                                                                         |
+| FFmpeg: перекодирование/кодеки/обложки/3CX, stream-copy trim, извлечение аудио, EBU R128, 2-pass до веса, кадры/обложка               | PASS           | `media_engine_test.dart` (42 чистых), `media_ffmpeg_engine_test.dart` (14 реальных), `media_jobs_test.dart`, `media_tools_test.dart`                                       |
+| Архивы ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256, шифрование заголовков 7z, тома, list/extract/test, path traversal                               | PASS           | `archive_engine_test.dart` (19), `archive_sevenzip_engine_test.dart` (11 реальных), `archive_jobs_test.dart`, `archive_tools_test.dart`                                    |
+| whisper.cpp: TXT/SRT/VTT, язык/потоки/перевод                                                                                         | PASS           | `speech_whisper_engine_test.dart` (реальные probe + transcribe 1 с WAV), `media_jobs_test.dart` (fake), `media_tools_test.dart`                                            |
+| XLSX Diff/Merge, Mail Merge DOCX                                                                                                      | PASS           | `spreadsheet_xlsx_{table,diff,merge}_test.dart`, `spreadsheet_mail_merge_test.dart`, `spreadsheet_jobs_test.dart`, `document_tools_test.dart`                              |
+| Задания очереди и UI (3 экрана + хаб + l10n ru/en)                                                                                    | PASS           | `convert_jobs_test.dart`/`media_jobs_test.dart`/`spreadsheet_jobs_test.dart`/`archive_jobs_test.dart` (42), `document/media/archive_tools_test.dart` (18), `app_test.dart` |
+
+**Ограничения этапа**
+
+- **LibreOffice:** локально не установлен — реальная офисная конвертация в PDF не проверялась (`BLOCKED`);
+  требуется портативный LibreOffice в `engines/LibreOfficePortable/program/` (или `OMNIFORGE_SOFFICE`/PATH) для
+  smoke. На Linux CI/Android движок недоступен; Pandoc покрывает docx/odt/rtf → md/html/txt/json и разметку.
+- **Книги:** EPUB/FB2 → MD/TXT/HTML/PDF; вложения EPUB в пакет не извлекаются; MOBI/AZW3 (KF8) и Calibre не
+  поддерживаются; DjVu — probe/аргументы/`ddjvu -format=pdf|tiff`, реальная конвертация без фикстуры не проверена.
+- **Данные/кодовые страницы:** YAML — подмножество без якорей/тегов/нескольких документов; XML — собственная
+  типизированная схема; XLSX-ридер не вычисляет формулы/стили/даты; экспорт XLSX без стилей/формул; KOI8-R не
+  содержит `№` (→ `?`, strict → ошибка); детекция однобайтовых кодировок эвристическая.
+- **Почта:** MSG проверен на синтетическом CFB, реальный Outlook-файл не проверялся; RTF-тело и встроенные
+  MSG-вложения (`AttachMethod=5`) пропускаются; HTML→PDF — без изображений/CSS/кликабельных ссылок.
+- **Медиа:** H.266/libx266 отсутствует (понятная ошибка); AV1-псевдо-цель покрыта тестами аргументов (реальное
+  кодирование в тестах — h264/h265/аудио); trim stream copy зависит от ключевых кадров; 2-pass `compressToSize`
+  поддерживает mp4/mov/mkv/m4v и аудио mp3/m4a/m4b/aac/ogg/oga/opus; lossless/3cx отклоняются; большие файлы не
+  профилировались.
+- **Архивы:** `7za 9.20` не поддерживает ZSTD и RAR в контракте (`.zst/.zstd` отклоняются); тома только ZIP/7Z,
+  gzip/bzip2/xz — один файл; пароль передаётся аргументом `-p` (вычищается из логов, но виден в списке процессов);
+  симлинки отклоняются.
+- **Whisper:** Windows-only sidecar; модель ~190 МБ не коммитится; реальный smoke 1 с WAV ~8,8 с локально; качество
+  текста/галлюцинации на тишине не оценивались.
+- **XLSX/Smail Merge:** Diff позиционный; Merge не сохраняет стили/формулы; Mail Merge только DOCX (PDF не
+  генерируется), раны сворачиваются в первый `<w:t>`, открытие в Microsoft Word не проверялось (ZIP/XML проверены).
+- **Android:** чистый Dart (данные, кодировки, EPUB/FB2, почта, VCF/ICS, XLSX/Mail Merge, переименование) работает;
+  sidecar-инструменты (LibreOffice/Pandoc/DjVuLibre/FFmpeg/7-Zip/Whisper) на Android недоступны — UI показывает
+  баннеры; runtime на устройстве не проверялся.

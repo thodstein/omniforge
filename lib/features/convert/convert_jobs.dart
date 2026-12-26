@@ -1,0 +1,899 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+import '../../core/books/books.dart';
+import '../../core/comm/vcf_ics.dart';
+import '../../core/convert/conversion_registry.dart';
+import '../../core/data/structured_data.dart';
+import '../../core/data/text_encoding.dart';
+import '../../core/error/app_exception.dart';
+import '../../core/io/output_planner.dart';
+import '../../core/jobs/job_queue.dart';
+import '../../core/mail/email_html.dart';
+import '../../core/mail/email_pdf_builder.dart';
+import '../../core/mail/eml_parser.dart';
+import '../../core/mail/msg_parser.dart';
+import '../../core/ocr/csv_writer.dart';
+import '../../core/spreadsheet/mail_merge.dart';
+import '../../core/spreadsheet/xlsx_diff.dart';
+import '../../core/spreadsheet/xlsx_table.dart';
+import '../../engines/archive/archive_engine.dart';
+import '../../engines/media/media_engine.dart';
+import '../../engines/office/office_models.dart';
+import '../../engines/speech/whisper_engine.dart';
+
+part 'convert_archive_jobs.dart';
+part 'convert_media_jobs.dart';
+part 'convert_spreadsheet_jobs.dart';
+
+/// Регистрирует обработчики заданий Этапа 5 в общей очереди.
+///
+/// Поддерживаемые задания:
+/// * `convert.file` — конвертация документов, книг, медиа, данных, писем и
+///   контактов по матрице [ConversionRegistry];
+/// * `text.encoding` — перекодировка текста и нормализация окончаний строк;
+/// * `media.extractAudio`, `media.trim`, `media.normalize`, `media.compress`,
+///   `media.frames`, `media.cover` — операции с медиа через [MediaEngine];
+/// * `speech.transcribe` — офлайн-расшифровка речи через [WhisperEngine];
+/// * `spreadsheet.diff`, `spreadsheet.merge`, `spreadsheet.mailMerge` — работа
+///   с книгами XLSX и шаблонами DOCX;
+/// * `archive.create`, `archive.extract` — создание и распаковка архивов.
+///
+/// Исходные файлы только читаются. Все промежуточные результаты создаются в
+/// `.omniforge/temp/<jobId>/`, проверяются по SHA-256 и атомарно переносятся в
+/// целевой путь через [TempFileManager.commitFile].
+void registerStage5JobHandlers(
+  JobQueueService queue, {
+  required DocumentConvertEngine libreOffice,
+  required DocumentConvertEngine pandoc,
+  required DocumentConvertEngine djvuLibre,
+  required MediaEngine mediaEngine,
+  required ArchiveEngine archiveEngine,
+  required WhisperEngine whisperEngine,
+}) {
+  queue.registerHandler(
+    'convert.file',
+    (context) => _convertFile(
+      context,
+      libreOffice: libreOffice,
+      pandoc: pandoc,
+      djvuLibre: djvuLibre,
+      mediaEngine: mediaEngine,
+    ),
+  );
+  queue.registerHandler('text.encoding', _textEncoding);
+  queue.registerHandler(
+    'media.extractAudio',
+    (context) => _mediaExtractAudio(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'media.trim',
+    (context) => _mediaTrim(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'media.normalize',
+    (context) => _mediaNormalize(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'media.compress',
+    (context) => _mediaCompress(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'media.frames',
+    (context) => _mediaFrames(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'media.cover',
+    (context) => _mediaCover(context, mediaEngine),
+  );
+  queue.registerHandler(
+    'speech.transcribe',
+    (context) => _speechTranscribe(context, whisperEngine),
+  );
+  queue.registerHandler('spreadsheet.diff', _spreadsheetDiff);
+  queue.registerHandler('spreadsheet.merge', _spreadsheetMerge);
+  queue.registerHandler('spreadsheet.mailMerge', _spreadsheetMailMerge);
+  queue.registerHandler(
+    'archive.create',
+    (context) => _archiveCreate(context, archiveEngine),
+  );
+  queue.registerHandler(
+    'archive.extract',
+    (context) => _archiveExtract(context, archiveEngine),
+  );
+}
+
+/* --------------------------------------------------------------- helpers */
+
+Future<File> _requireSourceFile(JobRunContext context) async {
+  final path = context.sourcePath;
+  if (path == null) {
+    throw const EngineException('Не указан исходный файл.');
+  }
+  return _requireFilePath(path, 'исходный файл');
+}
+
+Future<File> _requireFilePath(String path, String label) async {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) {
+    throw EngineException('Не указан $label.');
+  }
+  final file = File(trimmed);
+  if (!await file.exists()) {
+    throw EngineException('Файл не найден ($label): $trimmed');
+  }
+  if (await FileSystemEntity.isDirectory(trimmed)) {
+    throw EngineException('Ожидается файл, а не каталог ($label): $trimmed');
+  }
+  return file;
+}
+
+Future<File> _requireNamedFile(String? path, String label) {
+  if (path == null || path.trim().isEmpty) {
+    return Future<File>.error(EngineException('Не указан $label.'));
+  }
+  return _requireFilePath(path, label);
+}
+
+List<String> _stringList(Object? raw) {
+  if (raw is! List) return const <String>[];
+  return raw
+      .map((item) => item == null ? '' : '$item'.trim())
+      .where((item) => item.isNotEmpty)
+      .toList(growable: false);
+}
+
+double? _optionalDouble(JobRunContext context, String key, {String? label}) {
+  final raw = context.input[key];
+  if (raw == null) return null;
+  if (raw is num) {
+    if (!raw.isFinite) {
+      throw EngineException(
+        'Некорректное числовое значение «${label ?? key}».',
+      );
+    }
+    return raw.toDouble();
+  }
+  final text = '$raw'.trim().replaceAll(',', '.');
+  if (text.isEmpty) return null;
+  final parsed = double.tryParse(text);
+  if (parsed == null || !parsed.isFinite) {
+    throw EngineException('Некорректное числовое значение «${label ?? key}».');
+  }
+  return parsed;
+}
+
+double _doubleOption(JobRunContext context, String key, double fallback) =>
+    _optionalDouble(context, key, label: key) ?? fallback;
+
+Duration _secondsToDuration(double seconds) =>
+    Duration(microseconds: (seconds * 1000000).round());
+
+String _normalizeExtension(String raw) {
+  var value = raw.trim().toLowerCase();
+  while (value.startsWith('.')) {
+    value = value.substring(1);
+  }
+  return value;
+}
+
+String _sourceExtension(File source) {
+  final ext = _normalizeExtension(p.extension(source.path));
+  if (ext.isEmpty) {
+    throw EngineException(
+      'Не удалось определить расширение исходного файла «${p.basename(source.path)}».',
+    );
+  }
+  return ext;
+}
+
+String _normalizeStillFormat(String? raw, {String fallback = 'jpg'}) {
+  var value = (raw ?? fallback).trim().toLowerCase();
+  while (value.startsWith('.')) {
+    value = value.substring(1);
+  }
+  if (value == 'jpeg') value = 'jpg';
+  if (value != 'jpg' && value != 'png') {
+    throw EngineException(
+      'Формат изображения «${raw ?? value}» не поддерживается (допустимо: jpg, png).',
+    );
+  }
+  return value;
+}
+
+Future<Uint8List> _readBytes(File file, String what) async {
+  try {
+    return await file.readAsBytes();
+  } on FileSystemException catch (error) {
+    throw EngineException(
+      'Не удалось прочитать $what «${p.basename(file.path)}»: ${error.message}',
+      cause: error,
+    );
+  }
+}
+
+Future<void> _ensureFileExists(File file, String what) async {
+  if (!await file.exists()) {
+    throw EngineException(
+      'Не создан файл результата ($what): ${p.basename(file.path)}',
+    );
+  }
+}
+
+Future<String> _commitResult(
+  JobRunContext context, {
+  required File staged,
+  required String targetPath,
+}) async {
+  final sha = await context.tempFileManager.sha256OfFile(staged);
+  final committed = await context.tempFileManager.commitFile(
+    stagedFile: staged,
+    targetPath: targetPath,
+    expectedSha256: sha,
+    overwrite: false,
+  );
+  context.log(
+    'info',
+    'Результат сохранён: $committed (SHA-256 ${sha.substring(0, 12)}…)',
+  );
+  return committed;
+}
+
+Future<File> _stageBytes(
+  JobRunContext context,
+  String name,
+  List<int> bytes,
+) async {
+  final file = File(
+    context.workspace.resolveInside(context.workspace.outputDir, name),
+  );
+  await file.parent.create(recursive: true);
+  await file.writeAsBytes(bytes, flush: true);
+  return file;
+}
+
+Future<int> _totalBytes(List<String> paths) async {
+  var total = 0;
+  for (final path in paths) {
+    final file = File(path);
+    if (await file.exists()) total += await file.length();
+  }
+  return total;
+}
+
+void _mapEngineProgress(
+  JobRunContext context,
+  double fraction,
+  String? stage, {
+  double start = 0.1,
+  double end = 0.85,
+  String? fallbackStage,
+}) {
+  final clamped = fraction.isFinite ? fraction.clamp(0.0, 1.0).toDouble() : 0.0;
+  context.progress(
+    start + (end - start) * clamped,
+    stage: stage ?? fallbackStage,
+  );
+}
+
+bool _pathExists(String path) {
+  final type = FileSystemEntity.typeSync(path, followLinks: false);
+  return type != FileSystemEntityType.notFound;
+}
+
+String _uniquePath(String directory, String baseName, String extension) {
+  final dir = p.normalize(directory);
+  final ext = extension.isEmpty
+      ? ''
+      : (extension.startsWith('.') ? extension : '.$extension');
+  var candidate = p.join(dir, '$baseName$ext');
+  if (!_pathExists(candidate)) return candidate;
+  var counter = 2;
+  while (true) {
+    candidate = p.join(dir, '${baseName}_$counter$ext');
+    if (!_pathExists(candidate)) return candidate;
+    counter++;
+    if (counter > 9999) {
+      throw EngineException(
+        'Не удалось подобрать свободное имя файла в каталоге «$dir».',
+      );
+    }
+  }
+}
+
+bool _isInsideDir(String root, String path) {
+  final rootNorm = p.normalize(p.absolute(root));
+  final pathNorm = p.normalize(p.absolute(path));
+  if (Platform.isWindows) {
+    return p.isWithin(rootNorm.toLowerCase(), pathNorm.toLowerCase());
+  }
+  return p.isWithin(rootNorm, pathNorm);
+}
+
+/* --------------------------------------------------------- convert.file */
+
+class _EmailAttachmentPlan {
+  const _EmailAttachmentPlan({required this.files, required this.targetDir});
+
+  final List<File> files;
+  final String targetDir;
+}
+
+Future<JobOutcome> _convertFile(
+  JobRunContext context, {
+  required DocumentConvertEngine libreOffice,
+  required DocumentConvertEngine pandoc,
+  required DocumentConvertEngine djvuLibre,
+  required MediaEngine mediaEngine,
+}) async {
+  context.cancel.throwIfCancelled();
+  final source = await _requireSourceFile(context);
+  final bytesIn = await source.length();
+  final inputExt = ConversionRegistry.extensionOfPath(source.path);
+  if (inputExt.isEmpty) {
+    throw EngineException(
+      'Не удалось определить формат исходного файла: ${p.basename(source.path)}',
+    );
+  }
+  final targetRaw = context.stringOption('targetFormat');
+  if (targetRaw == null) {
+    throw const EngineException('Не указан целевой формат (targetFormat).');
+  }
+  final targetFormat = ConversionRegistry.normalizeExtension(targetRaw);
+  if (targetFormat.isEmpty) {
+    throw const EngineException('Не указан целевой формат (targetFormat).');
+  }
+  final routes = ConversionRegistry.routesFor(inputExt, targetFormat);
+  if (routes.isEmpty) {
+    throw EngineException(
+      'Конвертация «$inputExt → $targetFormat» не поддерживается.',
+    );
+  }
+
+  ConversionRoute? selected;
+  final unavailable = <String>[];
+  for (final route in routes) {
+    final converter = route.converterId;
+    if (converter == ConverterIds.libreOffice) {
+      if (!libreOffice.isInstalled) {
+        unavailable.add('LibreOffice недоступен (не установлен)');
+        continue;
+      }
+      if (!libreOffice.supportsTarget(targetFormat)) {
+        unavailable.add('LibreOffice не поддерживает формат «$targetFormat»');
+        continue;
+      }
+    } else if (converter == ConverterIds.pandoc) {
+      if (!pandoc.isInstalled) {
+        unavailable.add('Pandoc недоступен (не установлен)');
+        continue;
+      }
+      if (!pandoc.supportsTarget(targetFormat)) {
+        unavailable.add('Pandoc не поддерживает формат «$targetFormat»');
+        continue;
+      }
+    } else if (converter == ConverterIds.djvuLibre) {
+      if (!djvuLibre.isInstalled) {
+        unavailable.add('DjVuLibre недоступен (не установлен)');
+        continue;
+      }
+      if (!djvuLibre.supportsTarget(targetFormat)) {
+        unavailable.add('DjVuLibre не поддерживает формат «$targetFormat»');
+        continue;
+      }
+    } else if (converter == ConverterIds.ffmpeg) {
+      if (!mediaEngine.isInstalled) {
+        unavailable.add('FFmpeg недоступен (не установлен)');
+        continue;
+      }
+    } else if (converter == ConverterIds.book ||
+        converter == ConverterIds.data ||
+        converter == ConverterIds.email ||
+        converter == ConverterIds.vcard ||
+        converter == ConverterIds.ics) {
+      // Чистый Dart-конвертер: доступен всегда.
+    } else {
+      unavailable.add('Конвертер «$converter» недоступен');
+      continue;
+    }
+    selected = route;
+    break;
+  }
+  if (selected == null) {
+    throw EngineException(
+      'Нет доступного конвертера для «$inputExt → $targetFormat»'
+      '${unavailable.isEmpty ? '' : ': ${unavailable.join('; ')}'}.',
+    );
+  }
+
+  final converterId = selected.converterId;
+  final outputDir = context.stringOption('outputDir');
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: outputDir,
+    extension: '.$targetFormat',
+    suffix: '',
+  );
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'staged.$targetFormat',
+    ),
+  );
+  await staged.parent.create(recursive: true);
+  context.log(
+    'info',
+    'Конвертация ${p.basename(source.path)}: $inputExt → $targetFormat '
+        '($converterId)',
+  );
+  context.progress(0.05, stage: 'Подготовка конвертации');
+
+  _EmailAttachmentPlan? emailPlan;
+  int? emailAttachmentCount;
+
+  if (converterId == ConverterIds.libreOffice) {
+    await libreOffice.convert(
+      source,
+      staged,
+      targetFormat: targetFormat,
+      sourceFormat: inputExt,
+      cancel: context.cancel,
+      onProgress: (fraction, stage) => _mapEngineProgress(
+        context,
+        fraction,
+        stage,
+        start: 0.1,
+        end: 0.85,
+        fallbackStage: 'Конвертация LibreOffice',
+      ),
+    );
+  } else if (converterId == ConverterIds.pandoc) {
+    await pandoc.convert(
+      source,
+      staged,
+      targetFormat: targetFormat,
+      sourceFormat: inputExt,
+      cancel: context.cancel,
+      onProgress: (fraction, stage) => _mapEngineProgress(
+        context,
+        fraction,
+        stage,
+        start: 0.1,
+        end: 0.85,
+        fallbackStage: 'Конвертация Pandoc',
+      ),
+    );
+  } else if (converterId == ConverterIds.djvuLibre) {
+    await djvuLibre.convert(
+      source,
+      staged,
+      targetFormat: targetFormat,
+      sourceFormat: inputExt,
+      cancel: context.cancel,
+      onProgress: (fraction, stage) => _mapEngineProgress(
+        context,
+        fraction,
+        stage,
+        start: 0.1,
+        end: 0.85,
+        fallbackStage: 'Конвертация DjVuLibre',
+      ),
+    );
+  } else if (converterId == ConverterIds.book) {
+    context.progress(0.2, stage: 'Чтение книги');
+    final inputBytes = await _readBytes(source, 'исходный файл');
+    final BookDocument book;
+    try {
+      if (inputExt == 'epub') {
+        book = EpubReader.readBytes(
+          inputBytes,
+          sourceName: p.basename(source.path),
+        );
+      } else if (inputExt == 'fb2') {
+        book = Fb2Reader.readBytes(
+          inputBytes,
+          sourceName: p.basename(source.path),
+        );
+      } else {
+        throw EngineException(
+          'Книжный конвертер не поддерживает входной формат «$inputExt».',
+        );
+      }
+    } on BookFormatException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    context.cancel.throwIfCancelled();
+    context.progress(0.55, stage: 'Формирование $targetFormat');
+    final List<int> outputBytes = switch (targetFormat) {
+      'md' => utf8.encode(book.toMarkdown()),
+      'txt' => utf8.encode(book.toPlainText()),
+      'html' => utf8.encode(book.toHtml()),
+      'pdf' => await BookPdfWriter().build(book, title: book.title),
+      _ => throw EngineException(
+        'Книжный конвертер не поддерживает целевой формат «$targetFormat».',
+      ),
+    };
+    await staged.writeAsBytes(outputBytes, flush: true);
+  } else if (converterId == ConverterIds.ffmpeg) {
+    if (!mediaEngine.isInstalled) {
+      throw const EngineException('FFmpeg недоступен (не установлен).');
+    }
+    context.progress(0.1, stage: 'Конвертация медиа');
+    await mediaEngine.convert(
+      source,
+      staged,
+      cancel: context.cancel,
+      onProgress: (fraction, stage) => _mapEngineProgress(
+        context,
+        fraction,
+        stage,
+        start: 0.1,
+        end: 0.85,
+        fallbackStage: 'Конвертация медиа',
+      ),
+    );
+  } else if (converterId == ConverterIds.data) {
+    context.progress(0.2, stage: 'Разбор $inputExt');
+    final Uint8List outputBytes;
+    try {
+      final from = StructuredFormat.fromExtension(inputExt);
+      final to = StructuredFormat.fromExtension(targetFormat);
+      final inputBytes = await _readBytes(source, 'исходный файл');
+      outputBytes = StructuredDataConverter.convert(
+        bytes: inputBytes,
+        from: from,
+        to: to,
+        sheetName: context.stringOption('sheetName'),
+        allSheets: context.boolOption('allSheets'),
+      );
+    } on StructuredDataException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    context.cancel.throwIfCancelled();
+    context.progress(0.7, stage: 'Сохранение результата');
+    await staged.writeAsBytes(outputBytes, flush: true);
+  } else if (converterId == ConverterIds.email) {
+    context.progress(0.2, stage: 'Разбор письма');
+    final inputBytes = await _readBytes(source, 'файл письма');
+    final EmailMessage message;
+    try {
+      if (inputExt == 'eml') {
+        message = parseEmlBytes(inputBytes);
+      } else if (inputExt == 'msg') {
+        message = parseMsgBytes(inputBytes);
+      } else {
+        throw EngineException(
+          'Почтовый конвертер не поддерживает входной формат «$inputExt».',
+        );
+      }
+    } on EmailParseException catch (error) {
+      throw EngineException(error.message, cause: error);
+    } on MsgParseException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    context.cancel.throwIfCancelled();
+    emailAttachmentCount = message.attachments.length;
+    context.progress(0.45, stage: 'Формирование $targetFormat');
+    final List<int> mainBytes;
+    if (targetFormat == 'pdf') {
+      mainBytes = await buildEmailPdf(message, title: message.subject);
+    } else if (targetFormat == 'html') {
+      final htmlBody = message.htmlBody;
+      mainBytes = (htmlBody != null && htmlBody.trim().isNotEmpty)
+          ? utf8.encode(htmlBody)
+          : utf8.encode(_emailFallbackHtml(message));
+    } else if (targetFormat == 'txt') {
+      final textBody = message.textBody;
+      final text = (textBody != null && textBody.trim().isNotEmpty)
+          ? textBody
+          : EmailHtmlParser.toPlainText(message.htmlBody ?? '');
+      mainBytes = utf8.encode(text);
+    } else {
+      throw EngineException(
+        'Почтовый конвертер не поддерживает целевой формат «$targetFormat».',
+      );
+    }
+    await staged.writeAsBytes(mainBytes, flush: true);
+    final extractAttachments = context.boolOption(
+      'extractAttachments',
+      fallback: true,
+    );
+    if (extractAttachments && message.attachments.isNotEmpty) {
+      context.progress(0.7, stage: 'Сохранение вложений');
+      final attachmentsWork = Directory(
+        context.workspace.resolveInside(
+          context.workspace.workDir,
+          'attachments',
+        ),
+      );
+      final List<File> saved;
+      try {
+        await attachmentsWork.create(recursive: true);
+        saved = await message.saveAttachments(attachmentsWork);
+      } on FileSystemException catch (error) {
+        throw EngineException(
+          'Не удалось сохранить вложения письма: ${error.message}',
+          cause: error,
+        );
+      }
+      final targetDirPath = outputDir != null && outputDir.isNotEmpty
+          ? Directory(outputDir).absolute.path
+          : p.dirname(source.absolute.path);
+      final attachmentsDir = p.join(
+        targetDirPath,
+        '${p.basenameWithoutExtension(source.path)}_attachments',
+      );
+      emailPlan = _EmailAttachmentPlan(files: saved, targetDir: attachmentsDir);
+    }
+  } else if (converterId == ConverterIds.vcard ||
+      converterId == ConverterIds.ics) {
+    context.progress(0.2, stage: 'Разбор ${inputExt.toUpperCase()}');
+    final inputBytes = await _readBytes(source, 'исходный файл');
+    final List<Map<String, String>> rows;
+    try {
+      rows = converterId == ConverterIds.vcard
+          ? VcfParser.parseBytes(inputBytes)
+          : IcsParser.parseBytes(inputBytes);
+    } on VCardParseException catch (error) {
+      throw EngineException(error.message, cause: error);
+    } on IcsParseException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    context.cancel.throwIfCancelled();
+    context.progress(0.6, stage: 'Формирование $targetFormat');
+    final Uint8List outputBytes;
+    if (targetFormat == 'csv') {
+      outputBytes = converterId == ConverterIds.vcard
+          ? VcfParser.toCsv(rows)
+          : IcsParser.toCsv(rows);
+    } else if (targetFormat == 'xlsx') {
+      outputBytes = converterId == ConverterIds.vcard
+          ? VcfParser.toXlsxBytes(rows)
+          : IcsParser.toXlsxBytes(rows);
+    } else {
+      throw EngineException(
+        'Конвертер «$converterId» не поддерживает целевой формат «$targetFormat».',
+      );
+    }
+    await staged.writeAsBytes(outputBytes, flush: true);
+  } else {
+    throw EngineException('Конвертер «$converterId» не поддерживается.');
+  }
+
+  context.cancel.throwIfCancelled();
+  await _ensureFileExists(staged, 'конвертация $inputExt → $targetFormat');
+  context.progress(0.9, stage: 'Сохранение результата');
+  final committedMain = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final outputs = <String>[committedMain];
+  if (emailPlan != null) {
+    final files = emailPlan.files;
+    for (var i = 0; i < files.length; i++) {
+      context.cancel.throwIfCancelled();
+      final savedFile = files[i];
+      await _ensureFileExists(savedFile, 'вложение письма');
+      final targetAttachment = _uniquePath(
+        emailPlan.targetDir,
+        p.basenameWithoutExtension(savedFile.path),
+        p.extension(savedFile.path),
+      );
+      outputs.add(
+        await _commitResult(
+          context,
+          staged: savedFile,
+          targetPath: targetAttachment,
+        ),
+      );
+      context.progress(
+        0.92 + 0.06 * ((i + 1) / files.length),
+        stage: 'Вложение ${i + 1}/${files.length}',
+      );
+    }
+    context.log('info', 'Сохранено вложений письма: ${files.length}');
+  }
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await _totalBytes(outputs);
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'input_format': inputExt,
+      'output_format': targetFormat,
+      'converter': converterId,
+      'attachments': ?emailAttachmentCount,
+      'bytes': bytesOut,
+    },
+  );
+}
+
+String _escapeHtml(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+String _emailDateLabel(EmailMessage message) {
+  final date = message.date;
+  if (date != null) {
+    final utc = date.toUtc();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(utc.day)}.${two(utc.month)}.${utc.year} '
+        '${two(utc.hour)}:${two(utc.minute)} UTC';
+  }
+  return (message.dateRaw ?? '').trim();
+}
+
+String _emailFallbackHtml(EmailMessage message) {
+  final buffer = StringBuffer();
+  buffer.write('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n');
+  buffer.write('<title>${_escapeHtml(message.subject)}</title>\n</head>\n');
+  buffer.write('<body>\n');
+  final subject = message.subject.trim();
+  buffer.write(
+    '<h1>${_escapeHtml(subject.isEmpty ? 'Письмо без темы' : subject)}</h1>\n',
+  );
+  buffer.write('<table>\n');
+  void row(String label, String value) {
+    final text = value.trim();
+    if (text.isEmpty) return;
+    buffer.write(
+      '<tr><th align="left">${_escapeHtml(label)}</th>'
+      '<td>${_escapeHtml(text)}</td></tr>\n',
+    );
+  }
+
+  row('От', message.from?.display ?? '');
+  row('Кому', message.to.map((address) => address.display).join(', '));
+  row('Копия', message.cc.map((address) => address.display).join(', '));
+  row(
+    'Скрытая копия',
+    message.bcc.map((address) => address.display).join(', '),
+  );
+  row('Ответить', message.replyTo.map((address) => address.display).join(', '));
+  row('Дата', _emailDateLabel(message));
+  buffer.write('</table>\n');
+  final textBody = message.textBody?.trim() ?? '';
+  if (textBody.isNotEmpty) {
+    buffer.write('<pre>${_escapeHtml(textBody)}</pre>\n');
+  } else {
+    final html = message.htmlBody?.trim() ?? '';
+    if (html.isNotEmpty) {
+      buffer.write(
+        '<pre>${_escapeHtml(EmailHtmlParser.toPlainText(html))}</pre>\n',
+      );
+    } else {
+      buffer.write('<p>(пустое сообщение)</p>\n');
+    }
+  }
+  if (message.attachments.isNotEmpty) {
+    buffer.write('<h2>Вложения (${message.attachments.length})</h2>\n<ul>\n');
+    for (final attachment in message.attachments) {
+      buffer.write(
+        '<li>${_escapeHtml(attachment.filename)} — '
+        '${attachment.size} Б</li>\n',
+      );
+    }
+    buffer.write('</ul>\n');
+  }
+  buffer.write('</body></html>\n');
+  return buffer.toString();
+}
+
+/* --------------------------------------------------------- text.encoding */
+
+String _encodingSuffix(TextEncodingKind kind) => switch (kind) {
+  TextEncodingKind.utf8 => 'utf8',
+  TextEncodingKind.utf8Bom => 'utf8bom',
+  TextEncodingKind.utf16Le => 'utf16le',
+  TextEncodingKind.utf16Be => 'utf16be',
+  TextEncodingKind.windows1251 => 'cp1251',
+  TextEncodingKind.cp866 => 'cp866',
+  TextEncodingKind.koi8r => 'koi8r',
+  TextEncodingKind.iso88595 => 'iso88595',
+};
+
+Future<JobOutcome> _textEncoding(JobRunContext context) async {
+  context.cancel.throwIfCancelled();
+  final source = await _requireSourceFile(context);
+  final bytesIn = await source.length();
+  final targetRaw = context.stringOption('targetEncoding');
+  if (targetRaw == null) {
+    throw const EngineException(
+      'Не указана целевая кодировка (targetEncoding).',
+    );
+  }
+  final TextEncodingKind targetKind;
+  try {
+    targetKind = TextEncodingKind.parse(targetRaw);
+  } on TextEncodingException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  final sourceRaw = context.stringOption('sourceEncoding');
+  TextEncodingKind? sourceKind;
+  if (sourceRaw != null && sourceRaw.toLowerCase() != 'auto') {
+    try {
+      sourceKind = TextEncodingKind.parse(sourceRaw);
+    } on TextEncodingException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+  }
+  final lineEndingRaw = (context.stringOption('lineEnding') ?? 'keep')
+      .toLowerCase();
+  final LineEnding? lineEnding = switch (lineEndingRaw) {
+    'keep' => null,
+    'lf' => LineEnding.lf,
+    'crlf' => LineEnding.crlf,
+    _ => throw EngineException(
+      'Неизвестный режим окончаний строк «$lineEndingRaw» '
+      '(допустимо: keep, lf, crlf).',
+    ),
+  };
+  final strict = context.boolOption('strict');
+  context.log(
+    'info',
+    'Перекодировка ${p.basename(source.path)}: '
+        '${sourceKind?.id ?? 'авто'} → ${targetKind.id}'
+        '${lineEnding == null ? '' : ', окончания строк: ${lineEnding.name}'}',
+  );
+  context.progress(0.1, stage: 'Подготовка перекодировки');
+  final inputBytes = await _readBytes(source, 'исходный файл');
+  context.progress(0.2, stage: 'Определение кодировки');
+  final String text;
+  final TextEncodingKind detected;
+  try {
+    final decoded = decodeBytes(inputBytes, encoding: sourceKind);
+    text = decoded.text;
+    detected = decoded.encoding;
+  } on TextEncodingException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  final normalized = lineEnding == null
+      ? text
+      : normalizeLineEndings(text, ending: lineEnding);
+  context.progress(0.55, stage: 'Кодирование ${targetKind.displayName}');
+  final List<int> encoded;
+  try {
+    encoded = encodeText(normalized, targetKind, strict: strict);
+  } on TextEncodingException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  final originalExtension = p.extension(source.path);
+  final extension = originalExtension.isEmpty ? '.txt' : originalExtension;
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: extension,
+    suffix: '_${_encodingSuffix(targetKind)}',
+  );
+  context.progress(0.7, stage: 'Сохранение результата');
+  final staged = await _stageBytes(context, 'result$extension', encoded);
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await File(committed).length();
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'detected_encoding': detected.id,
+      'target_encoding': targetKind.id,
+      'line_ending': lineEnding?.name ?? 'keep',
+      'strict': strict,
+      'bytes_in': bytesIn,
+      'bytes_out': bytesOut,
+    },
+  );
+}

@@ -18,9 +18,30 @@
 | 2    | ✅ Изображения (ImageMagick + нативные кодеки Android), сжатие до целевого веса, EXIF/GPS (чтение/редактирование/удаление/JSON), мобильный сканер CameraX (границы, перспектива, фильтры, PDF)                                                                                                                                                                                                                                                                       |
 | 3    | ✅ PDF-студия: MuPDF + QPDF (Windows) / PDFBox-Android + PdfRenderer (Android): merge/split (диапазоны, шаг, закладки, белые листы, размер), визуальный редактор страниц, N-up/буклет/развороты, сжатие до веса, AES-256 и права, True Redaction + PII, водяные знаки/номера/Бейтс/штампы ЭП и факсимиле, Diff, структурный PDF/A + проверка, AcroForm + зашифрованные карточки, инспектор `.sig`/`.p7s`/PDF-подписей, QR-разделители, восстановление и линеаризация |
 | 4    | ✅ Офлайн OCR: RapidOCR-json v1.1.0 (Windows) / ONNX Runtime Android, нормализатор омоглифов и CER-фикстуры, TXT/Markdown/таблицы XLSX+CSV, Searchable PDF (невидимый слой), реквизиты `.omniforge.json`, FTS5-поиск, dHash-дубликаты, быстрый захват экрана/буфера Windows (сборки/тесты; smoke на Android и интерактивный захват — `BLOCKED`)                                                                                                                      |
-| 5    | Офисные форматы, книги, EML/MSG, медиа (FFmpeg), архивы (7-Zip), whisper.cpp, Mail Merge, XLSX Diff                                                                                                                                                                                                                                                                                                                                                                  |
+| 5    | ✅ Документы, медиа и архивы: реестр конвертаций (LibreOffice/Pandoc/DjVuLibre, книги EPUB/FB2→MD/TXT/PDF), JSON↔YAML↔XML↔CSV↔TSV↔XLSX, кодировки CP1251/CP866/KOI8-R/ISO-8859-5, шаблонное переименование, EML/MSG→PDF+вложения, VCF/ICS→таблицы, FFmpeg (перекодирование, stream-copy trim, EBU R128, 2-pass до веса, кадры/обложки), 7-Zip (ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256, тома), whisper.cpp, XLSX Diff/Merge, Mail Merge DOCX                                   |
 | 6    | Конструктор пайплайнов, очередь задач, watch folders, контекстное меню Windows, трей, Foreground Service Android                                                                                                                                                                                                                                                                                                                                                     |
 | 7    | REST API + WebSocket, CLI, Android Intents/ContentProvider, LAN Drop, стресс-тесты, релизные сборки                                                                                                                                                                                                                                                                                                                                                                  |
+
+### Документы, медиа и архивы (Этап 5)
+
+- **Документы и данные** («Инструменты → Документы и данные»): универсальная конвертация по курируемому реестру
+  (LibreOffice Headless при наличии `soffice.exe`, Pandoc, DjVuLibre, книги EPUB/FB2 → Markdown/TXT/HTML/PDF,
+  JSON↔YAML↔XML↔CSV↔TSV↔XLSX), EML/MSG → PDF с шапкой и вложениями (или HTML/TXT), VCF/ICS → CSV/XLSX,
+  перекодировка текста (UTF-8/UTF-8 BOM/UTF-16/Windows-1251/CP866/KOI8-R/ISO-8859-5) с LF/CRLF, переименование по
+  шаблону (`{date}`, `{counter:03d}`, `{orig_name}`, regex, транслитерация ГОСТ 7.79-2000) с предпросмотром и
+  подтверждением, Mail Merge DOCX по таблице XLSX, сравнение и объединение книг XLSX.
+- **Медиа** («Инструменты → Медиа»): FFmpeg/FFprobe — перекодирование аудио/видео (включая H.264/H.265/AV1 и
+  пресет 3CX `3cx.wav`), извлечение аудио и обложек, stream-copy обрезка без пережатия, нормализация громкости
+  EBU R128, 2-pass сжатие видео/аудио до целевого размера, извлечение кадров; транскрибация whisper.cpp
+  (`models/whisper/ggml-small-q5_1.bin`) в TXT/SRT/VTT.
+- **Архивы** («Инструменты → Архивы»): 7-Zip CLI — создание/распаковка/просмотр ZIP, 7Z, TAR, GZ, BZ2, XZ,
+  AES-256 для ZIP/7Z, шифрование заголовков 7z (`-mhe=on`), многотомные архивы заданного размера, безопасная
+  проверка путей. ZSTD и RAR установленным `7za 9.20` не поддерживаются (честное ограничение).
+- **Движки:** `ffmpeg.exe`, `ffprobe.exe`, `7za.exe`, `pandoc.exe`, `ddjvu.exe`, `whisper-cli.exe` и модель
+  Whisper скачиваются `scripts/fetch_engines.ps1`. LibreOffice Headless опционален: положите портативный
+  `soffice.exe` в `engines/LibreOfficePortable/program/` (или задайте `OMNIFORGE_SOFFICE`/PATH). На Android
+  работают чистый Dart (данные, кодировки, книги EPUB/FB2, почта, VCF/ICS, XLSX/Mail Merge, переименование),
+  а sidecar-инструменты (LibreOffice/Pandoc/FFmpeg/7-Zip/Whisper) доступны только в Windows-версии.
 
 ## Сборка и релизы
 

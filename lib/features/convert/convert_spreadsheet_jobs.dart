@@ -1,0 +1,275 @@
+part of 'convert_jobs.dart';
+
+/* ----------------------------------------------------- spreadsheet jobs */
+
+Future<JobOutcome> _spreadsheetDiff(JobRunContext context) async {
+  context.cancel.throwIfCancelled();
+  final left = await _requireNamedFile(
+    context.stringOption('left'),
+    'левый файл XLSX (left)',
+  );
+  final right = await _requireNamedFile(
+    context.stringOption('right'),
+    'правый файл XLSX (right)',
+  );
+  final outputDir = context.stringOption('outputDir');
+  final bytesIn = await left.length() + await right.length();
+  context.log(
+    'info',
+    'Сравнение XLSX: ${p.basename(left.path)} ↔ ${p.basename(right.path)}',
+  );
+  context.progress(0.1, stage: 'Сравнение книг XLSX');
+  final XlsxDiffResult diff;
+  try {
+    diff = await XlsxDiff.compare(left, right);
+  } on SpreadsheetException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.6, stage: 'Формирование отчётов');
+  final xlsxBytes = diff.toXlsxBytes();
+  final csvRows = diff
+      .toCsvRows()
+      .map(
+        (row) =>
+            row.map((cell) => cell?.toString() ?? '').toList(growable: false),
+      )
+      .toList(growable: false);
+  final csvBytes = CsvWriter.write(csvRows);
+  final xlsxStaged = await _stageBytes(context, 'diff.xlsx', xlsxBytes);
+  final csvStaged = await _stageBytes(context, 'diff.csv', csvBytes);
+  final xlsxTarget = planOutputPath(
+    sourcePath: left.path,
+    outputDir: outputDir,
+    extension: '.xlsx',
+    suffix: '_diff',
+  );
+  final csvTarget = planOutputPath(
+    sourcePath: left.path,
+    outputDir: outputDir,
+    extension: '.csv',
+    suffix: '_diff',
+  );
+  context.progress(0.8, stage: 'Сохранение результата');
+  final outputs = <String>[
+    await _commitResult(context, staged: xlsxStaged, targetPath: xlsxTarget),
+    await _commitResult(context, staged: csvStaged, targetPath: csvTarget),
+  ];
+  final changedSheets = diff.sheets
+      .where((sheet) => sheet.hasChanges)
+      .toList(growable: false);
+  context.log(
+    'info',
+    'XLSX-сравнение завершено: листов ${diff.sheets.length}, '
+        'изменённых ${changedSheets.length}, изменений ${diff.totalChanges}',
+  );
+  for (final sheet in changedSheets) {
+    context.log(
+      'info',
+      'Лист «${sheet.sheetName}»: ${sheet.statusLabel}, '
+          'изменений ${sheet.changes.length}',
+    );
+  }
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await _totalBytes(outputs);
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'total_changes': diff.totalChanges,
+      'has_changes': diff.hasChanges,
+      'sheets': diff.sheets
+          .map((sheet) => sheet.sheetName)
+          .toList(growable: false),
+      'sheet_count': diff.sheets.length,
+    },
+  );
+}
+
+Future<JobOutcome> _spreadsheetMerge(JobRunContext context) async {
+  context.cancel.throwIfCancelled();
+  final paths = _stringList(context.input['inputs']);
+  if (paths.length < 2) {
+    throw const EngineException(
+      'Для объединения XLSX нужно не менее двух файлов (inputs).',
+    );
+  }
+  final files = <File>[];
+  var bytesIn = 0;
+  for (final path in paths) {
+    final file = await _requireFilePath(path, 'файл XLSX для объединения');
+    files.add(file);
+    bytesIn += await file.length();
+  }
+  final baseRaw = context.stringOption('base');
+  File? baseFile;
+  if (baseRaw != null) {
+    baseFile = await _requireFilePath(baseRaw, 'базовый файл XLSX (base)');
+    bytesIn += await baseFile.length();
+  }
+  final strategyRaw = context.stringOption('strategy') ?? 'appendRows';
+  final XlsxMergeStrategy strategy = switch (strategyRaw.toLowerCase()) {
+    'appendrows' || 'append_rows' || 'append' => XlsxMergeStrategy.appendRows,
+    'separatesheets' ||
+    'separate_sheets' ||
+    'separate' => XlsxMergeStrategy.separateSheets,
+    'replace' => XlsxMergeStrategy.replace,
+    _ => throw EngineException(
+      'Неизвестная стратегия объединения XLSX «$strategyRaw» '
+      '(допустимо: appendRows, separateSheets, replace).',
+    ),
+  };
+  final outputDir = context.stringOption('outputDir');
+  context.log(
+    'info',
+    'Объединение XLSX: файлов ${files.length}'
+        '${baseFile != null ? ', с базовой книгой' : ''}, '
+        'стратегия ${strategy.name}',
+  );
+  context.progress(0.1, stage: 'Чтение и объединение XLSX');
+  final XlsxMergeResult result;
+  try {
+    result = await XlsxMerger.merge(
+      inputs: files,
+      base: baseFile,
+      strategy: strategy,
+    );
+  } on SpreadsheetException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.65, stage: 'Сохранение результата');
+  final staged = await _stageBytes(
+    context,
+    'merged.xlsx',
+    result.toXlsxBytes(),
+  );
+  final targetPath = planOutputPath(
+    sourcePath: files.first.path,
+    outputDir: outputDir,
+    extension: '.xlsx',
+    suffix: '_merged',
+  );
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  for (final warning in result.warnings) {
+    context.log('warn', warning);
+  }
+  context.log(
+    'info',
+    'Объединено листов: ${result.sheets.length}, '
+        'строк: ${result.rowCount}, предупреждений: ${result.warnings.length}',
+  );
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await File(committed).length();
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'sheets': result.sheets.length,
+      'rows': result.rowCount,
+      'warnings': result.warnings.length,
+      'strategy': strategy.name,
+    },
+  );
+}
+
+Future<JobOutcome> _spreadsheetMailMerge(JobRunContext context) async {
+  context.cancel.throwIfCancelled();
+  final template = await _requireNamedFile(
+    context.stringOption('template'),
+    'шаблон DOCX (template)',
+  );
+  final data = await _requireNamedFile(
+    context.stringOption('data'),
+    'файл данных XLSX (data)',
+  );
+  final bytesIn = await template.length() + await data.length();
+  final outputDir = context.stringOption('outputDir');
+  final fileNameTemplate = context.stringOption('fileNameTemplate');
+  final sheetName = context.stringOption('sheetName');
+  final stagingDir = Directory(
+    context.workspace.resolveInside(context.workspace.workDir, 'mailmerge'),
+  );
+  await stagingDir.create(recursive: true);
+  context.log(
+    'info',
+    'Mail Merge: шаблон ${p.basename(template.path)}, '
+        'данные ${p.basename(data.path)}',
+  );
+  context.progress(0.05, stage: 'Генерация документов Mail Merge');
+  final MailMergeResult result;
+  try {
+    result = await MailMerge.run(
+      templateDocx: template,
+      dataXlsx: data,
+      outputDir: stagingDir,
+      fileNameTemplate: fileNameTemplate,
+      sheetName: sheetName,
+      overwrite: false,
+    );
+  } on SpreadsheetException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  final targetDir = outputDir != null && outputDir.isNotEmpty
+      ? Directory(outputDir).absolute.path
+      : p.join(
+          p.dirname(template.absolute.path),
+          '${p.basenameWithoutExtension(template.path)}_mailmerge',
+        );
+  try {
+    await Directory(targetDir).create(recursive: true);
+  } on FileSystemException catch (error) {
+    throw EngineException(
+      'Не удалось создать каталог результатов Mail Merge «$targetDir»: '
+      '${error.message}',
+      cause: error,
+    );
+  }
+  final files = result.files;
+  final outputs = <String>[];
+  for (var i = 0; i < files.length; i++) {
+    context.cancel.throwIfCancelled();
+    final file = files[i];
+    await _ensureFileExists(file, 'документ Mail Merge');
+    final name = p.basename(file.path);
+    final targetPath = _uniquePath(
+      targetDir,
+      p.basenameWithoutExtension(name),
+      p.extension(name),
+    );
+    context.progress(
+      0.15 + 0.8 * ((i + 1) / (files.isEmpty ? 1 : files.length)),
+      stage: 'Сохранение ${i + 1}/${files.length}',
+    );
+    outputs.add(
+      await _commitResult(context, staged: file, targetPath: targetPath),
+    );
+  }
+  for (final warning in result.warnings) {
+    context.log('warn', warning);
+  }
+  context.log(
+    'info',
+    'Mail Merge завершён: документов ${outputs.length}, '
+        'строк данных ${result.rowCount}, предупреждений ${result.warnings.length}',
+  );
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await _totalBytes(outputs);
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'rows': result.rowCount,
+      'files': outputs.length,
+      'warnings': result.warnings.length,
+    },
+  );
+}

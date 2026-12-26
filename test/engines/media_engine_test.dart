@@ -1,0 +1,1600 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:omniforge/core/error/app_exception.dart';
+import 'package:omniforge/core/process/cancellation.dart';
+import 'package:omniforge/engines/base_engine.dart';
+import 'package:omniforge/engines/media/ffmpeg_media_engine.dart';
+import 'package:omniforge/engines/sidecar/ffmpeg_progress.dart';
+import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
+
+MediaStreamInfo _stream({
+  required int index,
+  required MediaStreamKind kind,
+  required String codec,
+  int? width,
+  int? height,
+  double? fps,
+  int? channels,
+  int? sampleRate,
+  bool attachedPic = false,
+  String? language,
+}) {
+  return MediaStreamInfo(
+    index: index,
+    kind: kind,
+    codecName: codec,
+    width: width,
+    height: height,
+    fps: fps,
+    channels: channels,
+    sampleRate: sampleRate,
+    attachedPic: attachedPic,
+    disposition: <String, int>{'attached_pic': attachedPic ? 1 : 0},
+    language: language,
+  );
+}
+
+MediaProbe _probe({bool video = true, bool audio = true, bool cover = false}) {
+  return MediaProbe(
+    formatName: 'mov,mp4,m4a,3gp,3g2,mj2',
+    duration: const Duration(milliseconds: 1500),
+    sizeBytes: 27779,
+    bitRate: 148154,
+    streams: <MediaStreamInfo>[
+      if (video)
+        _stream(
+          index: 0,
+          kind: MediaStreamKind.video,
+          codec: 'h264',
+          width: 160,
+          height: 120,
+          fps: 10,
+        ),
+      if (audio)
+        _stream(
+          index: 1,
+          kind: MediaStreamKind.audio,
+          codec: 'aac',
+          channels: 1,
+          sampleRate: 44100,
+        ),
+      if (cover)
+        _stream(
+          index: 2,
+          kind: MediaStreamKind.video,
+          codec: 'mjpeg',
+          width: 200,
+          height: 200,
+          attachedPic: true,
+        ),
+    ],
+  );
+}
+
+const String _ffprobeSample = '''
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "h264",
+      "codec_long_name": "H.264 / AVC",
+      "codec_type": "video",
+      "width": 160,
+      "height": 120,
+      "r_frame_rate": "10/1",
+      "avg_frame_rate": "10/1",
+      "duration": "1.500000",
+      "bit_rate": "72778",
+      "disposition": {"default": 1, "attached_pic": 0},
+      "tags": {"language": "rus", "handler_name": "VideoHandler"}
+    },
+    {
+      "index": 1,
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 1,
+      "bit_rate": "63477",
+      "duration": "1.500000",
+      "disposition": {"default": 1, "attached_pic": 0},
+      "tags": {"language": "eng"}
+    },
+    {
+      "index": 2,
+      "codec_name": "subrip",
+      "codec_type": "subtitle",
+      "tags": {"language": "rus"}
+    },
+    {
+      "index": 3,
+      "codec_name": "mjpeg",
+      "codec_type": "video",
+      "width": 200,
+      "height": 200,
+      "disposition": {"attached_pic": 1}
+    }
+  ],
+  "chapters": [
+    {
+      "id": 1,
+      "start_time": "0.000000",
+      "end_time": "0.750000",
+      "tags": {"title": "Вступление"}
+    }
+  ],
+  "format": {
+    "filename": "sample.mp4",
+    "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+    "format_long_name": "QuickTime / MOV",
+    "start_time": "0.000000",
+    "duration": "1.500000",
+    "size": "27779",
+    "bit_rate": "148154",
+    "tags": {"major_brand": "isom", "encoder": "Lavf"}
+  }
+}
+''';
+
+void main() {
+  group('parseFfprobeJson', () {
+    test('разбирает полный вывод ffprobe: потоки, обложку, главы и теги', () {
+      final probe = parseFfprobeJson(_ffprobeSample);
+      expect(probe.formatName, 'mov,mp4,m4a,3gp,3g2,mj2');
+      expect(probe.formatLongName, 'QuickTime / MOV');
+      expect(probe.duration, const Duration(milliseconds: 1500));
+      expect(probe.sizeBytes, 27779);
+      expect(probe.bitRate, 148154);
+      expect(probe.tags['major_brand'], 'isom');
+      expect(probe.videoStreams, hasLength(2));
+      expect(probe.audioStreams, hasLength(1));
+      expect(probe.subtitleStreams, hasLength(1));
+      expect(probe.hasVideo, isTrue);
+      expect(probe.hasAudio, isTrue);
+      expect(probe.hasSubtitles, isTrue);
+      expect(probe.hasCoverArt, isTrue);
+      expect(probe.coverStream?.codecName, 'mjpeg');
+      expect(probe.coverStream?.attachedPic, isTrue);
+      final video = probe.videoStream!;
+      expect(video.index, 0);
+      expect(video.codecName, 'h264');
+      expect(video.width, 160);
+      expect(video.height, 120);
+      expect(video.fps, closeTo(10, 0.001));
+      expect(video.language, 'rus');
+      expect(video.disposition['default'], 1);
+      final audio = probe.audioStream!;
+      expect(audio.codecName, 'aac');
+      expect(audio.channels, 1);
+      expect(audio.sampleRate, 44100);
+      expect(audio.language, 'eng');
+      expect(audio.fps, isNull);
+      expect(probe.chapters, hasLength(1));
+      expect(probe.chapters.first.title, 'Вступление');
+      expect(probe.chapters.first.start, const Duration(milliseconds: 0));
+      expect(probe.chapters.first.end, const Duration(milliseconds: 750));
+      expect(() => jsonEncode(probe.toJson()), returnsNormally);
+      final encoded = jsonEncode(probe.toJson());
+      expect(encoded, contains('attached_pic'));
+    });
+
+    test('устойчив к отсутствующим полям и подставляет размер файла', () {
+      final probe = parseFfprobeJson(
+        '{"format":{"format_name":"wav"},"streams":[{"codec_type":"audio"}]}',
+        fallbackSizeBytes: 1234,
+      );
+      expect(probe.formatName, 'wav');
+      expect(probe.duration, isNull);
+      expect(probe.sizeBytes, 1234);
+      expect(probe.bitRate, isNull);
+      expect(probe.hasAudio, isTrue);
+      expect(probe.audioStream?.codecName, 'unknown');
+      expect(probe.audioStream?.channels, isNull);
+      expect(probe.audioStream?.fps, isNull);
+      expect(probe.hasVideo, isFalse);
+      expect(probe.chapters, isEmpty);
+      expect(probe.tags, isEmpty);
+    });
+
+    test('берёт длительность из потока, если формат её не содержит', () {
+      final probe = parseFfprobeJson(
+        '{"format":{"format_name":"mpegts"},"streams":['
+        '{"codec_type":"audio","duration":"2.250000","codec_name":"mp2"}]}',
+      );
+      expect(probe.duration, const Duration(milliseconds: 2250));
+      expect(probe.audioStream?.duration, const Duration(milliseconds: 2250));
+    });
+
+    test('некорректный JSON и пустая структура отклоняются', () {
+      expect(
+        () => parseFfprobeJson('{not json'),
+        throwsA(isA<MediaProbeException>()),
+      );
+      expect(() => parseFfprobeJson('[]'), throwsA(isA<MediaProbeException>()));
+      expect(() => parseFfprobeJson('{}'), throwsA(isA<MediaProbeException>()));
+    });
+
+    test('пакетная дробь fps и «0/0» обрабатываются корректно', () {
+      final probe = parseFfprobeJson(
+        '{"format":{"format_name":"mp4","duration":"N/A"},"streams":['
+        '{"codec_type":"video","avg_frame_rate":"0/0","r_frame_rate":"30000/1001"},'
+        '{"codec_type":"audio","avg_frame_rate":"0/0","r_frame_rate":"0/0"}'
+        ']}',
+      );
+      expect(probe.videoStream?.fps, closeTo(29.97, 0.01));
+      expect(probe.audioStream?.fps, isNull);
+      expect(probe.duration, isNull);
+    });
+  });
+
+  group('MediaTargetSpec и нормализация кодеков', () {
+    test('распознаёт псевдо-цели h264/h265/av1 и 3cx.wav', () {
+      final h265 = MediaTargetSpec.parse(File('/tmp/movie.h265.mkv'));
+      expect(h265.extension, 'mkv');
+      expect(h265.pseudoCodec, 'h265');
+      expect(h265.isVideoContainer, isTrue);
+
+      final h264 = MediaTargetSpec.parse(File('/tmp/h264.mp4'));
+      expect(h264.pseudoCodec, 'h264');
+      expect(h264.supportsFastStart, isTrue);
+
+      final av1 = MediaTargetSpec.parse(File('/tmp/movie.av1.mp4'));
+      expect(av1.pseudoCodec, 'av1');
+
+      final threeCx = MediaTargetSpec.parse(File('/tmp/voice.3cx.wav'));
+      expect(threeCx.is3cx, isTrue);
+      expect(threeCx.extension, 'wav');
+      expect(threeCx.isNoCoverAudio, isTrue);
+
+      final m4a = MediaTargetSpec.parse(File('/tmp/song.m4a'));
+      expect(m4a.supportsAttachedCover, isTrue);
+      expect(m4a.isAudioContainer, isTrue);
+      expect(m4a.supportsFastStart, isTrue);
+
+      final wav = MediaTargetSpec.parse(File('/tmp/song.wav'));
+      expect(wav.isNoCoverAudio, isTrue);
+      expect(wav.supportsAttachedCover, isFalse);
+    });
+
+    test('h266 отклоняется с понятным сообщением про libx266', () {
+      expect(
+        () => MediaTargetSpec.parse(File('/tmp/movie.h266.mp4')),
+        throwsA(
+          isA<MediaFormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('libx266'),
+          ),
+        ),
+      );
+      expect(
+        () => normalizeVideoCodec('h266'),
+        throwsA(isA<MediaFormatException>()),
+      );
+      expect(
+        () => normalizeVideoCodec('libx266'),
+        throwsA(isA<MediaFormatException>()),
+      );
+      expect(
+        () => normalizeVideoCodec('libvvenc'),
+        throwsA(isA<MediaFormatException>()),
+      );
+    });
+
+    test('пустое расширение отклоняется', () {
+      expect(
+        () => MediaTargetSpec.parse(File('/tmp/out')),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('нормализация алиасов кодеков', () {
+      expect(normalizeVideoCodec('h264'), 'libx264');
+      expect(normalizeVideoCodec('avc'), 'libx264');
+      expect(normalizeVideoCodec('hevc'), 'libx265');
+      expect(normalizeVideoCodec('av1'), 'libaom-av1');
+      expect(normalizeVideoCodec('vp9'), 'libvpx-vp9');
+      expect(
+        () => normalizeVideoCodec('copy'),
+        throwsA(isA<EngineException>()),
+      );
+      expect(normalizeAudioCodec('mp3'), 'libmp3lame');
+      expect(normalizeAudioCodec('vorbis'), 'libvorbis');
+      expect(normalizeAudioCodec('opus'), 'libopus');
+      expect(normalizeAudioCodec('pcm'), 'pcm_s16le');
+      expect(
+        () => normalizeAudioCodec('copy'),
+        throwsA(isA<EngineException>()),
+      );
+      expect(defaultVideoCodecForExtension('webm'), 'libvpx-vp9');
+      expect(defaultVideoCodecForExtension('mp4'), 'libx264');
+      expect(defaultAudioCodecForExtension('mp3'), 'libmp3lame');
+      expect(defaultAudioCodecForExtension('webm'), 'libopus');
+      expect(defaultAudioCodecForExtension('wav'), 'pcm_s16le');
+      expect(isLosslessAudioCodec('flac'), isTrue);
+      expect(isLosslessAudioCodec('aac'), isFalse);
+    });
+  });
+
+  group('buildFfprobeArgs', () {
+    test('содержит json, format, streams, chapters и путь файла', () {
+      final args = buildFfprobeArgs(File(r'C:\media\sample.mp4'));
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-v',
+          'error',
+          '-print_format',
+          'json',
+          '-show_format',
+          '-show_streams',
+          '-show_chapters',
+        ]),
+      );
+      expect(args.last, r'C:\media\sample.mp4');
+    });
+  });
+
+  group('buildConvertArgs', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('видео mp4: кодеки, CRF, пресет, масштаб, faststart, фрагмент', () {
+      final args = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\out.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\out.mp4')),
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+        crf: 23,
+        preset: 'veryfast',
+        audioBitrateKbps: 128,
+        width: 320,
+        height: 240,
+        start: const Duration(milliseconds: 500),
+        duration: const Duration(milliseconds: 1500),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-ss',
+          '0.500',
+          '-i',
+          source.path,
+          '-t',
+          '1.500',
+        ]),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '23',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '128k']));
+      expect(args, containsAllInOrder(<String>['-vf', 'scale=320:240']));
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(args.last, r'C:\out\out.mp4');
+    });
+
+    test('псевдо-цели h265.mkv и av1.mp4 выбирают кодеки', () {
+      final h265 = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\movie.h265.mkv',
+        target: MediaTargetSpec.parse(File(r'C:\out\movie.h265.mkv')),
+        audioCodec: 'aac',
+      );
+      expect(h265, containsAllInOrder(<String>['-c:v', 'libx265']));
+      expect(h265, isNot(contains('-movflags')));
+
+      final av1 = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\movie.av1.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\movie.av1.mp4')),
+        audioCodec: 'aac',
+      );
+      expect(av1, containsAllInOrder(<String>['-c:v', 'libaom-av1']));
+      expect(av1, containsAllInOrder(<String>['-movflags', '+faststart']));
+    });
+
+    test('h266 отклоняется до запуска процесса', () {
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\bad.h266.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\bad.h266.mp4')),
+        ),
+        throwsA(isA<MediaFormatException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\out.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\out.mp4')),
+          videoCodec: 'libx266',
+        ),
+        throwsA(isA<MediaFormatException>()),
+      );
+    });
+
+    test('конфликт кодека из имени файла и videoCodec', () {
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\movie.h265.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\movie.h265.mp4')),
+          videoCodec: 'h264',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('copyVideo / copyAudio и конфликты параметров', () {
+      final copy = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\copy.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\copy.mp4')),
+        copyVideo: true,
+        copyAudio: true,
+      );
+      expect(copy, containsAllInOrder(<String>['-c:v', 'copy']));
+      expect(copy, containsAllInOrder(<String>['-c:a', 'copy']));
+      expect(copy, isNot(contains('-crf')));
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp4')),
+          copyVideo: true,
+          crf: 20,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp4')),
+          copyVideo: true,
+          preset: 'fast',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp4')),
+          copyVideo: true,
+          videoCodec: 'h264',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp4')),
+          copyAudio: true,
+          audioCodec: 'aac',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp4')),
+          copyAudio: true,
+          audioBitrateKbps: 128,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('аудио-цели с обложкой: рецепт ConvertX (map 0:a + attached_pic)', () {
+      final args = buildConvertArgs(
+        probe: _probe(video: false, audio: true, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\song.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.m4a')),
+        audioCodec: 'aac',
+        audioBitrateKbps: 64,
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-map',
+          '0:a',
+          '-map',
+          '0:v:disp:attached_pic?',
+          '-c:v',
+          'copy',
+          '-disposition:v',
+          'attached_pic',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '64k']));
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(args, isNot(contains('-vn')));
+    });
+
+    test('аудио-цель mp3 без обложки не добавляет video map', () {
+      final args = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\song.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.mp3')),
+      );
+      expect(args, containsAllInOrder(<String>['-map', '0:a']));
+      expect(args, isNot(contains('0:v:disp:attached_pic?')));
+      expect(args, containsAllInOrder(<String>['-c:a', 'libmp3lame']));
+    });
+
+    test('аудио-цели wav/aac получают -vn и кодек по умолчанию', () {
+      final wav = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\sound.wav',
+        target: MediaTargetSpec.parse(File(r'C:\out\sound.wav')),
+      );
+      expect(wav, contains('-vn'));
+      expect(wav, containsAllInOrder(<String>['-c:a', 'pcm_s16le']));
+      expect(wav, isNot(contains('0:v:disp:attached_pic?')));
+
+      final aac = buildConvertArgs(
+        probe: _probe(cover: true),
+        source: File(r'C:\media\song.m4a'),
+        outputPath: r'C:\out\sound.aac',
+        target: MediaTargetSpec.parse(File(r'C:\out\sound.aac')),
+      );
+      expect(aac, contains('-vn'));
+      expect(aac, containsAllInOrder(<String>['-c:a', 'aac']));
+      expect(aac, isNot(contains('0:v:disp:attached_pic?')));
+    });
+
+    test('пресет 3cx.wav: mono 8 кГц pcm_s16le и запреты', () {
+      final args = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\voice.3cx.wav',
+        target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '8000',
+          '-c:a',
+          'pcm_s16le',
+        ]),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\voice.3cx.wav',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+          audioCodec: 'aac',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\voice.3cx.wav',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+          copyAudio: true,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\voice.3cx.wav',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+          audioBitrateKbps: 64,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('ico: фильтр ограничения 256x256 из ConvertX', () {
+      final args = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\favicon.ico',
+        target: MediaTargetSpec.parse(File(r'C:\out\favicon.ico')),
+        width: 64,
+        height: 64,
+      );
+      expect(args, containsAllInOrder(<String>['-filter:v', kFfmpegIcoFilter]));
+      expect(args, containsAllInOrder(<String>['-frames:v', '1', '-an']));
+      expect(args, isNot(contains('-vf')));
+      expect(args.last, r'C:\out\favicon.ico');
+    });
+
+    test('изображение из аудио с обложкой использует attached_pic', () {
+      final args = buildConvertArgs(
+        probe: _probe(video: false, audio: true, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\cover.jpg',
+        target: MediaTargetSpec.parse(File(r'C:\out\cover.jpg')),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-map',
+          '0:v:disp:attached_pic?',
+          '-frames:v',
+          '1',
+          '-an',
+        ]),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(video: false, audio: true, cover: false),
+          source: File(r'C:\media\song.wav'),
+          outputPath: r'C:\out\cover.jpg',
+          target: MediaTargetSpec.parse(File(r'C:\out\cover.jpg')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('масштабирование только по одной стороне', () {
+      final widthOnly = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\a.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\a.mp4')),
+        width: 320,
+      );
+      expect(widthOnly, containsAllInOrder(<String>['-vf', 'scale=320:-2']));
+      final heightOnly = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\b.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\b.mp4')),
+        height: 240,
+      );
+      expect(heightOnly, containsAllInOrder(<String>['-vf', 'scale=-2:240']));
+    });
+
+    test('валидация параметров конвертации', () {
+      final target = MediaTargetSpec.parse(File(r'C:\out\x.mp4'));
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          crf: 52,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      final av1 = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\x.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\x.av1.mp4')),
+        crf: 60,
+      );
+      expect(
+        av1,
+        containsAllInOrder(<String>['-c:v', 'libaom-av1', '-crf', '60']),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          preset: 'turbo',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          width: 0,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          start: const Duration(seconds: -1),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          duration: Duration.zero,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          audioBitrateKbps: 4,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.xyz',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.xyz')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp3',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp3')),
+          videoCodec: 'h264',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      final noFastStart = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\x.mp4',
+        target: target,
+        fastStart: false,
+      );
+      expect(noFastStart, isNot(contains('-movflags')));
+    });
+  });
+
+  group('buildExtractAudioArgs', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('mp3 с битрейтом и map 0:a:0', () {
+      final args = buildExtractAudioArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\audio.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\audio.mp3')),
+        codec: 'mp3',
+        bitrateKbps: 192,
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-map',
+          '0:a:0',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '192k',
+        ]),
+      );
+      expect(args, contains('-vn'));
+      expect(args.last, r'C:\out\audio.mp3');
+    });
+
+    test('копирование потока и конфликты', () {
+      final args = buildExtractAudioArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\audio.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\audio.m4a')),
+        copy: true,
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>['-vn', '-map', '0:a:0', '-c:a', 'copy']),
+      );
+      expect(
+        () => buildExtractAudioArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\audio.m4a',
+          target: MediaTargetSpec.parse(File(r'C:\out\audio.m4a')),
+          copy: true,
+          codec: 'aac',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildExtractAudioArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\audio.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\audio.mp4')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildExtractAudioArgs(
+          probe: _probe(audio: false),
+          source: source,
+          outputPath: r'C:\out\audio.mp3',
+          target: MediaTargetSpec.parse(File(r'C:\out\audio.mp3')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('обложка и faststart для m4a; 3cx.wav пресет', () {
+      final args = buildExtractAudioArgs(
+        probe: _probe(video: false, audio: true, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\song.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.m4a')),
+        bitrateKbps: 128,
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-map',
+          '0:a:0',
+          '-map',
+          '0:v:disp:attached_pic?',
+          '-c:v',
+          'copy',
+          '-disposition:v',
+          'attached_pic',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '128k']));
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+
+      final threeCx = buildExtractAudioArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\voice.3cx.wav',
+        target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+      );
+      expect(
+        threeCx,
+        containsAllInOrder(<String>[
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '8000',
+          '-c:a',
+          'pcm_s16le',
+        ]),
+      );
+    });
+  });
+
+  group('buildTrimArgs / buildTrimReencodeArgs', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('stream copy: -ss/-t, -c copy, avoid_negative_ts и faststart', () {
+      final args = buildTrimArgs(
+        source: source,
+        outputPath: r'C:\out\trim.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+        start: const Duration(milliseconds: 500),
+        duration: const Duration(milliseconds: 1000),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-ss',
+          '0.500',
+          '-i',
+          source.path,
+          '-t',
+          '1.000',
+          '-c',
+          'copy',
+          '-avoid_negative_ts',
+          'make_zero',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(args.last, r'C:\out\trim.mp4');
+    });
+
+    test('stream copy в аудио добавляет -vn', () {
+      final args = buildTrimArgs(
+        source: File(r'C:\media\in.mp3'),
+        outputPath: r'C:\out\trim.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.mp3')),
+        start: Duration.zero,
+        duration: const Duration(seconds: 1),
+      );
+      expect(args, contains('-vn'));
+      expect(args, isNot(contains('-movflags')));
+    });
+
+    test('перекодирование: libx264/aac по умолчанию и выбор кодеков', () {
+      final args = buildTrimReencodeArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\trim.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+        start: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 750),
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '23',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '192k']));
+      expect(args, isNot(contains('-c')));
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+
+      final custom = buildTrimReencodeArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\trim.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+        start: Duration.zero,
+        duration: const Duration(seconds: 1),
+        videoCodec: 'h265',
+        audioCodec: 'mp3',
+      );
+      expect(custom, containsAllInOrder(<String>['-c:v', 'libx265']));
+      expect(custom, containsAllInOrder(<String>['-c:a', 'libmp3lame']));
+
+      final audio = buildTrimReencodeArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\trim.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.mp3')),
+        start: Duration.zero,
+        duration: const Duration(seconds: 1),
+      );
+      expect(audio, contains('-vn'));
+      expect(
+        audio,
+        containsAllInOrder(<String>['-map', '0:a:0', '-c:a', 'libmp3lame']),
+      );
+    });
+
+    test('валидация обрезки', () {
+      final imageTarget = MediaTargetSpec.parse(File(r'C:\out\frame.jpg'));
+      expect(
+        () => buildTrimArgs(
+          source: source,
+          outputPath: r'C:\out\frame.jpg',
+          target: imageTarget,
+          start: Duration.zero,
+          duration: const Duration(seconds: 1),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildTrimArgs(
+          source: source,
+          outputPath: r'C:\out\trim.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+          start: const Duration(seconds: -1),
+          duration: const Duration(seconds: 1),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildTrimArgs(
+          source: source,
+          outputPath: r'C:\out\trim.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+          start: Duration.zero,
+          duration: Duration.zero,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildTrimReencodeArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\trim.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
+          start: Duration.zero,
+          duration: const Duration(seconds: 1),
+          videoCodec: 'libx266',
+        ),
+        throwsA(isA<MediaFormatException>()),
+      );
+    });
+  });
+
+  group('buildNormalizeLoudnessArgs', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('видео: копирование видео, loudnorm и AAC', () {
+      final args = buildNormalizeLoudnessArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\norm.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\norm.mp4')),
+      );
+      expect(args, containsAllInOrder(<String>['-c:v', 'copy']));
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-af',
+          'loudnorm=I=-16:TP=-1.5:LRA=11',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+        ]),
+      );
+      expect(args, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(args.last, r'C:\out\norm.mp4');
+    });
+
+    test('кастомные параметры и аудио-цель mp3', () {
+      final args = buildNormalizeLoudnessArgs(
+        probe: _probe(video: false, audio: true),
+        source: File(r'C:\media\in.wav'),
+        outputPath: r'C:\out\norm.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\norm.mp3')),
+        integratedLufs: -14.0,
+        truePeak: -1.0,
+        lra: 7.0,
+        audioCodec: 'mp3',
+        bitrateKbps: 256,
+      );
+      expect(args, contains('-vn'));
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-af',
+          'loudnorm=I=-14:TP=-1:LRA=7',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '256k',
+        ]),
+      );
+    });
+
+    test('copyVideo=false перекодирует видео; обложка сохраняется для m4a', () {
+      final reencode = buildNormalizeLoudnessArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\norm.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\norm.mp4')),
+        copyVideo: false,
+      );
+      expect(reencode, containsAllInOrder(<String>['-c:v', 'libx264']));
+      expect(reencode, isNot(containsAllInOrder(<String>['-c:v', 'copy'])));
+
+      final withCover = buildNormalizeLoudnessArgs(
+        probe: _probe(video: false, audio: true, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\norm.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\norm.m4a')),
+      );
+      expect(
+        withCover,
+        containsAllInOrder(<String>[
+          '-map',
+          '0:a',
+          '-map',
+          '0:v:disp:attached_pic?',
+          '-c:v',
+          'copy',
+          '-disposition:v',
+          'attached_pic',
+        ]),
+      );
+      expect(
+        withCover,
+        containsAllInOrder(<String>['-movflags', '+faststart']),
+      );
+    });
+
+    test('валидация параметров EBU R128', () {
+      MediaTargetSpec target() => MediaTargetSpec.parse(File(r'C:\out\x.mp4'));
+      for (final call in <void Function()>[
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          integratedLufs: -80,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          integratedLufs: -4,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          truePeak: -10,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          truePeak: 0.5,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          lra: 0,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          lra: 51,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          integratedLufs: double.nan,
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(audio: false),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.jpg',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.jpg')),
+        ),
+        () => buildNormalizeLoudnessArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target(),
+          bitrateKbps: 0,
+        ),
+      ]) {
+        expect(call, throwsA(isA<EngineException>()));
+      }
+    });
+  });
+
+  group('buildCompress*Args', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('pass1 и pass2: битрейт, passlog, аудио и faststart', () {
+      final pass1 = buildCompressPass1Args(
+        source: source,
+        videoBitrateKbps: 400,
+        passlogPrefix: r'C:\out\.of_pass_1',
+        nullSink: 'NUL',
+      );
+      expect(
+        pass1,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libx264',
+          '-preset',
+          'medium',
+          '-b:v',
+          '400k',
+          '-pix_fmt',
+          'yuv420p',
+          '-pass:v',
+          '1',
+          '-passlogfile',
+          r'C:\out\.of_pass_1',
+          '-f',
+          'null',
+          'NUL',
+        ]),
+      );
+      expect(pass1, containsAllInOrder(<String>['-an']));
+      expect(pass1.last, 'NUL');
+
+      final pass2 = buildCompressPass2Args(
+        source: source,
+        outputPath: r'C:\out\small.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\small.mp4')),
+        videoBitrateKbps: 300,
+        passlogPrefix: r'C:\out\.of_pass_1',
+        preset: 'veryfast',
+        audioBitrateKbps: 96,
+      );
+      expect(
+        pass2,
+        containsAllInOrder(<String>[
+          '-pass:v',
+          '2',
+          '-passlogfile',
+          r'C:\out\.of_pass_1',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '96k',
+        ]),
+      );
+      expect(pass2, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(pass2, containsAllInOrder(<String>['-b:v', '300k']));
+      expect(pass2.last, r'C:\out\small.mp4');
+
+      final noAudio = buildCompressPass2Args(
+        source: source,
+        outputPath: r'C:\out\small.mkv',
+        target: MediaTargetSpec.parse(File(r'C:\out\small.mkv')),
+        videoBitrateKbps: 300,
+        passlogPrefix: r'C:\out\.of_pass_1',
+        hasAudio: false,
+      );
+      expect(noAudio, containsAllInOrder(<String>['-an']));
+      expect(noAudio, isNot(containsAllInOrder(<String>['-c:a', 'aac'])));
+      expect(noAudio, isNot(contains('-movflags')));
+    });
+
+    test('одиночный проход без pass-аргументов', () {
+      final single = buildCompressSinglePassArgs(
+        source: source,
+        outputPath: r'C:\out\small.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\small.mp4')),
+        videoBitrateKbps: 250,
+        hasAudio: true,
+        audioBitrateKbps: 64,
+      );
+      expect(single, isNot(contains('-pass:v')));
+      expect(single, isNot(contains('-passlogfile')));
+      expect(single, containsAllInOrder(<String>['-b:v', '250k']));
+      expect(
+        single,
+        containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '64k']),
+      );
+    });
+
+    test('валидация параметров сжатия видео', () {
+      expect(
+        () => buildCompressPass1Args(
+          source: source,
+          videoBitrateKbps: 8,
+          passlogPrefix: r'C:\out\p',
+          nullSink: 'NUL',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildCompressPass1Args(
+          source: source,
+          videoBitrateKbps: 300,
+          passlogPrefix: '',
+          nullSink: 'NUL',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildCompressPass2Args(
+          source: source,
+          outputPath: r'C:\out\small.avi',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.avi')),
+          videoBitrateKbps: 300,
+          passlogPrefix: r'C:\out\p',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildCompressSinglePassArgs(
+          source: source,
+          outputPath: r'C:\out\small.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.mp4')),
+          videoBitrateKbps: 300,
+          preset: 'ultra',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildCompressSinglePassArgs(
+          source: source,
+          outputPath: r'C:\out\small.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.mp4')),
+          videoBitrateKbps: 300,
+          audioBitrateKbps: 4,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('сжатие аудио: CBR-битрейт, кодек по расширению, запреты', () {
+      final mp3 = buildAudioCompressArgs(
+        source: File(r'C:\media\in.wav'),
+        outputPath: r'C:\out\small.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\small.mp3')),
+        bitrateKbps: 96,
+      );
+      expect(
+        mp3,
+        containsAllInOrder(<String>[
+          '-vn',
+          '-map',
+          '0:a:0',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '96k',
+        ]),
+      );
+      final m4a = buildAudioCompressArgs(
+        source: File(r'C:\media\in.wav'),
+        outputPath: r'C:\out\small.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\small.m4a')),
+        bitrateKbps: 128,
+      );
+      expect(m4a, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '128k']));
+      expect(m4a, containsAllInOrder(<String>['-movflags', '+faststart']));
+      expect(
+        () => buildAudioCompressArgs(
+          source: source,
+          outputPath: r'C:\out\small.flac',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.flac')),
+          bitrateKbps: 96,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildAudioCompressArgs(
+          source: source,
+          outputPath: r'C:\out\small.3cx.wav',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.3cx.wav')),
+          bitrateKbps: 96,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildAudioCompressArgs(
+          source: source,
+          outputPath: r'C:\out\small.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.mp4')),
+          bitrateKbps: 96,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildAudioCompressArgs(
+          source: source,
+          outputPath: r'C:\out\small.mp3',
+          target: MediaTargetSpec.parse(File(r'C:\out\small.mp3')),
+          bitrateKbps: 4,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+  });
+
+  group('buildExtractFrameArgs / buildExtractCoverArgs', () {
+    final source = File(r'C:\media\in.mp4');
+
+    test('кадр jpg с масштабом и png без -q:v', () {
+      final jpg = buildExtractFrameArgs(
+        source: source,
+        outputPath: r'C:\out\frame_001.jpg',
+        position: const Duration(milliseconds: 250),
+        format: 'jpeg',
+        width: 64,
+      );
+      expect(
+        jpg,
+        containsAllInOrder(<String>[
+          '-ss',
+          '0.250',
+          '-i',
+          source.path,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=64:-2',
+          '-q:v',
+          '2',
+          '-an',
+          r'C:\out\frame_001.jpg',
+        ]),
+      );
+      final png = buildExtractFrameArgs(
+        source: source,
+        outputPath: r'C:\out\frame_001.png',
+        position: Duration.zero,
+        format: 'png',
+      );
+      expect(png, isNot(contains('-q:v')));
+      expect(png, contains('-ss'));
+      expect(png, contains('0.000'));
+      expect(
+        () => buildExtractFrameArgs(
+          source: source,
+          outputPath: r'C:\out\frame_001.gif',
+          position: Duration.zero,
+          format: 'gif',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildExtractFrameArgs(
+          source: source,
+          outputPath: r'C:\out\frame_001.jpg',
+          position: const Duration(seconds: -1),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('обложка: attached_pic или первый кадр видео', () {
+      final cover = buildExtractCoverArgs(
+        probe: _probe(video: false, audio: true, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\cover.jpg',
+        target: MediaTargetSpec.parse(File(r'C:\out\cover.jpg')),
+      );
+      expect(
+        cover,
+        containsAllInOrder(<String>[
+          '-i',
+          r'C:\media\song.mp3',
+          '-map',
+          '0:v:disp:attached_pic?',
+          '-frames:v',
+          '1',
+          '-q:v',
+          '2',
+          '-an',
+          r'C:\out\cover.jpg',
+        ]),
+      );
+      expect(cover, isNot(contains('-ss')));
+
+      final videoFrame = buildExtractCoverArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\cover.png',
+        target: MediaTargetSpec.parse(File(r'C:\out\cover.png')),
+      );
+      expect(
+        videoFrame,
+        containsAllInOrder(<String>[
+          '-ss',
+          '0.000',
+          '-i',
+          source.path,
+          '-frames:v',
+          '1',
+        ]),
+      );
+      expect(videoFrame, isNot(contains('-q:v')));
+      expect(videoFrame, isNot(contains('-map')));
+      expect(
+        () => buildExtractCoverArgs(
+          probe: _probe(video: false, audio: true, cover: false),
+          source: File(r'C:\media\song.wav'),
+          outputPath: r'C:\out\cover.jpg',
+          target: MediaTargetSpec.parse(File(r'C:\out\cover.jpg')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildExtractCoverArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\cover.gif',
+          target: MediaTargetSpec.parse(File(r'C:\out\cover.gif')),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+  });
+
+  group('FfmpegMediaEngine без бинарников', () {
+    late Directory sandbox;
+
+    setUp(() async {
+      sandbox = await Directory.systemTemp.createTemp('omniforge_media_empty_');
+    });
+
+    tearDown(() async {
+      if (await sandbox.exists()) await sandbox.delete(recursive: true);
+    });
+
+    test(
+      'isInstalled=false, probe unavailable, операции отклоняются',
+      () async {
+        final engines = Directory(
+          '${sandbox.path}${Platform.pathSeparator}engines',
+        );
+        final models = Directory(
+          '${sandbox.path}${Platform.pathSeparator}models',
+        );
+        await engines.create(recursive: true);
+        await models.create(recursive: true);
+        final paths = SidecarPaths.locate(
+          enginesDirOverride: engines,
+          modelsDirOverride: models,
+        );
+        final engine = FfmpegMediaEngine(paths: paths);
+        expect(engine.isInstalled, isFalse);
+        final health = await engine.probe();
+        expect(health.available, isFalse);
+        expect(health.message, contains('Не найдены'));
+        expect(
+          () => engine.probeMedia(File('missing.mp4')),
+          throwsA(isA<EngineNotFoundException>()),
+        );
+        expect(
+          () => engine.convert(File('a.mp4'), File('b.mp4')),
+          throwsA(isA<EngineException>()),
+        );
+        expect(
+          () => engine.execute(
+            const EngineRequest(operation: 'unknown'),
+            cancel: CancellationToken(),
+          ),
+          throwsA(isA<EngineException>()),
+        );
+        await engine.dispose();
+      },
+    );
+  });
+
+  group('FfmpegProgressParser', () {
+    test('разбирает строки -progress pipe:1 (out_time=...) и time=', () {
+      final parser = FfmpegProgressParser(duration: const Duration(seconds: 2));
+      expect(parser.parse('out_time=00:00:01.000000'), closeTo(50, 0.01));
+      expect(parser.parse('out_time_us=500000'), isNull);
+      expect(parser.parse('frame=10'), isNull);
+      expect(
+        FfmpegProgressParser.parseDuration('Duration: 00:00:01.50'),
+        const Duration(milliseconds: 1500),
+      );
+    });
+  });
+}

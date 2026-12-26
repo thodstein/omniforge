@@ -14,8 +14,11 @@ import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/core/storage/app_paths.dart';
 import 'package:omniforge/core/storage/key_store.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
+import 'package:omniforge/features/archive_tools/archive_tools_screen.dart';
+import 'package:omniforge/features/convert/document_tools_screen.dart';
 import 'package:omniforge/features/dashboard/import_queue_controller.dart';
 import 'package:omniforge/features/image_tools/image_tools_screen.dart';
+import 'package:omniforge/features/media_tools/media_tools_screen.dart';
 import 'package:omniforge/features/ocr/ocr_tools_screen.dart';
 import 'package:omniforge/features/scanner/scanner_screen.dart';
 import 'package:path/path.dart' as p;
@@ -322,7 +325,7 @@ void main() {
   );
 
   testWidgets(
-    'вкладка «Инструменты»: хаб открывает изображения, OCR и сканер',
+    'вкладка «Инструменты»: хаб открывает изображения, OCR, сканер, медиа, архивы и документы',
     (tester) async {
       _setSurface(tester, const Size(430, 1000));
       final harness = _Harness.create();
@@ -337,6 +340,9 @@ void main() {
       expect(find.text('PDF-студия'), findsOneWidget);
       expect(find.text('Мобильный сканер'), findsOneWidget);
       expect(find.text('OCR и реквизиты'), findsOneWidget);
+      expect(find.text('Медиа'), findsOneWidget);
+      expect(find.text('Архивы'), findsOneWidget);
+      expect(find.text('Документы и данные'), findsOneWidget);
 
       await tester.tap(find.text('Изображения'));
       await tester.pumpAndSettle();
@@ -367,6 +373,37 @@ void main() {
       Navigator.of(tester.element(find.byType(ScannerScreen))).pop();
       await tester.pumpAndSettle();
       expect(find.text('Мобильный сканер'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Медиа'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Медиа'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaToolsScreen), findsOneWidget);
+      expect(find.text('Файлы не выбраны'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(MediaToolsScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaToolsScreen), findsNothing);
+
+      await tester.ensureVisible(find.text('Архивы'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Архивы'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ArchiveToolsScreen), findsOneWidget);
+      expect(find.text('Добавить папку'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(ArchiveToolsScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ArchiveToolsScreen), findsNothing);
+
+      await tester.ensureVisible(find.text('Документы и данные'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Документы и данные'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DocumentToolsScreen), findsOneWidget);
+      expect(find.text('Файлы не выбраны'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(DocumentToolsScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(DocumentToolsScreen), findsNothing);
+      expect(find.text('Документы и данные'), findsOneWidget);
       await _unmount(tester);
     },
   );

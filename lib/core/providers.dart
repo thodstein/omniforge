@@ -3,17 +3,25 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../engines/archive/sevenzip_engine.dart';
 import '../engines/base_engine.dart';
 import '../engines/engine_registry.dart';
 import '../engines/image/android_image_codec_engine.dart';
 import '../engines/image/imagemagick_engine.dart';
+import '../engines/media/ffmpeg_media_engine.dart';
 import '../engines/ocr/android_ocr_engine.dart';
 import '../engines/ocr/ocr_engine.dart';
 import '../engines/ocr/windows_ocr_engine.dart';
+import '../engines/office/djvu_engine.dart';
+import '../engines/office/libreoffice_engine.dart';
+import '../engines/office/office_models.dart';
+import '../engines/office/pandoc_engine.dart';
 import '../engines/pdf/android_pdf_engine.dart';
 import '../engines/pdf/pdf_engine.dart';
 import '../engines/pdf/windows_pdf_engine.dart';
 import '../engines/sidecar/sidecar_paths.dart';
+import '../engines/speech/whisper_engine.dart';
+import '../features/convert/convert_jobs.dart';
 import '../features/image_tools/image_jobs.dart';
 import '../features/ocr/ocr_jobs.dart';
 import '../features/pdf_tools/pdf_jobs.dart';
@@ -68,14 +76,34 @@ final sidecarPathsProvider = Provider<SidecarPaths>(
   (ref) => SidecarPaths.locate(),
 );
 
-/// Реестр адаптеров движков (OCR-адаптер — платформенный, с health-check моделей).
+/// Реестр адаптеров движков (платформенные OCR/медиа/архивы/офис/whisper).
 final engineRegistryProvider = Provider<EngineRegistry>((ref) {
   final paths = ref.watch(sidecarPathsProvider);
   final ocr = ref.watch(ocrEngineProvider);
+  final media = ref.watch(mediaEngineProvider);
+  final archive = ref.watch(archiveEngineProvider);
+  final pandoc = ref.watch(pandocEngineProvider);
+  final djvu = ref.watch(djvuEngineProvider);
+  final libreOffice = ref.watch(libreOfficeEngineProvider);
+  final whisper = ref.watch(whisperEngineProvider);
+  const replacedIds = <String>{
+    'rapidocr',
+    'ffmpeg',
+    '7zip',
+    'pandoc',
+    'djvulibre',
+    'whisper',
+  };
   final adapters = <ProcessingEngineAdapter>[
     for (final adapter in EngineRegistry.defaultSidecarAdapters(paths))
-      if (adapter.id != 'rapidocr') adapter,
+      if (!replacedIds.contains(adapter.id)) adapter,
     ocr,
+    media,
+    archive,
+    pandoc,
+    djvu,
+    libreOffice,
+    whisper,
   ];
   final registry = EngineRegistry(paths: paths, adapters: adapters);
   ref.onDispose(registry.dispose);
@@ -122,6 +150,48 @@ final windowsQuickCaptureProvider = Provider<WindowsQuickCapture>((ref) {
   return capture;
 });
 
+/// LibreOffice headless (Windows x64) — офисные документы → PDF/офисные форматы.
+final libreOfficeEngineProvider = Provider<DocumentConvertEngine>((ref) {
+  final engine = LibreOfficeEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// Pandoc — лёгкая разметка и офисные тексты без TeX/PDF.
+final pandocEngineProvider = Provider<DocumentConvertEngine>((ref) {
+  final engine = PandocEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// DjVuLibre (`ddjvu`) — DjVu → PDF/TIFF.
+final djvuEngineProvider = Provider<DocumentConvertEngine>((ref) {
+  final engine = DjvuEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// FFmpeg/FFprobe — медиа-конвертация, обрезка, громкость, сжатие до веса.
+final mediaEngineProvider = Provider<MediaEngine>((ref) {
+  final engine = FfmpegMediaEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// 7-Zip CLI (`7za`) — архивы ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256 и тома.
+final archiveEngineProvider = Provider<ArchiveEngine>((ref) {
+  final engine = SevenZipEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
+/// whisper.cpp (`whisper-cli`) — офлайн-транскрибация в TXT/SRT/VTT.
+final whisperEngineProvider = Provider<WhisperEngine>((ref) {
+  final engine = WhisperEngine(paths: ref.watch(sidecarPathsProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});
+
 /// Защищённые карточки реквизитов (AES-256-GCM, ключ из ключа БД).
 final secureCardsServiceProvider = FutureProvider<SecureCardsService>((
   ref,
@@ -156,6 +226,15 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     ocrEngine: ref.watch(ocrEngineProvider),
     pdfEngine: ref.watch(pdfEngineProvider),
     imageEngine: ref.watch(imageEngineProvider),
+  );
+  registerStage5JobHandlers(
+    queue,
+    libreOffice: ref.watch(libreOfficeEngineProvider),
+    pandoc: ref.watch(pandocEngineProvider),
+    djvuLibre: ref.watch(djvuEngineProvider),
+    mediaEngine: ref.watch(mediaEngineProvider),
+    archiveEngine: ref.watch(archiveEngineProvider),
+    whisperEngine: ref.watch(whisperEngineProvider),
   );
   await queue.recoverInterrupted();
   ref.onDispose(queue.dispose);
