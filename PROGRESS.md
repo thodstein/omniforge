@@ -16,6 +16,107 @@
 | 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                              |                                                     |
 | 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                              |                                                     |
 
+## План дальнейших работ (обновлён 2026-12-27)
+
+### Этап 3 — закрытие
+
+- Реализация в коммите `95e63c3`; локально: 286 Flutter-тестов, 58 Kotlin-тестов, `flutter analyze` 0, guard 6/6,
+  Windows release + smoke, Android debug APK. CI run `51966044451`: guards/flutter-test/windows — PASS, Android
+  release R8 упал на `com.gemalto.jp2.JP2Decoder/JP2Encoder` (опциональный JP2 в PDFBox-Android); добавлен
+  `android/app/proguard-rules.pro` (`-dontwarn com.gemalto.jp2.**`), локальная `flutter build apk --release
+--split-per-abi` — PASS (3 APK 61,6/63,6/66,1 МБ). После пуша фикса — дождаться зелёного CI и зафиксировать
+  run/build в журнале.
+
+### Этап 4 — офлайн OCR, реквизиты, Searchable PDF, поиск и дедупликация
+
+- **Движок OCR.** Windows: `OcrEngine` поверх `RapidOCR-json.exe` (v1.1.0, уже установлен; протокол проверен:
+  `--models=engines/models --det=ch_PP-OCRv4_det_infer.onnx --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx
+--rec=rec_cyrillic_PP-OCRv3_infer.onnx --keys=dict_cyrillic.txt --image_path=... --ensureAscii=1
+--ensureLogger=0` → строки `RapidOCR-json v1.1.0`, `OCR init completed.`, JSON
+  `{"code":100,"data":[{"box":[[x,y]×4],"score":..,"text":"..."}]}`; ~0.7 с/кадр). Языковые профили RU/EN
+  (модели `models/`/`engines/models/`), параметры `maxSideLen/padding/boxScoreThresh/boxThresh/unClipRatio/
+doAngle/numThread`; work-loop stdin/stdout для пакетов (уточняется исследованием Umi-OCR).
+- **Rust-OCR доноры (оценка 2026-12-27, GitHub):**
+  - `robertknight/ocrs` (Apache-2.0, ~1.9k★, активен): зрелый pure-Rust OCR (CLI `--json`/`--png`/`--clipboard`,
+    C API, unit+E2E, RTen), но **только латиница** — не заменяет RU-движок; брать идеи CLI/JSON/word-layout и как
+    возможный EN-only бенчмарк.
+  - `byrizki/rusto-rs` (MIT, ~167★, v0.4.1, активен): pure-Rust MNN/RTen runtime, CLI (2.9 МБ), Android AAR и
+    Flutter-плагин; PP-OCRv6 tiny (латиница/CJK, ~6 МБ) по умолчанию, кириллица — региональный пак PP-OCRv5
+    (~8,1 МБ `.rten` из `byrizki/rusto-models`), UVDoc-unwarp/reading order; OmniDocBench 1-NED 46,5% (base) /
+    62,7% (full) на tiny — уровень PaddleOCR/RapidOCR, но **нет замера на русском** и молодой собственный runtime.
+    Кандидат №1 на пилот как альтернативный `OcrEngine` (особенно Android), только после CER-бенчмарка на наших
+    RU/EN фикстурах; модели — в `fetch_engines`/`fetch_android_models` с SHA-256, без автоскачивания.
+  - `siska-tech/pure-onnx-ocr` (25★, `tract-onnx`, PP-OCRv5/v6, паритет с OpenVINO, WASM): в `Cargo.toml`
+    указан Apache-2.0, но **файла LICENSE в репозитории нет** и нет готового Windows CLI — код не копировать до
+    прояснения лицензии; только ориентир по tiling/бенчмаркам.
+  - `deeplabua/deepocr` (MIT/Apache, 1★, v0.1 на `ocrs`, латиница): ценен алгоритмом Searchable PDF (невидимый
+    слой render mode 3, glyphless font, `hayro`-рендер, deskew, пропуск страниц с текстом, `--sidecar/--optimize/
+--recursive`) — берём идеи для Dart-слоя, не движок.
+  - `jswysnemc/mark-shot` (MIT/Apache, ~585★, активен 2026-12-25): Rust-инструмент скриншотов/OCR для Windows/
+    Linux — Windows Graphics Capture + GDI fallback, глобальные хоткеи, трей, локальный MNN PP-OCRv5 с пакетами
+    Latin/Cyrillic/…, табличная сетка и экспорт TSV/CSV/Markdown/HTML/LaTeX, окно результата; сильный донор для
+    Screen OCR/UX этапа 4 и Win32-паттернов; облачные DeepSeek API/перевод не брать.
+  - Вывод: основной Windows-бэкенд — проверенный `RapidOCR-json.exe`; RustO! — кандидат на пилот (сначала
+    сравнить PP-OCRv5-cyrillic с текущей PP-OCRv3-cyrillic по CER/омоглифам), `mark-shot`/`deepocr`/`ocrs` — идеи
+    и UX; тяжёлые Rust VLM-OCR (`deepseek-ocr.rs`, `glm-ocr-rs`, `oar-ocr`, `franken_ocr`, 3B-модели) для
+    CPU/Android-ядра не подходят.
+- **Смешанный RU/EN.** Кириллическая rec-модель путает латинские омоглифы (`Привет→pиBeT`, `ИНН→иHH`,
+  `НДС→HдC`, `Сумма→CyMMa`, `руб.→py6.`); нужна детерминированная пост-коррекция омоглифов по контексту слова
+  (маппинги из Umi-OCR/OneBox + словарь частых реквизитов), метрика CER на фикстурах RU/EN/смешанных.
+- **Предобработка:** deskew (Радон/Хаф, ±45°), dewarp/разворот книги, ориентация 0/90/180/270° по классификатору
+  углов/текстовым блокам, адаптивная бинаризация (Sauvola/Оцу), подавление теней/просвечивания.
+- **Экспорт:** TXT со склейкой переносов и абзацами; Markdown (h1–h4/списки/цитаты/таблицы); таблицы в XLSX/CSV
+  (структура из bbox/линий; `slanet_plus.onnx` — если будет ONNX-инференс без Python, иначе эвристика + честное
+  ограничение); двухслойный Searchable PDF (оригинальный скан + невидимый позиционированный текстовый слой;
+  проверить `pdf` 3.14 `PdfTextRenderingMode`/прозрачный текст, шрифт Roboto).
+- **Реквизиты:** `.omniforge.json` — даты (ISO/русские текстовые), номера договоров/актов/приказов/счетов,
+  суммы/НДС/валюты, ИНН/ОГРН/СНИЛС/КПП/БИК/расчётные счета (с контрольными суммами), ФИО/организации
+  (ООО/АО/ИП); расширить существующий `PiiDetector` или отдельный `RequisiteExtractor`.
+- **Быстрый захват:** OCR из буфера обмена и Screen OCR по глобальному хоткею на Windows (Win32 hotkey + оверлей
+  выделения области; проверить реализуемость через FFI/runner, иначе честно `BLOCKED` с ручным выбором области).
+- **Поиск и дедупликация:** Drift-миграция + SQLite FTS5 (индексация распознанного текста/PDF/офисных
+  документов, поиск <100 мс) и SHA-256 + dHash (визуальные дубликаты сканов).
+- **Android:** `onnxruntime-android`/JNI или PDFBox-Android-совместимый мост по образцу OneBox; модели в
+  `android/app/src/main/assets/models` (CI-шаг генерации ассетов — см. память), иначе явное ограничение.
+- **UI:** OCR-студия в хабе «Инструменты» (язык RU/EN/смешанный, предобработка, режимы экспорта, превью
+  блоков/таблиц, пакетный запуск через `JobQueueService`, состояния загрузки/ошибок).
+
+### Этап 5 — конвертация, книги, медиа, архивы
+
+- **Матрица конвертаций по мотивам ConvertX (`donors/ConvertX`, AGPL-3.0, `4f74327`/0.20.0):** декларативный
+  реестр `input ext → converter → targets` с категориями, алиасами (`jpg/jfif→jpeg`, `md→markdown`, `glb2→glb`)
+  и составными расширениями (`.nii.gz`, `.3cx.wav`), курируемые только проверенные пары (не 166k объявленных),
+  приоритет движков и fallback при строгом отказе. Идеи UX: поиск по целевым форматам, URL-пресет
+  `?to=&converter=`, блокировка запуска до готовности, «numbered siblings» (`doc-1.csv`, `doc-2.csv`) в
+  `output_planner`/`PathGuard`.
+- **LibreOffice headless:** `soffice --headless [--infilter=<f>] --convert-to <ext>[:<filter>] --outdir <dir> <in>`
+  (Writer/Calc фильтры из ConvertX; для PDF фильтры не передаются; `.wps` — только авто/null; добавить Impress
+  PPTX/PPT/ODP → PDF с собственными фильтрами; изолированный профиль `-env:UserInstallation`, таймауты,
+  проверка результата; зафиксировать LibreOffice Portable в `scripts/engines.lock.json`).
+- **Pandoc:** `pandoc in -f <from> -t <to> -o out` без XeLaTeX/TeX Live; PDF для офисных форматов — через
+  LibreOffice. **Книги/данные:** `ddjvu.exe` (уже установлен; конвертация DjVu→PDF/TIFF), Calibre — только
+  осознанно; структурированные данные JSON/YAML/XML/CSV/TSV (YAML/XML-пакеты Dart), VCF→CSV; EML/MSG-парсеры на
+  Dart без Perl/Python. `markitdown`, `msgconvert`, OnlyOffice/x2t, `texlive` не добавлять.
+- **FFmpeg-рецепты из ConvertX:** псевдо-цели `h264.mp4/h265.mkv/av1.mp4/h266.mp4` (проверить `libx266` в
+  текущем `ffmpeg.exe`), обложки для `m4a/m4b/mp3/flac/ogg` (`-map 0:a -map 0:v:disp:attached_pic? -c:v copy
+-disposition:v attached_pic`), `-vn` для `wav/aac`, `-an` для извлечения обложки, `ico` до 256×256,
+  `3cx.wav` (`-ac 1 -ar 8000 -c:a pcm_s16le`). Дополнительно реализовать отсутствующее в ConvertX: 2-pass
+  сжатие видео до точного веса, stream-copy trim, EBU R128/normalize, извлечение аудио/кадров.
+- **Архивы:** 7-Zip CLI (`7za.exe`) ZIP/7Z, AES-256, потоковая упаковка/распаковка, `ArchiveCorruptedException`;
+  **whisper.cpp** — офлайн-транскрибация (TXT/SRT), **Mail Merge** XLSX→DOCX/PDF, **XLSX Diff**.
+
+### Этап 6 — пайплайны и автоматизация
+
+- Визуальный конструктор графа (узлы-инструменты, условные ветвления, параметры), сохранение пресетов в Drift,
+  запуск через `JobQueueService`; watch-папки с debounce и `.omniforge.json`; контекстное меню Windows,
+  трей, фоновый сервис Android, drag-and-drop директорий, история/прогресс.
+
+### Этап 7 — интеграция и релиз
+
+- Локальный REST + WebSocket (`shelf`, порт 48920 по умолчанию), `omniforge-cli --json`, Android Intents/
+  ContentProvider, Instant LAN Drop (QR), нагрузочные/стресс-тесты, финальные Windows ZIP/установщик и Android
+  release APK/AAB, проверка обновлений и релиз.
+
 ## Журнал
 
 ### 2026-12-26 — Этап 0. Подготовка и Этап 1. Ядро (реализация)

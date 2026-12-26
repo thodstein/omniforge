@@ -432,8 +432,10 @@ TrimBox/ArtBox`; сохраняются векторы и текст. Автоо
   Android `linearize` сохраняет чистую копию без Fast Web View (PDFBox не линеаризует); Android `repair` — ленивое
   чтение/сохранение PDFBox (не qpdf-уровень); Android `compressOnce` пересжимает XObject-изображения (inline,
   ImageMask и маски `/SMask`/`/Mask` пропускаются; цветовые профили теряются; битонал — Оцу + CCITT G4), без
-  мультимейт-сжатия потоков; Android overlay масштабирует страницы через `ScaledOverlay` с временными
-  одностраничными документами (последовательное/циклическое наложение); `renderPage` на API 26–34 для
+  мультимейт-сжатия потоков; JPEG2000 (JPX) в PDF на Android не поддерживаются (опциональный `com.gemalto.jp2`
+  исключён `-dontwarn` в `android/app/proguard-rules.pro`); Android overlay масштабирует страницы через
+  `ScaledOverlay` с временными одностраничными документами (последовательное/циклическое наложение);
+  `renderPage` на API 26–34 для
   зашифрованных PDF идёт через PDFBox `PDFRenderer` (PdfRenderer с паролем — API 35+); JVM-тестами не покрыты
   Bitmap/PdfRenderer- и шрифтовые AcroForm-пути. `formFields/fillForm` на Android требуют `PDFBoxResourceLoader.init`
   (выполняется в `MainActivity`); кириллица — LiberationSans/Roboto/NotoSans, radio при отказе `setValue`
