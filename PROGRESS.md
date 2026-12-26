@@ -5,27 +5,28 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                  | Комментарий                                         |
-| ---------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------- |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                            | См. журнал ниже                                     |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)    | См. чек-лист этапа 1                                |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)       | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, Win/Android APK) | См. журнал и чек-лист этапа 3                       |
-| 4. Офлайн OCR и извлечение данных                    | ⏳ ожидает                                              |                                                     |
-| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                              |                                                     |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                              |                                                     |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                              |                                                     |
+| Этап                                                 | Статус                                                     | Комментарий                                         |
+| ---------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------- |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                               | См. журнал ниже                                     |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)       | См. чек-лист этапа 1                                |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)          | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10) | См. журнал и чек-лист этапа 3                       |
+| 4. Офлайн OCR и извлечение данных                    | ⏳ ожидает                                                 |                                                     |
+| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                 |                                                     |
+| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                 |                                                     |
+| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                 |                                                     |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
 ### Этап 3 — закрытие
 
-- Реализация в коммите `95e63c3`; локально: 286 Flutter-тестов, 58 Kotlin-тестов, `flutter analyze` 0, guard 6/6,
-  Windows release + smoke, Android debug APK. CI run `51966044451`: guards/flutter-test/windows — PASS, Android
-  release R8 упал на `com.gemalto.jp2.JP2Decoder/JP2Encoder` (опциональный JP2 в PDFBox-Android); добавлен
-  `android/app/proguard-rules.pro` (`-dontwarn com.gemalto.jp2.**`), локальная `flutter build apk --release
---split-per-abi` — PASS (3 APK 61,6/63,6/66,1 МБ). После пуша фикса — дождаться зелёного CI и зафиксировать
-  run/build в журнале.
+- **Закрыт.** Реализация в `95e63c3`, фикс R8 `2adad35`; локально: 286 Flutter-тестов, 58 Kotlin-тестов,
+  `flutter analyze` 0, guard 6/6, Windows release + smoke, Android debug APK и release split APK. CI run
+  [51967956756](https://github.com/thodstein/omniforge/actions/runs/51967956756) — **success** (guards 33 с,
+  flutter analyze/tests 1m43s, Windows 3m30s, Android universal+split 10m19s, publish 1m1s) → Release
+  `auto-latest` build 10 (версия 0.1.0, `omniforge_update.json` format 2). Первый прогон `51966044451` упал на
+  R8 из-за опционального `com.gemalto.jp2` в PDFBox-Android; исправлено `android/app/proguard-rules.pro`
+  (`-dontwarn com.gemalto.jp2.**`, коммит `2adad35`). Этап 4 — следующий.
 
 ### Этап 4 — офлайн OCR, реквизиты, Searchable PDF, поиск и дедупликация
 
@@ -426,18 +427,27 @@ raw.githack и raw.githubusercontent отдают 24 МиБ; публичные 
 
 **Проверки (локально, 2026-12-27)**
 
-| Проверка               | Команда                                                          | Результат                                                                                  |
-| ---------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Форматирование Dart    | `dart format lib test`                                           | PASS (0 changed)                                                                           |
-| Статический анализ     | `flutter analyze --no-pub`                                       | PASS (No issues found)                                                                     |
-| Flutter-тесты          | `flutter test --no-pub`                                          | PASS (286/286; вкл. реальные `mutool`/`qpdf` engine/jobs, PDF/A, redaction, формы, QR, UI) |
-| Kotlin JVM-тесты       | `cd android && ./gradlew :app:testDebugUnitTest --console=plain` | PASS (BUILD SUCCESSFUL; **58/58**: 55 PDF + 3 сканера)                                     |
-| Guard-проверки         | `node scripts/of-guard.mjs all`                                  | PASS (6/6)                                                                                 |
-| Синтаксис плагинов     | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`  | PASS (`keep-awake.ts`, `learning.ts`, `omniforge-tools.ts`)                                |
-| Prettier               | `npx prettier@3 --check ...`                                     | PASS                                                                                       |
-| Сборка Windows release | `flutter build windows --release`                                | PASS (63,2 с; `omniforge.exe` 92 160 Б; ассеты Roboto и sRGB2014 в bundle)                 |
-| Smoke-тест Windows exe | запуск `omniforge.exe`, 8 с                                      | PASS (процесс жив; завершён)                                                               |
-| Сборка Android debug   | `flutter build apk --debug --no-pub`                             | PASS (41,2 с; `app-debug.apk` 273 235 325 Б; PDFBox-Android/BouncyCastle скомпилированы)   |
+| Проверка               | Команда                                                                            | Результат                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Форматирование Dart    | `dart format lib test`                                                             | PASS (0 changed)                                                                           |
+| Статический анализ     | `flutter analyze --no-pub`                                                         | PASS (No issues found)                                                                     |
+| Flutter-тесты          | `flutter test --no-pub`                                                            | PASS (286/286; вкл. реальные `mutool`/`qpdf` engine/jobs, PDF/A, redaction, формы, QR, UI) |
+| Kotlin JVM-тесты       | `cd android && ./gradlew :app:testDebugUnitTest --console=plain`                   | PASS (BUILD SUCCESSFUL; **58/58**: 55 PDF + 3 сканера)                                     |
+| Guard-проверки         | `node scripts/of-guard.mjs all`                                                    | PASS (6/6)                                                                                 |
+| Синтаксис плагинов     | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                    | PASS (`keep-awake.ts`, `learning.ts`, `omniforge-tools.ts`)                                |
+| Prettier               | `npx prettier@3 --check ...`                                                       | PASS                                                                                       |
+| Сборка Windows release | `flutter build windows --release`                                                  | PASS (63,2 с; `omniforge.exe` 92 160 Б; ассеты Roboto и sRGB2014 в bundle)                 |
+| Smoke-тест Windows exe | запуск `omniforge.exe`, 8 с                                                        | PASS (процесс жив; завершён)                                                               |
+| Сборка Android debug   | `flutter build apk --debug --no-pub`                                               | PASS (41,2 с; `app-debug.apk` 273 235 325 Б; PDFBox-Android/BouncyCastle скомпилированы)   |
+| Сборка Android release | `flutter build apk --release --no-pub --split-per-abi`                             | PASS (160,2 с; 3 split APK 61,6/63,6/66,1 МБ; R8 с `proguard-rules.pro`)                   |
+| CI GitHub Actions      | run [51967956756](https://github.com/thodstein/omniforge/actions/runs/51967956756) | PASS: guards 33 с, tests 1m43s, Windows 3m30s, Android 10m19s, publish 1m1s → build 10     |
+
+**CI-сборка и релиз (push `2adad35`, 2026-12-26):** первый прогон `51966044451` упал на `minifyReleaseWithR8`
+(опциональные `com.gemalto.jp2.JP2Decoder/JP2Encoder` в PDFBox-Android); добавлен `android/app/proguard-rules.pro`
+(`-dontwarn com.gemalto.jp2.**`; JPEG2000/JPX в PDF на Android не поддерживаются — ограничение зафиксировано).
+Повторный run `51967956756` — **success**, опубликован `auto-latest` **build 10** (версия 0.1.0,
+`omniforge_update.json` format 2): универсальный APK 92 836 227 Б, split APK `arm64-v8a` 36 261 162 Б /
+`armeabi-v7a` 34 195 352 Б, Windows ZIP 17 623 434 Б, манифест продублирован в ветки `updates` и `dist`.
 
 **Чек-лист Этапа 3 (SPEC §7 Этап 3 + чек-лист AGENT_PLAYBOOK §5)**
 
