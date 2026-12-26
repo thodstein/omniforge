@@ -1,0 +1,580 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:omniforge/core/app_config.dart';
+import 'package:omniforge/core/app_version.dart';
+import 'package:omniforge/features/updates/update_installer_base.dart';
+import 'package:omniforge/features/updates/update_manifest.dart';
+import 'package:omniforge/features/updates/update_service.dart';
+import 'package:path/path.dart' as p;
+
+class _FakeInstaller implements UpdateInstaller {
+  final List<UpdateAsset> assets = <UpdateAsset>[];
+  final List<String> receivedPaths = <String>[];
+  final List<List<int>> receivedBytes = <List<int>>[];
+
+  @override
+  Future<InstallResult> install(UpdateAsset asset, File downloadedFile) async {
+    assets.add(asset);
+    receivedPaths.add(downloadedFile.path);
+    receivedBytes.add(await downloadedFile.readAsBytes());
+    return const InstallResult(installed: true, message: 'Установлено (тест)');
+  }
+}
+
+Map<String, Object?> _manifest({
+  String version = '0.2.0',
+  int build = 4,
+  String tag = 'auto-latest',
+  Map<String, Object?>? assets,
+}) {
+  return <String, Object?>{
+    'format': 1,
+    'version': version,
+    'build': build,
+    'release_tag': tag,
+    'released_at': '2026-12-26T12:00:00Z',
+    'notes': 'Test notes',
+    'assets': assets ?? <String, Object?>{},
+  };
+}
+
+Map<String, Object?> _asset({
+  required List<int> bytes,
+  required String fileName,
+  String url = 'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.bin',
+  List<String> mirrors = const <String>[],
+  int? sizeOverride,
+  String? shaOverride,
+}) {
+  return <String, Object?>{
+    'file_name': fileName,
+    'size': sizeOverride ?? bytes.length,
+    'sha256': shaOverride ?? sha256.convert(bytes).toString(),
+    'url': url,
+    'mirrors': mirrors,
+  };
+}
+
+void main() {
+  const current = AppVersion(0, 1, 0, build: 1);
+  late Directory sandbox;
+
+  setUp(() async {
+    sandbox = await Directory.systemTemp.createTemp('omniforge_updates_test_');
+  });
+
+  tearDown(() async {
+    if (await sandbox.exists()) await sandbox.delete(recursive: true);
+  });
+
+  UpdateService serviceWith(
+    MockClient client, {
+    List<String>? urls,
+    List<String>? mirrors,
+    UpdateInstaller? installer,
+    String platformKey = 'windows',
+    Duration timeout = const Duration(seconds: 5),
+    Duration manifestTimeout = const Duration(seconds: 2),
+  }) {
+    return UpdateService(
+      client: client,
+      currentVersion: current,
+      manifestUrls:
+          urls ??
+          const <String>[
+            'https://cdn.example/omniforge_update.json',
+            'https://raw.example/omniforge_update.json',
+            'https://releases.example/omniforge_update.json',
+          ],
+      mirrorTemplates: mirrors ?? const <String>['https://proxy.example/{url}'],
+      installer: installer ?? _FakeInstaller(),
+      platformKey: platformKey,
+      downloadDir: sandbox,
+      timeout: timeout,
+      manifestTimeout: manifestTimeout,
+    );
+  }
+
+  group('AppConfig', () {
+    test('источники манифеста и зеркала по умолчанию соответствуют docs/08_UPDATES.md', () {
+      final urls = AppConfig.manifestUrls;
+      expect(
+        urls.any(
+          (u) => u.startsWith(
+            'https://cdn.jsdelivr.net/gh/thodstein/omniforge@updates/',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        urls.any(
+          (u) => u.startsWith(
+            'https://raw.githubusercontent.com/thodstein/omniforge/updates/',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        urls.any(
+          (u) => u.contains(
+            '/releases/download/auto-latest/omniforge_update.json',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        urls.any(
+          (u) => u.contains('/releases/latest/download/omniforge_update.json'),
+        ),
+        isTrue,
+      );
+      expect(AppConfig.mirrorTemplates, <String>[
+        'https://gh-proxy.com/{url}',
+        'https://ghproxy.net/{url}',
+        'https://ghfast.top/{url}',
+      ]);
+    });
+  });
+
+  group('UpdateManifest / UpdateAsset', () {
+    test('разбирает манифест и сравнивает версии', () {
+      final manifest = UpdateManifest.fromJson(
+        _manifest(version: '0.2.0', build: 4),
+      );
+      expect(manifest.parsedVersion, const AppVersion(0, 2, 0, build: 4));
+      expect(manifest.isNewerThan(current), isTrue);
+      expect(
+        manifest.isNewerThan(const AppVersion(0, 2, 0, build: 4)),
+        isFalse,
+      );
+      expect(manifest.displayVersion, '0.2.0 (сборка 4)');
+      expect(
+        UpdateManifest.fromJson(_manifest(version: 'bad')).parsedVersion,
+        isNull,
+      );
+    });
+
+    test(
+      'candidateUrls: основной URL → зеркала манифеста → шаблоны без дублей',
+      () {
+        const asset = UpdateAsset(
+          fileName: 'a.bin',
+          size: 1,
+          sha256: 'x',
+          url: 'https://github.com/o/r/releases/download/auto-latest/a.bin',
+          mirrors: <String>['https://mirror1/a.bin'],
+        );
+        final urls = asset.candidateUrls(const <String>[
+          'https://proxy.example/{url}',
+          'https://mirror1/a.bin',
+          'https://plain.example/',
+          '  ',
+        ]);
+        expect(urls, <String>[
+          'https://github.com/o/r/releases/download/auto-latest/a.bin',
+          'https://mirror1/a.bin',
+          'https://proxy.example/https://github.com/o/r/releases/download/auto-latest/a.bin',
+        ]);
+      },
+    );
+  });
+
+  group('UpdateService.checkForUpdates', () {
+    test(
+      'опрашивает все источники параллельно и выбирает самый свежий валидный',
+      () async {
+        final requested = <String>[];
+        final client = MockClient((request) async {
+          requested.add(request.url.toString());
+          switch (request.url.host) {
+            case 'cdn.example':
+              return http.Response(
+                jsonEncode(_manifest(version: '0.1.0', build: 9)),
+                200,
+              );
+            case 'raw.example':
+              return http.Response(
+                jsonEncode(_manifest(version: '0.2.0', build: 4)),
+                200,
+              );
+            default:
+              return http.Response('error', 500);
+          }
+        });
+        final service = serviceWith(client);
+        final result = await service.checkForUpdates();
+        expect(result.ok, isTrue);
+        expect(result.manifest!.version, '0.2.0');
+        expect(result.manifest!.build, 4);
+        expect(result.updateAvailable, isTrue);
+        expect(result.sourceUrl, 'https://raw.example/omniforge_update.json');
+        expect(requested.toSet(), <String>{
+          'https://cdn.example/omniforge_update.json',
+          'https://raw.example/omniforge_update.json',
+          'https://releases.example/omniforge_update.json',
+        });
+      },
+    );
+
+    test('та же версия и сборка → обновление не требуется', () async {
+      final client = MockClient(
+        (request) async => http.Response(
+          jsonEncode(_manifest(version: '0.1.0', build: 1)),
+          200,
+        ),
+      );
+      final result = await serviceWith(client).checkForUpdates();
+      expect(result.ok, isTrue);
+      expect(result.updateAvailable, isFalse);
+    });
+
+    test(
+      'все источники недоступны → понятная ошибка со списком источников',
+      () async {
+        final client = MockClient(
+          (request) async => http.Response('nope', 404),
+        );
+        final result = await serviceWith(client).checkForUpdates();
+        expect(result.ok, isFalse);
+        expect(result.error, contains('Не удалось проверить обновления'));
+        expect(result.error, contains('cdn.example'));
+        expect(result.error, contains('raw.example'));
+      },
+    );
+
+    test('некорректный JSON и отсутствие версии пропускаются, выбирается валидный источник', () async {
+      final client = MockClient((request) async {
+        if (request.url.host == 'cdn.example') {
+          return http.Response('not json', 200);
+        }
+        if (request.url.host == 'raw.example') {
+          return http.Response(jsonEncode(_manifest(version: '')), 200);
+        }
+        return http.Response(
+          jsonEncode(_manifest(version: '0.3.0', build: 2)),
+          200,
+        );
+      });
+      final result = await serviceWith(client).checkForUpdates();
+      expect(result.ok, isTrue);
+      expect(result.manifest!.version, '0.3.0');
+    });
+
+    test('таймаут отдельного источника не мешает остальным', () async {
+      final client = MockClient((request) async {
+        if (request.url.host == 'cdn.example') {
+          await Future<void>.delayed(const Duration(seconds: 3));
+          return http.Response(
+            jsonEncode(_manifest(version: '9.9.9', build: 1)),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode(_manifest(version: '0.2.0', build: 3)),
+          200,
+        );
+      });
+      final service = serviceWith(
+        client,
+        manifestTimeout: const Duration(milliseconds: 150),
+      );
+      final result = await service.checkForUpdates();
+      expect(result.ok, isTrue);
+      expect(result.manifest!.version, '0.2.0');
+      expect(result.error, isNull);
+    });
+
+    test('пустой список источников → ошибка', () async {
+      final client = MockClient((request) async => http.Response('', 200));
+      final service = UpdateService(
+        client: client,
+        currentVersion: current,
+        manifestUrls: const <String>[],
+        mirrorTemplates: const <String>[],
+        installer: _FakeInstaller(),
+        platformKey: 'windows',
+        downloadDir: sandbox,
+      );
+      final result = await service.checkForUpdates();
+      expect(result.ok, isFalse);
+      expect(result.error, contains('Не настроены источники'));
+    });
+  });
+
+  group('UpdateService.downloadAndInstall', () {
+    final bytes = utf8.encode('OmniForge-update-payload-0123456789');
+
+    test('перебирает зеркала, проверяет SHA-256 и передаёт файл установщику', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip';
+      const badMirror = 'https://bad.example/file.zip';
+      const goodMirror = 'https://good.example/file.zip';
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: bytes,
+              fileName: 'OmniForge-windows-x64.zip',
+              url: primary,
+              mirrors: const <String>[badMirror, goodMirror],
+            ),
+          },
+        ),
+      );
+      final hits = <String>[];
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        hits.add(url);
+        if (url == primary) return http.Response('server error', 503);
+        if (url == badMirror) {
+          return http.Response('tampered payload with same-ish size', 200);
+        }
+        if (url == goodMirror) return http.Response.bytes(bytes, 200);
+        return http.Response('proxy fail', 502);
+      });
+      final installer = _FakeInstaller();
+      final service = serviceWith(client, installer: installer);
+      final progress = <int>[];
+      final outcome = await service.downloadAndInstall(
+        manifest,
+        onProgress: (received, total) => progress.add(received),
+      );
+      expect(outcome.usedMirror, isTrue);
+      expect(outcome.sourceUrl, goodMirror);
+      expect(outcome.asset.fileName, 'OmniForge-windows-x64.zip');
+      expect(outcome.install.installed, isTrue);
+      expect(installer.assets.single.fileName, 'OmniForge-windows-x64.zip');
+      expect(installer.receivedBytes.single, bytes);
+      expect(progress.last, bytes.length);
+      expect(
+        hits,
+        containsAllInOrder(<String>[primary, badMirror, goodMirror]),
+      );
+      // Промежуточные загрузки удалены из каталога загрузки.
+      final leftovers = sandbox
+          .listSync()
+          .whereType<File>()
+          .where((f) => p.basename(f.path).startsWith('omni_'))
+          .toList();
+      expect(leftovers, isEmpty);
+    });
+
+    test('использует шаблоны зеркал, если основной URL и зеркала манифеста недоступны', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(bytes: bytes, fileName: 'file.zip', url: primary),
+          },
+        ),
+      );
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.startsWith('https://proxy.example/')) {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('down', 500);
+      });
+      final installer = _FakeInstaller();
+      final service = serviceWith(client, installer: installer);
+      final outcome = await service.downloadAndInstall(manifest);
+      expect(outcome.sourceUrl, 'https://proxy.example/$primary');
+      expect(outcome.usedMirror, isTrue);
+      expect(installer.receivedBytes.single, bytes);
+    });
+
+    test('выбирает ассет по платформенному ключу (android)', () async {
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(bytes: bytes, fileName: 'win.zip'),
+            'android': _asset(
+              bytes: utf8.encode('APK-DATA'),
+              fileName: 'OmniForge-android-universal.apk',
+              url: 'https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk',
+            ),
+          },
+        ),
+      );
+      final client = MockClient((request) async {
+        if (request.url.toString().endsWith('.apk')) {
+          return http.Response.bytes(utf8.encode('APK-DATA'), 200);
+        }
+        return http.Response('wrong asset', 500);
+      });
+      final installer = _FakeInstaller();
+      final outcome = await serviceWith(
+        client,
+        installer: installer,
+        platformKey: 'android',
+      ).downloadAndInstall(manifest);
+      expect(outcome.asset.fileName, 'OmniForge-android-universal.apk');
+      expect(installer.receivedBytes.single, utf8.encode('APK-DATA'));
+    });
+
+    test('нет ассета для платформы → понятная ошибка', () async {
+      final manifest = UpdateManifest.fromJson(
+        _manifest(assets: <String, Object?>{}),
+      );
+      final client = MockClient((request) async => http.Response('', 200));
+      await expectLater(
+        serviceWith(client).downloadAndInstall(manifest),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('нет сборки'),
+          ),
+        ),
+      );
+    });
+
+    test('несовпадение размера и SHA-256 на всех источниках → ошибка со списком', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: bytes,
+              fileName: 'file.zip',
+              url: primary,
+              sizeOverride: bytes.length + 10,
+            ),
+          },
+        ),
+      );
+      final client = MockClient(
+        (request) async => http.Response.bytes(bytes, 200),
+      );
+      await expectLater(
+        serviceWith(client).downloadAndInstall(manifest),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('размер'),
+          ),
+        ),
+      );
+
+      final badSha = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: bytes,
+              fileName: 'file.zip',
+              url: primary,
+              shaOverride: 'f' * 64,
+            ),
+          },
+        ),
+      );
+      await expectLater(
+        serviceWith(client).downloadAndInstall(badSha),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('SHA-256'),
+          ),
+        ),
+      );
+    });
+
+    test('пустой ответ и отсутствие URL → ошибки', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      final emptyManifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: const <int>[],
+              fileName: 'file.zip',
+              url: primary,
+              sizeOverride: 0,
+            ),
+          },
+        ),
+      );
+      final emptyClient = MockClient((request) async => http.Response('', 200));
+      await expectLater(
+        serviceWith(emptyClient).downloadAndInstall(emptyManifest),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('пустой ответ'),
+          ),
+        ),
+      );
+
+      final noUrl = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': const <String, Object?>{
+              'file_name': 'file.zip',
+              'size': 0,
+              'sha256': '',
+              'url': '',
+              'mirrors': <String>[],
+            },
+          },
+        ),
+      );
+      await expectLater(
+        serviceWith(emptyClient).downloadAndInstall(noUrl),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('не указаны ссылки'),
+          ),
+        ),
+      );
+    });
+
+    test('таймаут загрузки с зеркала не мешает следующему кандидату', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      const slowMirror = 'https://slow.example/file.zip';
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: bytes,
+              fileName: 'file.zip',
+              url: primary,
+              mirrors: const <String>[slowMirror],
+            ),
+          },
+        ),
+      );
+      final client = MockClient((request) async {
+        if (request.url.toString() == slowMirror) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          return http.Response.bytes(bytes, 200);
+        }
+        if (request.url.toString() == primary) {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('', 404);
+      });
+      final installer = _FakeInstaller();
+      final outcome = await serviceWith(
+        client,
+        installer: installer,
+        timeout: const Duration(milliseconds: 300),
+      ).downloadAndInstall(manifest);
+      expect(outcome.sourceUrl, primary);
+      expect(outcome.usedMirror, isFalse);
+      expect(installer.receivedBytes.single, bytes);
+    });
+  });
+}

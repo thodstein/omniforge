@@ -1,0 +1,20 @@
+build/
+.dart_tool/
+node_modules/
+coverage/
+donors/
+engines/
+models/
+tools/of-guard/target/
+*.g.dart
+pubspec.lock
+
+# Исходные документы ТЗ (копируются дословно из выданных файлов, не форматируются)
+SPEC.md
+INTEGRATION_API.md
+AGENT_PLAYBOOK.md
+FETCH_SCRIPTS.md
+docs/01_SPEC.md
+docs/02_INTEGRATION_API.md
+docs/03_AGENT_PLAYBOOK.md
+docs/04_FETCH_SCRIPTS.md

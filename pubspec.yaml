@@ -1,0 +1,56 @@
+name: omniforge
+description: "OmniForge — локальный комбайн для документов, OCR, медиа и архивов (Windows + Android)."
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+
+  # State management
+  flutter_riverpod: ^3.5.0
+
+  # Local database: SQLite + SQLCipher (build hooks sqlite3 3.x)
+  drift: ^2.36.0
+  sqlite3: ^3.9.4
+
+  # Paths and files
+  path_provider: ^2.1.7
+  path: ^1.9.1
+
+  # Crypto, storage, networking (updates only)
+  crypto: ^3.0.8
+  flutter_secure_storage: ^11.2.0
+  http: ^1.7.0
+  shared_preferences: ^2.5.6
+  local_auth: ^3.0.4
+
+  # Platform integration
+  # 0.8.4 is the newest desktop_drop compatible with file_picker 13.x (cross_file 0.3.x).
+  desktop_drop: 0.8.4
+  file_picker: ^13.6.3
+  package_info_plus: ^10.2.2
+  url_launcher: ^6.3.3
+  uuid: ^4.7.0
+  intl: ^0.20.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  drift_dev: ^2.36.0
+  build_runner: ^2.17.2
+
+flutter:
+  uses-material-design: true
+  generate: true
+
+hooks:
+  user_defines:
+    sqlite3:
+      source: sqlcipher

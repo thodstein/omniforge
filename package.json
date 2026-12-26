@@ -1,0 +1,16 @@
+{
+  "name": "omniforge-tooling",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Repository guards (Rust of-guard), plugin syntax checks and formatting for OmniForge",
+  "scripts": {
+    "verify:guards": "node scripts/of-guard.mjs all",
+    "verify:plugins": "node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts",
+    "format:check": "prettier --check \".opencode/**\" \"docs/**/*.md\" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md",
+    "format:write": "prettier --write \".opencode/**\" \"docs/**/*.md\" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md",
+    "manifest": "node scripts/generate_update_manifest.mjs"
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2"
+  }
+}

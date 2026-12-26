@@ -1,0 +1,85 @@
+# Misc
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication / obfuscation
+app.*.symbols
+app.*.map.json
+
+# Android
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/.gradle/
+/android/local.properties
+/android/key.properties
+/android/app/upload-keystore.jks
+/android/app/*.jks
+/android/app/*.keystore
+*.jks
+*.keystore
+
+# Windows
+/windows/flutter/ephemeral/
+
+# Local runtime data, temp, exports
+/.omniforge/
+*.tmp
+temp_out.txt
+temp_err.txt
+
+# Secrets and local env
+.env
+.env.*
+!.env.example
+
+# Downloaded heavy assets (fetched by scripts, never committed)
+/engines/
+/models/
+/donors/
+/temp_fetch/
+/temp_donors/
+/temp_opencv.zip/
+/temp_cv_unzip/
+
+# Native guard build artifacts
+/tools/of-guard/target/
+/node_modules/
+
+# Исходные выданные файлы ТЗ (канонические копии: SPEC.md, INTEGRATION_API.md, AGENT_PLAYBOOK.md,
+# FETCH_SCRIPTS.md и docs/01..04); оригиналы остаются на диске, но не коммитятся.
+/0[1-4]_*.md
+
+# Android local properties
+/android/local.properties
+
+# OS/editor
+Thumbs.db
+Desktop.ini
+*.bak

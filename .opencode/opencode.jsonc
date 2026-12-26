@@ -1,0 +1,132 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Проектная конфигурация OmniForge. Глобальный ~/.config/opencode/opencode.jsonc
+  // загружается раньше; агенты/команды/навыки/плагины из .opencode/ имеют приоритет.
+  "instructions": ["docs/AGENTS-MEMORY.md"],
+  "formatter": {
+    "dart": {
+      "command": [
+        "D:\\tools\\flutter\\bin\\cache\\dart-sdk\\bin\\dart.exe",
+        "format",
+        "$FILE",
+      ],
+      "extensions": [".dart"],
+    },
+    "prettier": {
+      "command": [
+        "node",
+        "C:\\Users\\thods\\AppData\\Roaming\\npm\\node_modules\\prettier\\bin\\prettier.cjs",
+        "--write",
+        "$FILE",
+      ],
+      "extensions": [".json", ".md", ".yaml", ".yml", ".mjs", ".cjs"],
+    },
+    "clang-format": {
+      "command": [
+        "C:\\Users\\thods\\.local\\bin\\clang-format.exe",
+        "-i",
+        "$FILE",
+      ],
+      "extensions": [".c", ".cc", ".cpp", ".h", ".hpp"],
+    },
+    "ktlint": {
+      "command": [
+        "D:\\tools\\jdk-21\\bin\\java.exe",
+        "-jar",
+        "C:\\Users\\thods\\.local\\bin\\ktlint.jar",
+        "-F",
+        "$FILE",
+      ],
+      "extensions": [".kt", ".kts"],
+    },
+  },
+  "lsp": {
+    "dart": {
+      "command": [
+        "D:\\tools\\flutter\\bin\\cache\\dart-sdk\\bin\\dart.exe",
+        "language-server",
+        "--protocol=lsp",
+      ],
+      "extensions": [".dart"],
+    },
+  },
+  "permissions": [
+    { "action": "subagent", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*.env", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.*", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.example", "effect": "allow" },
+    { "action": "edit", "resource": "node_modules/*", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "tools/of-guard/target/*",
+      "effect": "deny",
+    },
+    { "action": "edit", "resource": "build/*", "effect": "deny" },
+    { "action": "edit", "resource": ".dart_tool/*", "effect": "deny" },
+    { "action": "edit", "resource": "donors/*", "effect": "deny" },
+    { "action": "edit", "resource": "engines/*", "effect": "deny" },
+    { "action": "edit", "resource": "models/*", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "android/app/upload-keystore.jks",
+      "effect": "deny",
+    },
+    {
+      "action": "edit",
+      "resource": "android/key.properties",
+      "effect": "deny",
+    },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean -fd *", "effect": "deny" },
+    { "action": "shell", "resource": "rm -rf *", "effect": "deny" },
+  ],
+  "references": {
+    "omniforge-spec": {
+      "path": "../docs",
+      "description": "ТЗ OmniForge: SPEC, INTEGRATION_API, AGENT_PLAYBOOK, FETCH_SCRIPTS, память и обзоры",
+    },
+    "omniforge-donors": {
+      "path": "../donors",
+      "description": "Локальные репозитории-доноры для изучения архитектуры и UX (в git не коммитятся)",
+    },
+  },
+  "mcp": {
+    "servers": {
+      "browse": {
+        "type": "local",
+        "command": ["C:\\Users\\thods\\.local\\bin\\browse.exe", "mcp"],
+        "cwd": "C:\\Users\\thods",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update",
+        },
+      },
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp",
+      },
+    },
+  },
+  "experimental": {
+    "todo": true,
+    "subagent_depth": 2,
+  },
+  "watcher": {
+    "ignore": [
+      "node_modules/**",
+      "tools/of-guard/target/**",
+      "build/**",
+      ".dart_tool/**",
+      "android/.gradle/**",
+      "windows/flutter/ephemeral/**",
+      "donors/**",
+      "engines/**",
+      "models/**",
+      "dist/**",
+      "coverage/**",
+    ],
+  },
+}

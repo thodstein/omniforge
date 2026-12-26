@@ -1,0 +1,20 @@
+[package]
+name = "of-guard"
+version = "1.0.0"
+edition = "2021"
+description = "Native (Rust) repository guards for OmniForge"
+publish = false
+
+[[bin]]
+name = "of-guard"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

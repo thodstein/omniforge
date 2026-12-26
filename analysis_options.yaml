@@ -1,0 +1,27 @@
+# Конфигурация анализатора OmniForge.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - windows/**
+    - "**/*.g.dart"
+    - donors/**
+    - engines/**
+    - models/**
+    - tools/**
+  errors:
+    invalid_annotation_target: ignore
+    missing_required_param: error
+    missing_return: error
+
+linter:
+  rules:
+    avoid_print: true
+    cancel_subscriptions: true
+    close_sinks: true
+    unawaited_futures: true
+    prefer_final_locals: true
+    require_trailing_commas: false
+    use_super_parameters: true

@@ -1,0 +1,336 @@
+name: Build & Release
+
+# Кнопка «Run workflow» во вкладке Actions запускает полную сборку всех платформ и
+# публикацию в Releases (rolling prerelease `auto-latest` + omniforge_update.json).
+# Push тега `vX.Y.Z` создаёт стабильный Release с теми же артефактами.
+# Push в main / PR — сборка и проверки; публикация только для main, тегов и ручного запуска.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Опубликовать сборку в Releases (auto-latest + omniforge_update.json)"
+        type: boolean
+        default: true
+      bundle_engines:
+        description: "Упаковать движки engines/ в Windows ZIP (скачивает ~500 МБ, дольше)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: "3.50.3"
+
+jobs:
+  meta:
+    name: Version metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        name: Compute version and monotonic build number
+        run: |
+          set -euo pipefail
+          RAW=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*//' | tr -d '\r')
+          VERSION="${RAW%%+*}"
+          PUB_BUILD="${RAW##*+}"
+          if [ "$PUB_BUILD" = "$RAW" ] || [ -z "$PUB_BUILD" ]; then PUB_BUILD=1; fi
+          BUILD=$((10#$PUB_BUILD + GITHUB_RUN_NUMBER - 1))
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "OmniForge $VERSION (build $BUILD), run $GITHUB_RUN_NUMBER"
+
+  guards:
+    name: Guards & harness checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node.js (plugin syntax check)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Repository guards (Rust CLI)
+        run: node scripts/of-guard.mjs all
+      - name: OpenCode plugin syntax
+        run: node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts
+      - name: Docs & harness formatting
+        run: npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md
+
+  flutter-test:
+    name: Flutter analyze & tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Analyze and test
+        run: |
+          set -euo pipefail
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub
+
+  android:
+    name: Android APK (universal + split)
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ needs.meta.outputs.version }}
+      APP_BUILD: ${{ needs.meta.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Configure release signing (from repository secrets)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            printf 'storeFile=upload-keystore.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" > android/key.properties
+            echo "Release signing configured from repository secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; release APKs use the runner debug key and in-app updates will require reinstalling."
+          fi
+      - name: Build Android APKs
+        run: |
+          set -euo pipefail
+          flutter pub get
+          build_apk() {
+            local label="$1"; shift
+            for attempt in 1 2 3 4; do
+              echo "::group::flutter build apk ($label) attempt $attempt/4"
+              if flutter build apk --release --build-name="$APP_VERSION" --build-number="$APP_BUILD" "$@"; then
+                echo "::endgroup::"
+                return 0
+              fi
+              echo "::endgroup::"
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::APK build ($label) failed after 4 attempts (network/Maven Central)."
+                return 1
+              fi
+              sleep $((attempt * 20))
+            done
+          }
+          # Split APKs for manual installation.
+          build_apk split --split-per-abi
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/OmniForge-android-arm64-v8a.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/OmniForge-android-armeabi-v7a.apk
+          # Universal APK — asset used by the in-app updater.
+          build_apk universal
+          cp build/app/outputs/flutter-apk/app-release.apk dist/OmniForge-android-universal.apk
+          ls -lh dist
+      - name: Verify APK signatures
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          for candidate in "$SDK_ROOT" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+            if [ -n "$candidate" ] && [ -d "$candidate/build-tools" ]; then
+              SDK_ROOT="$candidate"
+              break
+            fi
+          done
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -n "$APKSIGNER"
+          for apk in dist/*.apk; do
+            echo "Verifying $apk"
+            "$APKSIGNER" verify --print-certs "$apk"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-dist
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      APP_VERSION: ${{ needs.meta.outputs.version }}
+      APP_BUILD: ${{ needs.meta.outputs.build }}
+      BUNDLE_ENGINES: ${{ inputs.bundle_engines }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Fetch portable engines (optional bundle)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_engines }}
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -WhisperModel none -SkipSmokeTest
+      - name: Build Windows release
+        run: |
+          flutter pub get
+          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD"
+      - name: Package Windows x64 zip
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) { throw "Windows build output not found: $releaseDir" }
+          $staging = "build\windows\package\OmniForge"
+          if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item -Path "$releaseDir\*" -Destination $staging -Recurse -Force
+          if ($env:BUNDLE_ENGINES -eq "true" -and (Test-Path "engines")) {
+            Copy-Item -Path "engines" -Destination (Join-Path $staging "engines") -Recurse -Force
+            if (Test-Path "models") {
+              New-Item -ItemType Directory -Force -Path (Join-Path $staging "models") | Out-Null
+              if (Test-Path "models\whisper") { Copy-Item "models\whisper" -Destination (Join-Path $staging "models\whisper") -Recurse -Force }
+              Copy-Item "models\*.onnx" (Join-Path $staging "models") -Force -ErrorAction SilentlyContinue
+              Copy-Item "models\*.txt" (Join-Path $staging "models") -Force -ErrorAction SilentlyContinue
+            }
+            Copy-Item -Path "scripts\fetch_engines.ps1" -Destination (Join-Path $staging "fetch_engines.ps1") -Force
+          }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path "$staging\*" -DestinationPath "dist\OmniForge-windows-x64.zip" -Force
+          Get-ChildItem "dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release & update manifest
+    needs: [meta, guards, flutter-test, android, windows]
+    if: >-
+      github.event_name != 'pull_request' && (
+        github.ref == 'refs/heads/main' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APP_VERSION: ${{ needs.meta.outputs.version }}
+      APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_MIRROR_TEMPLATES: ${{ vars.UPDATE_MIRROR_TEMPLATES }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-dist
+          path: staging/android
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-dist
+          path: staging/windows
+      - name: Assemble dist and generate omniforge_update.json
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp -r staging/android/. dist/
+          cp -r staging/windows/. dist/
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            RELEASE_TAG="auto-latest"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          node scripts/generate_update_manifest.mjs \
+            --dist dist \
+            --version "$APP_VERSION" \
+            --build "$APP_BUILD" \
+            --tag "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes "OmniForge $APP_VERSION (сборка $APP_BUILD). Изменения: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_SHA"
+          ls -lh dist
+          echo "--- omniforge_update.json"
+          cat dist/omniforge_update.json
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          SHORT="${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            BODY=$(printf 'OmniForge %s (сборка %s), коммит %s.\n\nАртефакты: Android APK (universal, arm64-v8a, armeabi-v7a), Windows x64 portable ZIP, omniforge_update.json и SHA256SUMS.txt.\n\nАвтообновление в приложении: Настройки → Обновления → «Проверить обновления».' "$APP_VERSION" "$APP_BUILD" "$SHORT")
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "OmniForge $TAG" --notes "$BODY" --latest
+              gh release upload "$TAG" dist/* --clobber
+            else
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "OmniForge $TAG" --notes "$BODY" --latest
+            fi
+          else
+            TAG="auto-latest"
+            BODY=$(printf 'Роллинг-сборка последнего состояния (канал обновлений). Версия %s, сборка %s, коммит %s, запуск %s.\n\nСкачайте omniforge_update.json или используйте кнопку «Проверить обновления» в приложении. Постоянная ссылка: https://github.com/%s/releases/tag/auto-latest' "$APP_VERSION" "$APP_BUILD" "$SHORT" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY")
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "OmniForge auto-build (main)" --notes "$BODY" --prerelease
+              gh release upload "$TAG" dist/* --clobber
+            else
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "OmniForge auto-build (main)" --notes "$BODY" --prerelease
+            fi
+          fi
+          echo "Published release $TAG"
+      - name: Publish update manifest to mirror branch (updates)
+        run: |
+          set -euo pipefail
+          rm -rf updates-publish
+          mkdir -p updates-publish
+          cp dist/omniforge_update.json updates-publish/omniforge_update.json
+          cd updates-publish
+          git init -q -b updates
+          git add omniforge_update.json
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "chore(updates): $RELEASE_TAG $APP_VERSION build $APP_BUILD"
+          # GITHUB_TOKEN pushes do not trigger other workflows; branch `updates` holds only the manifest.
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/updates
+          cd ..
+          # Purge jsDelivr cache so the CDN manifest points to the fresh build immediately.
+          curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/omniforge_update.json" >/dev/null || true
+      - name: Summary
+        run: |
+          {
+            echo "### OmniForge $APP_VERSION (build $APP_BUILD)"
+            echo ""
+            echo "- Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            echo "- Update manifest (mirror): https://cdn.jsdelivr.net/gh/$GITHUB_REPOSITORY@updates/omniforge_update.json"
+            echo "- Update manifest (raw): https://raw.githubusercontent.com/$GITHUB_REPOSITORY/updates/omniforge_update.json"
+            echo ""
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

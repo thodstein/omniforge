@@ -1,0 +1,70 @@
+/// Конфигурация приложения: репозиторий, источники обновлений, зеркала, порт локального API.
+///
+/// Значения по умолчанию соответствуют `docs/08_UPDATES.md` и `INTEGRATION_API.md`.
+/// Переопределяются во время сборки через `--dart-define`.
+class AppConfig {
+  AppConfig._();
+
+  static const String appName = 'OmniForge';
+  static const String repoSlug = 'thodstein/omniforge';
+  static const String repoUrl = 'https://github.com/$repoSlug';
+  static const String updateManifestName = 'omniforge_update.json';
+  static const String updateMirrorBranch = 'updates';
+
+  /// Порт локального REST/WebSocket API по умолчанию (INTEGRATION_API.md).
+  static const int localApiPort = 48920;
+
+  /// Идентификатор MethodChannel для установки APK-обновления на Android.
+  static const String updaterChannel = 'com.thodstein.omniforge/updater';
+
+  /// Идентификатор MethodChannel для Share Intent на Android.
+  static const String shareChannel = 'com.thodstein.omniforge/share';
+
+  static const String _manifestUrlsDefine = String.fromEnvironment(
+    'OMNIFORGE_UPDATE_MANIFEST_URLS',
+  );
+  static const String _mirrorTemplatesDefine = String.fromEnvironment(
+    'OMNIFORGE_UPDATE_MIRROR_TEMPLATES',
+  );
+  static const String _versionDefine = String.fromEnvironment('APP_VERSION');
+  static const String _buildDefine = String.fromEnvironment('APP_BUILD');
+
+  /// Источники манифеста обновлений в порядке приоритета (опрашиваются параллельно).
+  static List<String> get manifestUrls {
+    if (_manifestUrlsDefine.trim().isNotEmpty) {
+      return _splitList(_manifestUrlsDefine);
+    }
+    return [
+      'https://cdn.jsdelivr.net/gh/$repoSlug@$updateMirrorBranch/$updateManifestName',
+      'https://raw.githubusercontent.com/$repoSlug/$updateMirrorBranch/$updateManifestName',
+      'https://github.com/$repoSlug/releases/download/auto-latest/$updateManifestName',
+      'https://github.com/$repoSlug/releases/latest/download/$updateManifestName',
+    ];
+  }
+
+  /// Шаблоны зеркал для скачивания файлов (`{url}` подставляется как есть).
+  static List<String> get mirrorTemplates {
+    if (_mirrorTemplatesDefine.trim().isNotEmpty) {
+      return _splitList(_mirrorTemplatesDefine);
+    }
+    return const [
+      'https://gh-proxy.com/{url}',
+      'https://ghproxy.net/{url}',
+      'https://ghfast.top/{url}',
+    ];
+  }
+
+  /// Версия, переданная при сборке (пустая строка, если не задана).
+  static String get buildVersion => _versionDefine.trim();
+
+  /// Номер сборки, переданный при сборке (0, если не задан).
+  static int get buildNumber => int.tryParse(_buildDefine.trim()) ?? 0;
+
+  static List<String> _splitList(String raw) {
+    return raw
+        .split(RegExp(r'[,\n]'))
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+}

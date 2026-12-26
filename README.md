@@ -1,0 +1,50 @@
+# OmniForge
+
+Персональный локальный кроссплатформенный комбайн для работы с документами, OCR, изображениями, медиа и архивами.
+
+- **Платформы:** Windows 10/11 x64 и Android (API 26+).
+- **Стек:** Flutter 3.50.3 / Dart 3.14.3 (Material 3, Riverpod 3, Drift 2.36 + SQLCipher), нативные движки-сайдкары на
+  Windows (`engines/`), Kotlin/JNI на Android. **Без Python. 100% Offline-First.**
+- **Документация:** [`SPEC.md`](SPEC.md) — полное ТЗ; [`INTEGRATION_API.md`](INTEGRATION_API.md) — REST/WS/CLI/Android
+  IPC и контракт `.omniforge.json`; [`AGENT_PLAYBOOK.md`](AGENT_PLAYBOOK.md) — манифест движков, доноры и чек-листы
+  этапов; [`ARCHITECTURE.md`](ARCHITECTURE.md) — архитектура; [`PROGRESS.md`](PROGRESS.md) — статус этапов;
+  [`AGENTS.md`](AGENTS.md) — правила для AI-агентов.
+
+## Возможности (по этапам ТЗ)
+
+| Этап | Содержание                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке |
+| 2    | Изображения, сжатие до целевого веса, EXIF, мобильный сканер                                                                                            |
+| 3    | PDF-студия: merge/split, страницы, N-up/брошюра, сжатие, AES-256, redaction, водяные знаки, Бейтс, Diff, PDF/A, ЭП, QR                                  |
+| 4    | Офлайн OCR (PP-OCRv4/v5 ONNX), Searchable PDF, таблицы, Markdown, реквизиты, FTS5, dHash, захват экрана                                                 |
+| 5    | Офисные форматы, книги, EML/MSG, медиа (FFmpeg), архивы (7-Zip), whisper.cpp, Mail Merge, XLSX Diff                                                     |
+| 6    | Конструктор пайплайнов, очередь задач, watch folders, контекстное меню Windows, трей, Foreground Service Android                                        |
+| 7    | REST API + WebSocket, CLI, Android Intents/ContentProvider, LAN Drop, стресс-тесты, релизные сборки                                                     |
+
+## Сборка и релизы
+
+- Кнопка **Run workflow** в GitHub Actions (`Build & Release`) собирает Windows x64 (ZIP), Android APK (universal +
+  split `arm64-v8a`/`armeabi-v7a`) и публикует rolling-prerelease **`auto-latest`** с манифестом
+  `omniforge_update.json` и `SHA256SUMS.txt`.
+- Push тега `vX.Y.Z` создаёт стабильный GitHub Release.
+- Манифест обновлений дублируется в ветку `updates` (raw.githubusercontent + jsDelivr); файлы доступны через
+  зеркала-прокси (`gh-proxy.com`, `ghproxy.net`, `ghfast.top`).
+
+## Обновление по кнопке
+
+«Настройки → Обновления → Проверить обновления». Проверка выполняется **только по явному нажатию**, без фоновых
+запросов. Подробности: [`docs/08_UPDATES.md`](docs/08_UPDATES.md).
+
+## Локальная разработка
+
+```powershell
+flutter pub get
+dart run build_runner build --delete-conflicting-outputs
+flutter analyze --no-pub
+flutter test --no-pub
+node scripts/of-guard.mjs all
+```
+
+Движки и модели (Windows): `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`.
+Доноры для изучения: `powershell -ExecutionPolicy Bypass -File scripts/fetch_donors.ps1`.

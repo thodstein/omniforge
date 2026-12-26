@@ -1,0 +1,117 @@
+﻿{
+    "model_cyrillic_v4_rec":  {
+                                  "size_bytes":  8972413,
+                                  "updated_at":  "2026-12-26T08:32:51Z",
+                                  "sha256":  "1efb65bdc460af1c0e8733d005b20952b17ca5aac10ddb56c968333791c5eaa3",
+                                  "file":  "cyrillic_PP-OCRv4_rec_infer.onnx",
+                                  "source_url":  "https://huggingface.co/ml-resources/RapidOCR/resolve/main/onnx/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile.onnx"
+                              },
+    "dict_ppocr_keys":  {
+                            "size_bytes":  26249,
+                            "updated_at":  "2026-12-26T08:32:54Z",
+                            "sha256":  "28b2362ad4ab2dc38769aa72feb535e3a9ddb3fd2a7585a05920e6393b1dc7f7",
+                            "file":  "ppocr_keys_v1.txt",
+                            "source_url":  "https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ppocr_keys_v1.txt"
+                        },
+    "model_slanet_plus":  {
+                              "sha256":  "auto_update_on_first_run",
+                              "file":  "slanet_plus.onnx",
+                              "source_url":  "https://huggingface.co/SWHL/RapidOCR/resolve/main/slanet_plus.onnx"
+                          },
+    "rapidocr_json":  {
+                          "size_bytes":  73461693,
+                          "updated_at":  "2026-12-26T08:32:17Z",
+                          "sha256":  "7ad9b283d03436c6cd0296723188699299cb4e5cf9140b410c59543aa5793c40",
+                          "file":  "rapidocr.7z",
+                          "source_url":  "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z"
+                      },
+    "7zip_cli":  {
+                     "size_bytes":  384846,
+                     "updated_at":  "2026-12-26T08:29:18Z",
+                     "sha256":  "2a3afe19c180f8373fa02ff00254d5394fec0349f5804e0ad2f6067854ff28ac",
+                     "file":  "7za.exe",
+                     "source_url":  "https://www.7-zip.org/a/7za920.zip"
+                 },
+    "qpdf":  {
+                 "size_bytes":  18505209,
+                 "updated_at":  "2026-12-26T08:29:45Z",
+                 "sha256":  "1923ff288877af3ed67dcf3cfa2ef17eebb7e7b230f6775beeb2aa85dbd6cdad",
+                 "file":  "qpdf.zip",
+                 "source_url":  "https://github.com/qpdf/qpdf/releases/download/v12.4.4/qpdf-12.4.4-msvc64.zip"
+             },
+    "ffmpeg":  {
+                   "size_bytes":  207972602,
+                   "updated_at":  "2026-12-26T08:31:15Z",
+                   "sha256":  "4077ead5dc0ac5c27725053304198164ae657c3d5d0386fcd36f22742793e5c2",
+                   "file":  "ffmpeg.zip",
+                   "source_url":  "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+               },
+    "imagemagick":  {
+                        "size_bytes":  12372959,
+                        "updated_at":  "2026-12-26T08:31:30Z",
+                        "sha256":  "8b84337dbd326ee28c691b53e184c6014c7ec9b977c8001b82d34a0136ffcf4e",
+                        "file":  "imagemagick.7z",
+                        "source_url":  "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-x64.7z"
+                    },
+    "whisper_cpp_win64":  {
+                              "size_bytes":  9168428,
+                              "updated_at":  "2026-12-26T08:32:27Z",
+                              "sha256":  "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+                              "file":  "whisper-bin-x64.zip",
+                              "source_url":  "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+                          },
+    "model_whisper_small_q5_1":  {
+                                     "size_bytes":  190085487,
+                                     "updated_at":  "2026-12-26T08:32:48Z",
+                                     "sha256":  "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+                                     "file":  "whisper/ggml-small-q5_1.bin",
+                                     "source_url":  "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+                                 },
+    "djvulibre":  {
+                      "sha256":  "auto_update_on_first_run",
+                      "file":  "djvulibre.zip",
+                      "source_url":  "https://downloads.sourceforge.net/project/djvu/DjVuLibre_Windows/3.5.27/djvulibre-win64-3.5.27.zip"
+                  },
+    "model_ch_ppocr_v4_det":  {
+                                  "size_bytes":  4745517,
+                                  "updated_at":  "2026-12-26T08:32:49Z",
+                                  "sha256":  "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+                                  "file":  "ch_PP-OCRv4_det_infer.onnx",
+                                  "source_url":  "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
+                              },
+    "dict_cyrillic":  {
+                          "size_bytes":  410,
+                          "updated_at":  "2026-12-26T08:32:54Z",
+                          "sha256":  "369a82c6c8c479784a5d726448b83b1eafb5fef0a4129a5eaa3929625ddcd132",
+                          "file":  "cyrillic_dict.txt",
+                          "source_url":  "https://huggingface.co/ml-resources/RapidOCR/resolve/main/paddle/PP-OCRv4/rec/cyrillic_PP-OCRv3_rec_mobile/cyrillic_dict.txt"
+                      },
+    "mupdf":  {
+                  "size_bytes":  94292330,
+                  "updated_at":  "2026-12-26T08:29:38Z",
+                  "sha256":  "13476a53e84f5527983158acb6442c7853b3cdc022f3b24880780dcfba1fcc99",
+                  "file":  "mutool.exe",
+                  "source_url":  "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip"
+              },
+    "model_cls_v2":  {
+                         "size_bytes":  585532,
+                         "updated_at":  "2026-12-26T08:32:50Z",
+                         "sha256":  "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+                         "file":  "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+                         "source_url":  "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
+                     },
+    "model_en_v4_rec":  {
+                            "size_bytes":  10857958,
+                            "updated_at":  "2026-12-26T08:32:53Z",
+                            "sha256":  "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+                            "file":  "en_PP-OCRv4_rec_infer.onnx",
+                            "source_url":  "https://huggingface.co/ph99/rapidocr-ppocrv4-mobile/resolve/main/ch_PP-OCRv4_rec_infer.onnx"
+                        },
+    "pandoc":  {
+                   "size_bytes":  46261717,
+                   "updated_at":  "2026-12-26T08:31:50Z",
+                   "sha256":  "e2a4ef90759932b574f4e4afcf624b7f8b9b14cbba8744e86266a9096d351247",
+                   "file":  "pandoc.zip",
+                   "source_url":  "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip"
+               }
+}
