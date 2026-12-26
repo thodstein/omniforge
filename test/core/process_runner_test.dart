@@ -134,7 +134,7 @@ void main() {
     test('не блокируется большим объёмом вывода в stdout и stderr', () async {
       final script = isWindows
           ? 'for /L %i in (1,1,400) do @(echo stdout-line-%i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx & echo stderr-line-%i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 1>&2)'
-          : 'i=0; while [ \$i -lt 400 ]; do echo "stdout-line-\$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; echo "stderr-line-\$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2; i=\$((i+1)); done';
+          : 'i=1; while [ \$i -le 400 ]; do echo "stdout-line-\$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; echo "stderr-line-\$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2; i=\$((i+1)); done';
       final result = await runner.run(shell(script));
       expect(result.exitCode, 0);
       expect(result.stdout, contains('stdout-line-400'));

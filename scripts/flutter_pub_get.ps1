@@ -59,17 +59,28 @@ try {
         }
     }
     $created = 0
+    $replaced = 0
     foreach ($name in $expected.Keys) {
         $link = Join-Path $linksDir $name
         $target = $expected[$name]
         if (Test-Path $link) {
-            # Junction is already in place; nothing to do.
-            continue
+            # Ссылка уже есть: проверяем, что она указывает на актуальный путь пакета.
+            $existing = $null
+            try { $existing = [string](Get-Item -LiteralPath $link -Force).Target } catch { $existing = $null }
+            if ($existing) {
+                $existingNorm = $existing.TrimEnd('\')
+                $targetNorm = $target.TrimEnd('\')
+                if ($existingNorm.Equals($targetNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+            }
+            cmd /c rmdir "`"$link`"" 2>$null | Out-Null
+            $replaced++
         }
         cmd /c mklink /J "`"$link`"" "`"$target`"" | Out-Null
         if ($LASTEXITCODE -eq 0) { $created++ }
     }
-    Write-Host ("[flutter_pub_get] windows plugin junctions: {0} total, {1} created" -f $expected.Count, $created)
+    Write-Host ("[flutter_pub_get] windows plugin junctions: {0} total, {1} created, {2} replaced" -f $expected.Count, $created, $replaced)
 } finally {
     Pop-Location
 }

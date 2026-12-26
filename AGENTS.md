@@ -67,23 +67,23 @@
 
 ## 4. Команды
 
-| Задача                   | Команда                                                                                                      |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| Зависимости              | `flutter pub get`                                                                                            |
-| Форматирование Dart      | `dart format lib test`                                                                                       |
-| Статический анализ       | `flutter analyze --no-pub` (**0 issues**)                                                                    |
-| Тесты                    | `flutter test --no-pub` (или конкретный файл `flutter test --no-pub test/..._test.dart`)                     |
-| Генерация Drift          | `dart run build_runner build --delete-conflicting-outputs`                                                   |
-| Guard-проверки           | `node scripts/of-guard.mjs all` (или `structure`, `no-python`, `stubs`, `secrets`, `skills`, `docs`)         |
-| Проверки по изменениям   | инструмент `project.verify` (Code Mode: `tools.project.verify({})`) или `/verify`                            |
-| Синтаксис плагинов       | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                              |
-| Prettier                 | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md` |
-| Локальная сборка Windows | `flutter build windows --release`                                                                            |
-| Локальная сборка Android | `flutter build apk --debug --no-pub` (или `--release`)                                                       |
-| CI вручную (кнопка)      | `gh workflow run build.yml -R thodstein/omniforge`                                                           |
-| Статус CI                | `gh run list -R thodstein/omniforge -L 5`, `gh run watch <id> --exit-status`                                 |
-| Релизы                   | `gh release list -R thodstein/omniforge -L 10`, `gh release view auto-latest --json assets,body`             |
-| Движки / доноры          | `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`, `... fetch_donors.ps1`     |
+| Задача                   | Команда                                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Зависимости              | `powershell -ExecutionPolicy Bypass -File scripts/flutter_pub_get.ps1` (на Windows без Developer Mode; на Linux/CI — `flutter pub get`) |
+| Форматирование Dart      | `dart format lib test`                                                                                                                  |
+| Статический анализ       | `flutter analyze --no-pub` (**0 issues**)                                                                                               |
+| Тесты                    | `flutter test --no-pub` (или конкретный файл `flutter test --no-pub test/..._test.dart`)                                                |
+| Генерация Drift          | `dart run build_runner build --delete-conflicting-outputs`                                                                              |
+| Guard-проверки           | `node scripts/of-guard.mjs all` (или `structure`, `no-python`, `stubs`, `secrets`, `skills`, `docs`)                                    |
+| Проверки по изменениям   | инструмент `project.verify` (Code Mode: `tools.project.verify({})`) или `/verify`                                                       |
+| Синтаксис плагинов       | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                                                         |
+| Prettier                 | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md`                            |
+| Локальная сборка Windows | `flutter build windows --release`                                                                                                       |
+| Локальная сборка Android | `flutter build apk --debug --no-pub` (или `--release`)                                                                                  |
+| CI вручную (кнопка)      | `gh workflow run build.yml -R thodstein/omniforge`                                                                                      |
+| Статус CI                | `gh run list -R thodstein/omniforge -L 5`, `gh run watch <id> --exit-status`                                                            |
+| Релизы                   | `gh release list -R thodstein/omniforge -L 10`, `gh release view auto-latest --json assets,body`                                        |
+| Движки / доноры          | `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`, `... fetch_donors.ps1`                                |
 
 ## 5. Протокол работы агента
 

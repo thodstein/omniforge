@@ -5,36 +5,120 @@
 
 ## Сводка
 
-| Этап                                                 | Статус      | Комментарий     |
-| ---------------------------------------------------- | ----------- | --------------- |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | 🔄 в работе | См. журнал ниже |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ⏳ ожидает  |                 |
-| 2. Изображения, камера и мобильный сканер            | ⏳ ожидает  |                 |
-| 3. PDF-студия                                        | ⏳ ожидает  |                 |
-| 4. Офлайн OCR и извлечение данных                    | ⏳ ожидает  |                 |
-| 5. Конвертация, медиа, архивы                        | ⏳ ожидает  |                 |
-| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает  |                 |
-| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает  |                 |
+| Этап                                                 | Статус                                                        | Комментарий          |
+| ---------------------------------------------------- | ------------------------------------------------------------- | -------------------- |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                  | См. журнал ниже      |
+| 1. Архитектурный каркас, движки-раннер, безопасность | 🟡 ядро реализовано и проверено локально; ожидает зелёного CI | См. чек-лист этапа 1 |
+| 2. Изображения, камера и мобильный сканер            | ⏳ ожидает                                                    |                      |
+| 3. PDF-студия                                        | ⏳ ожидает                                                    |                      |
+| 4. Офлайн OCR и извлечение данных                    | ⏳ ожидает                                                    |                      |
+| 5. Конвертация, медиа, архивы                        | ⏳ ожидает                                                    |                      |
+| 6. Пайплайны, автоматизация, UX                      | ⏳ ожидает                                                    |                      |
+| 7. Интеграция, стресс-тесты, релиз                   | ⏳ ожидает                                                    |                      |
 
 ## Журнал
 
-### 2026-12-26 — Подготовка (Этап 0)
+### 2026-12-26 — Этап 0. Подготовка и Этап 1. Ядро (реализация)
+
+**Анализ и подготовка**
 
 - Проанализированы `SPEC.md`, `INTEGRATION_API.md`, `AGENT_PLAYBOOK.md`, `FETCH_SCRIPTS.md`; изучены соседние проекты
-  (`D:\OmniCinema`, `D:\NahemShare`, `D:\BodyBuildHealth`, `D:\NahemVPN`, `D:\doctracker`) — обвязка `.opencode`, guard CLI
-  на Rust, CI/CD и механизм обновлений по кнопке с зеркалами.
-- Созданы канонические документы (`SPEC.md`, `INTEGRATION_API.md`, `AGENT_PLAYBOOK.md`, `FETCH_SCRIPTS.md`),
-  `ARCHITECTURE.md`, `AGENTS.md`, `README.md`, `docs/AGENTS-MEMORY.md`, `docs/07_AGENT_TOOLING.md`, `docs/08_UPDATES.md`.
-- Настроена обвязка `.opencode/` (агенты, команды, плагины, навыки), Rust guard CLI `tools/of-guard` + `scripts/of-guard.mjs`.
-- Создан репозиторий `https://github.com/thodstein/omniforge` (public, `main`).
-- Созданы и запущены скрипты загрузки доноров и движков (результаты фиксируются ниже по мере выполнения).
-- Создан Flutter-проект, CI `Build & Release` (кнопка Run workflow → Releases + `auto-latest` + `omniforge_update.json` +
-  ветка `updates`), ключ подписи Android и секреты репозитория.
+  (`D:\OmniCinema`, `D:\NahemShare`, `D:\BodyBuildHealth`, `D:\NahemVPN`, `D:\doctracker`) — обвязка `.opencode`, guard
+  CLI на Rust, CI/CD и механизм обновлений по кнопке с зеркалами.
+- Созданы канонические документы (`SPEC.md`, `INTEGRATION_API.md`, `AGENT_PLAYBOOK.md`, `FETCH_SCRIPTS.md`, копии в
+  `docs/01..04`), `ARCHITECTURE.md`, `AGENTS.md`, `README.md`, `docs/AGENTS-MEMORY.md`, `docs/07_AGENT_TOOLING.md`,
+  `docs/08_UPDATES.md`.
+- Настроена обвязка `.opencode/`: 13 навыков (`omniforge-*`, `flutter-quality`, `orchestration`, `max-execution`,
+  `self-learning`, `web-research`, `ci-triage`), 8 агентов, 11 команд, 3 плагина (`omniforge-tools.ts` с
+  `project_status/route/verify` и SearXNG-fallback, `learning.ts`, `keep-awake.ts`), `plugin-syntax-check.cjs`.
+- Rust guard CLI `tools/of-guard` (`all`, `structure`, `no-python`, `stubs`, `secrets`, `skills`, `docs`) + лаунчер
+  `scripts/of-guard.mjs` + `package.json`; все 6 проверок зелёные.
+- Создан публичный репозиторий `https://github.com/thodstein/omniforge` (ветка `main`).
+- Сгенерирован постоянный ключ подписи Android (RSA-2048, alias `omniforge`), бэкап в
+  `C:\Users\thods\.config\omniforge\` (вне git); секреты `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` заданы в репозитории.
+- CI `.github/workflows/build.yml`: кнопка **Run workflow** (`workflow_dispatch`, `publish=true` по умолчанию,
+  опциональный `bundle_engines`), push в `main`/теги `v*`; job'ы `meta`, `guards`, `flutter-test`, `android`
+  (universal + split APK с подписью и `apksigner verify`), `windows` (ZIP), `publish` (GitHub Release `auto-latest` /
+  `vX.Y.Z`, `omniforge_update.json`, `SHA256SUMS.txt`, ветка `updates`, purge jsDelivr).
 
-#### Проверки
+**Доноры и движки**
 
-| Проверка                | Команда                                                         | Результат                  |
-| ----------------------- | --------------------------------------------------------------- | -------------------------- |
-| Guard CLI               | `node scripts/of-guard.mjs all`                                 | см. актуальный прогон ниже |
-| Синтаксис плагинов      | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts` | см. ниже                   |
-| Flutter analyze / tests | `flutter analyze --no-pub`, `flutter test --no-pub`             | см. ниже                   |
+- `scripts/fetch_donors.ps1` / `.sh`: загружены все 9 доноров в `donors/` (ImageToolbox, Stirling-PDF, Umi-OCR, OneBox,
+  Thumbwright, FileConverter, SnapOtter, VERT, ConvertX) — shallow clone.
+- `scripts/fetch_engines.ps1 -UpdateLock` (обновлённые источники, PowerShell 5.1-совместимый, `.7z` через `7za.exe`):
+  - установлены: `7za.exe` (9.20), `mutool.exe` (MuPDF 1.28.5), `qpdf.exe` 12.4.4, `ffmpeg.exe`/`ffprobe.exe`
+    (BtbN gpl, N-130772), ImageMagick 7.1.2-39 portable, Pandoc 3.15, `RapidOCR-json.exe` v0.2.0 (в комплекте
+    `onnxruntime.dll`, модели в `engines/models/`), `whisper-cli.exe` (b5907), модель Whisper `ggml-small-q5_1.bin`
+    (190 085 487 байт) в `models/whisper/`;
+  - загружены ONNX-модели в `models/`: `ch_PP-OCRv4_det_infer.onnx`, `ch_ppocr_mobile_v2.0_cls_infer.onnx`,
+    `cyrillic_PP-OCRv4_rec_infer.onnx` (фактически cyrillic PP-OCRv3 mobile из `ml-resources/RapidOCR` — уточнить на
+    этапе 4), `en_PP-OCRv4_rec_infer.onnx` (фактически `ch_PP-OCRv4_rec` из `ph99/rapidocr-ppocrv4-mobile` — заменить
+    на английскую модель этапе 4), словари `cyrillic_dict.txt`, `ppocr_keys_v1.txt`;
+  - **не установлены**: `ddjvu.exe` (SourceForge 404 — зеркало/альтернатива на этапе 5), `slanet_plus.onnx`
+    (нет в доступных HF-репозиториях — этап 4), LibreOffice (опционально, этап 5).
+  - SHA-256 и источники зафиксированы в `scripts/engines.lock.json`.
+- `scripts/fetch_android_models.sh` создан (не запускался: ассеты Android-моделей подключаются на этапе 4).
+
+**Flutter-приложение (Этап 1)**
+
+- `flutter create` (Windows + Android, org `com.thodstein`, проект `omniforge`), зависимости зафиксированы в
+  `pubspec.yaml`: `material_ui 1.14.0`, `flutter_riverpod 3.5.0`, `drift 2.36.0`, `sqlite3 3.9.4` (SQLCipher через
+  `hooks.user_defines.sqlite3.source: sqlcipher`), `crypto`, `http`, `flutter_secure_storage`, `local_auth`,
+  `desktop_drop 0.8.4` (совместимость с `file_picker 13.x`), `file_picker 13.6.3`, `url_launcher`, `package_info_plus`,
+  `shared_preferences`, `uuid`, `intl`, `path_provider`, `path`, `drift_dev`, `build_runner`, `flutter_lints`.
+- Ядро: `lib/core/` — `AppConfig` (источники манифеста и зеркала), `AppVersion`, доменные ошибки, `AppLogger`, Drift
+  `AppDatabase` (9 таблиц, внешние ключи, SQLCipher `PRAGMA key`, проверка `cipher_version`), `AuthService`
+  (PBKDF2-HMAC-SHA256 210 000 итераций, постоянное время, ключ БД 32 байта в защищённом хранилище, биометрия через
+  `local_auth`), `PathGuard` (каноникализация + allowlist), `CancellationToken`, `ProcessRunner` (неблокирующее чтение
+  stdout/stderr, парсер прогресса `Stream<double>`, `onLine`, таймаут, отмена с `taskkill /F /T /PID`), `TempFileManager`
+  (`.omniforge/temp/<job>/`, SHA-256, атомарный `commitFile`, затирание `wipeJob`/`sweepStale`, `writeTextAtomically`).
+- Движки: `ProcessingEngineAdapter`, `EngineRegistry` (9 sidecar-адаптеров с реальным `probe()`), `SidecarCliEngine`
+  (`execute` с аргументами, прогрессом, логом и ошибками), `SidecarPaths`, `FfmpegProgressParser`, контракт
+  `TaskPipeline`/`PipelineGraph` (JSON, валидация).
+- Обновления по кнопке: `UpdateManifest`/`UpdateAsset` (кандидаты URL: основной → зеркала → шаблоны `{url}`),
+  `UpdateService` (параллельный опрос 4 источников, выбор самого свежего, потоковая загрузка на диск с SHA-256 и
+  проверкой размера, перебор зеркал, таймауты), `UpdateController`, `UpdateSection`; `IoUpdateInstaller` — Android
+  MethodChannel `com.thodstein.omniforge/updater` (FileProvider + системный установщик), Windows — сохранение в
+  «Загрузки» и открытие в Проводнике. Никаких фоновых проверок (подтверждено widget-тестом: 0 запросов до нажатия).
+- UI: Material 3 (`material_ui`), светлая/тёмная темы из seed `#2456D6`, адаптивный `AppShell`
+  (`NavigationRail` ≥ 760/1080 px ↔ `NavigationBar`), русская локализация с архитектурной поддержкой i18n
+  (`AppLocalizations`, словари ru/en — 100% совпадение ключей), рабочая область с drag-and-drop (`desktop_drop`),
+  выбором файлов/папок (`file_picker 13`), очередью импорта; история задач из Drift (очистка завершённых, детали с
+  журналом); настройки: тема, обновления, движки (health-check), безопасность (PIN, запрос PIN при запуске, биометрия),
+  обслуживание (очистка `.omniforge/temp`, «О программе»); экран блокировки (PIN + биометрия, задержка после 3 попыток).
+- Android native: `MainActivity.kt` (FlutterFragmentActivity) — MethodChannel установки APK (проверка пути внутри
+  `cache/updates`, разрешение «Установка неизвестных приложений», автопродолжение в `onResume`, FileProvider), приём
+  Share Intent (`ACTION_SEND`/`ACTION_SEND_MULTIPLE`) с копированием в `cache/shared_inbox` и выдачей путей в Dart;
+  `AndroidManifest.xml` (INTERNET, REQUEST_INSTALL_PACKAGES, FileProvider, intent-filter'ы, queries), `res/xml/file_paths.xml`,
+  `android/app/build.gradle.kts` (compileSdk 37, minSdk 26, targetSdk 36, подпись из `android/key.properties`,
+  fallback на debug), `androidx.core:core:1.20.0`.
+- Тесты: 93 теста (`test/core`, `test/engines`, `test/features/updates`, `test/widget`) — unit, widget и интеграционные с
+  реальными движками (если установлены), SQLCipher (in-memory + файл, неверный ключ), ProcessRunner (отмена/таймаут/
+  большой вывод), обновления (MockClient: параллельные источники, таймаут, зеркала, SHA-256/размер, Android/Windows
+  ассеты), widget-тесты (адаптивность, обновления по кнопке, блокировка PIN, задачи).
+
+**Проверки (локально, 2026-12-26)**
+
+| Проверка             | Команда                                                                                                      | Результат                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| Guard CLI            | `node scripts/of-guard.mjs all`                                                                              | PASS (6/6: structure, no-python, stubs, secrets, skills, docs) |
+| Синтаксис плагинов   | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                              | PASS (3/3)                                                     |
+| Prettier             | `npx --yes prettier@3 --check ".opencode/**" "docs/**/*.md" AGENTS.md ARCHITECTURE.md PROGRESS.md README.md` | PASS                                                           |
+| Форматирование Dart  | `dart format lib test --output=none --set-exit-if-changed`                                                   | PASS                                                           |
+| Статический анализ   | `flutter analyze --no-pub`                                                                                   | PASS (No issues found)                                         |
+| Тесты                | `flutter test --no-pub`                                                                                      | PASS (93/93)                                                   |
+| Windows release      | `flutter build windows --release`                                                                            | см. журнал CI/локальный результат ниже                         |
+| Android release      | `flutter build apk --release` (локально/CI)                                                                  | см. журнал CI                                                  |
+| CI `Build & Release` | `gh run list -R thodstein/omniforge`                                                                         | см. журнал CI                                                  |
+
+### Чек-лист Этапа 1 (`AGENT_PLAYBOOK.md` §5)
+
+| Критерий                                                                                                | Статус                                       | Доказательство                                                         |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------- |
+| `flutter build windows` без ворнингов; `flutter build apk --debug`                                      | проверяется в CI/локально                    | —                                                                      |
+| `fetch_engines.ps1` и `fetch_android_models.sh` отрабатывают, проверяют SHA-256                         | PASS (engines; android-скрипт — на этапе 4)  | `scripts/engines.lock.json`, лог запуска                               |
+| `ProcessRunner`: изоляция CLI, прогресс через `Stream<double>`, уничтожение дерева процессов при отмене | PASS                                         | `test/core/process_runner_test.dart`                                   |
+| Тест сбоя: временные файлы в `.omniforge/temp/` зачищаются, целевой файл не тронут                      | PASS                                         | `test/core/temp_file_manager_test.dart`                                |
+| Drift инициализируется, миграции без падений, сохраняет очереди и логи                                  | PASS (схема v1)                              | `test/core/database_test.dart`                                         |
+| Обновления по кнопке с зеркалами (все версии) + CI-кнопка и релиз                                       | PASS локально (тесты/guard); CI — см. журнал | `docs/08_UPDATES.md`, `test/features/updates/update_service_test.dart` |

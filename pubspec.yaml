@@ -50,7 +50,19 @@ flutter:
   uses-material-design: true
   generate: true
 
+# Сборка sqlite3 3.x с шифрованием SQLCipher (используется PRAGMA key в AppDatabase).
 hooks:
   user_defines:
     sqlite3:
       source: sqlcipher
+
+# Локальный патч flutter_secure_storage_windows 4.2.2: убрана зависимость от ATL
+# (CA2W/CW2A заменены на Win32 MultiByteToWideChar/WideCharToMultiByte), чтобы Windows-сборка
+# работала и на Visual Studio Build Tools без компонента ATL.
+dependency_overrides:
+  flutter_secure_storage_windows:
+    path: packages/flutter_secure_storage_windows
+  # Локальный патч local_auth_windows 2.0.2: макрос подавления ошибки C2338
+  # (<experimental/coroutine> + /await) в Visual Studio 2026 на CI windows-latest.
+  local_auth_windows:
+    path: packages/local_auth_windows
