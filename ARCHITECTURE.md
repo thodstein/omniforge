@@ -1173,6 +1173,11 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   `test/integration/webhooks_test.dart` (валидация, HMAC, реальная доставка, недоступный хост), widget-тесты
   `api_settings_test.dart` (scoped UI + QR + webhooks UI), `profile_codec_test.dart` (запрет экспорта api.*),
   `test/security/offline_zero_telemetry_audit_test.dart` (webhooks в allowlist сетевых клиентов с обоснованием).
+- **CI и релиз.** push `60fdd3f` → run
+  [52174760174](https://github.com/thodstein/omniforge/actions/runs/52174760174) — success за 12m34s (guards 37 с,
+  Flutter 3m46s: `No issues found`, 1210 passed / 94 skipped, Windows 5m07s, Android 10m15s с AAB, publish 1m42s) →
+  `auto-latest` **build 16**: universal APK 240 061 085 Б, arm64 104 056 070 Б, armeabi-v7a 92 127 100 Б, x86_64
+  115 180 795 Б, AAB 212 793 200 Б, Windows ZIP 22 602 049 Б, установщик 17 728 436 Б, `SHA256SUMS.txt` 673 Б.
 - **Оставшиеся ограничения.** LAN API/Drop без TLS; кастомные ONNX-модели OCR сверх cyrillic/en/mixed через UI;
   очередь без пошаговой паузы и Isolate-пула; `pdf.extract` images/attachments только Windows; AAB не используется
   автообновлением; физическое Android-устройство и интерактивный Windows-трей/меню недоступны для проверки;

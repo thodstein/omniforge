@@ -179,7 +179,7 @@ Android-тесты нативного слоя (сканер, геометрия
 
 Установщик Windows (`installer/omniforge.iss`, Inno Setup 6): собрать `flutter build windows --release`, сложить
 `build\windows\x64\runner\Release\*` и `build\omniforge-cli.exe` в `build\windows\package\OmniForge`, затем
-`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=15 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
+`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=16 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
 (в CI шаги `Build omniforge-cli.exe`, `Ensure Inno Setup`, `Build Windows installer` выполняются автоматически).
 
 LibreOffice 26.8.4 для реальной конвертации офисных форматов:
