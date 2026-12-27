@@ -381,6 +381,90 @@ void main() {
       },
     );
 
+    test('takePending не теряет локальный буфер при ошибке канала', () async {
+      var fail = true;
+      responder = (MethodCall call) async {
+        expect(call.method, 'takePending');
+        if (fail) {
+          throw PlatformException(
+            code: 'QUEUE_ERROR',
+            message: 'Очередь недоступна.',
+          );
+        }
+        return <String>[];
+      };
+      final intents = AndroidExternalIntents(isAndroidOverride: true);
+      addTearDown(intents.dispose);
+
+      await _sendOnIntent(_pipelineJson(id: 'kept'));
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(
+        intents.takePending(),
+        throwsA(isA<AndroidExternalIntentsException>()),
+      );
+      fail = false;
+      final pending = await intents.takePending();
+      expect(pending.map((ExternalIntent e) => e.pipelineId), <String>['kept']);
+      expect(await intents.takePending(), isEmpty);
+    });
+
+    test(
+      'takePending забирает события во время ожидания и не дублирует их',
+      () async {
+        final gate = Completer<List<String>>();
+        var callsCount = 0;
+        responder = (MethodCall call) async {
+          expect(call.method, 'takePending');
+          callsCount++;
+          if (callsCount == 1) return gate.future;
+          return <String>[];
+        };
+        final intents = AndroidExternalIntents(isAndroidOverride: true);
+        addTearDown(intents.dispose);
+
+        await _sendOnIntent(_pipelineJson(id: 'early'));
+        await Future<void>.delayed(Duration.zero);
+        final future = intents.takePending();
+        await Future<void>.delayed(Duration.zero);
+        await _sendOnIntent(_pipelineJson(id: 'during'));
+        await Future<void>.delayed(Duration.zero);
+        gate.complete(<String>[
+          jsonEncode(<String, Object?>{
+            'type': 'convert',
+            'paths': <String>['/cache/a.docx'],
+            'target_format': 'pdf',
+          }),
+        ]);
+        final pending = await future;
+        expect(pending.map((ExternalIntent e) => e.type), <ExternalIntentType>[
+          ExternalIntentType.pipeline,
+          ExternalIntentType.pipeline,
+          ExternalIntentType.convert,
+        ]);
+        expect(pending[0].pipelineId, 'early');
+        expect(pending[1].pipelineId, 'during');
+        expect(pending[2].targetFormat, 'pdf');
+        expect(await intents.takePending(), isEmpty);
+
+        // Подписка после takePending не должна повторно доставить уже забранные события.
+        final events = <ExternalIntent>[];
+        final subscription = intents.events.listen(events.add);
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(events, isEmpty);
+        await subscription.cancel();
+      },
+    );
+
+    test('takePending после dispose возвращает пустой список', () async {
+      responder = (MethodCall call) async => <String>[];
+      final intents = AndroidExternalIntents(isAndroidOverride: true);
+      await _sendOnIntent(_pipelineJson(id: 'dropped'));
+      await Future<void>.delayed(Duration.zero);
+      await intents.dispose();
+      expect(await intents.takePending(), isEmpty);
+    });
+
     test('dispose закрывает поток и игнорирует последующие onIntent', () async {
       responder = (MethodCall call) async {
         if (call.method == 'takePending') return <String>[];

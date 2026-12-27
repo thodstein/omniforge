@@ -232,7 +232,17 @@ class JobQueueService extends ChangeNotifier {
   /// Помечает задания, прерванные завершением прошлого запуска, как failed.
   Future<int> recoverInterrupted() async {
     try {
-      return await database.failInterruptedJobs();
+      final recovered = await database.failInterruptedJobs();
+      // Плановая ротация/ограничение журналов и LRU-кэша при холодном старте.
+      await database.trimJobLogs();
+      await database.pruneAuditLogs();
+      final hashCount = await database
+          .customSelect('SELECT COUNT(*) AS c FROM file_hashes')
+          .getSingle();
+      if ((hashCount.data['c'] as int? ?? 0) > 5000) {
+        await database.pruneHashCache(maxEntries: 5000);
+      }
+      return recovered;
     } on Object catch (error) {
       AppLogger.warn(
         'jobs',
@@ -440,6 +450,18 @@ class JobQueueService extends ChangeNotifier {
         return;
       }
       await wipeWorkspace();
+      // Отмена могла прийти уже во время затирания временного каталога —
+      // не помечаем задание успешным после отмены.
+      if (token.isCancelled) {
+        await finalize(
+          () => database.cancelJob(
+            job.id,
+            reason: token.reason ?? 'Отменено пользователем',
+          ),
+          'Не удалось отметить отмену',
+        );
+        return;
+      }
       final outputJson =
           outcome.outputJson ??
           jsonEncode(<String, Object?>{
@@ -481,9 +503,15 @@ class JobQueueService extends ChangeNotifier {
       await wipeWorkspace();
       final message = error is AppException ? error.message : '$error';
       await finalize(
-        () => database.failJob(job.id, message),
+        () => token.isCancelled
+            ? database.cancelJob(
+                job.id,
+                reason: token.reason ?? 'Отменено пользователем',
+              )
+            : database.failJob(job.id, message),
         'Не удалось записать ошибку задания',
       );
+      if (token.isCancelled) return;
       try {
         await database.addJobLog(job.id, 'error', message);
       } on Object catch (logError) {

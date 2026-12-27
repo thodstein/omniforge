@@ -2,26 +2,74 @@ part of 'convert_jobs.dart';
 
 /* ----------------------------------------------------- spreadsheet jobs */
 
+Future<File> _asXlsxInput(
+  JobRunContext context,
+  File source,
+  String slot,
+) async {
+  final ext = p.extension(source.path).toLowerCase();
+  if (ext == '.xlsx') return source;
+  if (ext != '.csv' && ext != '.tsv') {
+    throw EngineException(
+      'Формат «${ext.isEmpty ? p.basename(source.path) : ext}» не '
+      'поддерживается: ожидается XLSX, CSV или TSV.',
+    );
+  }
+  try {
+    final bytes = await source.readAsBytes();
+    final converted = StructuredDataConverter.convert(
+      bytes: bytes,
+      from: StructuredFormat.fromExtension(ext),
+      to: StructuredFormat.xlsx,
+    );
+    final dir = Directory(
+      context.workspace.resolveInside(
+        context.workspace.workDir,
+        'spreadsheet_inputs',
+      ),
+    );
+    await dir.create(recursive: true);
+    final file = File(p.join(dir.path, '$slot.xlsx'));
+    await file.writeAsBytes(converted, flush: true);
+    return file;
+  } on StructuredDataException catch (error) {
+    throw EngineException(
+      'Не удалось прочитать таблицу ${p.basename(source.path)}: '
+      '${error.message}',
+      cause: error,
+    );
+  } on FileSystemException catch (error) {
+    throw EngineException(
+      'Не удалось подготовить таблицу ${p.basename(source.path)}: '
+      '${error.message}',
+      cause: error,
+    );
+  }
+}
+
 Future<JobOutcome> _spreadsheetDiff(JobRunContext context) async {
   context.cancel.throwIfCancelled();
   final left = await _requireNamedFile(
     context.stringOption('left'),
-    'левый файл XLSX (left)',
+    'левый файл таблицы (left)',
   );
   final right = await _requireNamedFile(
     context.stringOption('right'),
-    'правый файл XLSX (right)',
+    'правый файл таблицы (right)',
   );
   final outputDir = context.stringOption('outputDir');
   final bytesIn = await left.length() + await right.length();
   context.log(
     'info',
-    'Сравнение XLSX: ${p.basename(left.path)} ↔ ${p.basename(right.path)}',
+    'Сравнение таблиц: ${p.basename(left.path)} ↔ ${p.basename(right.path)}',
   );
-  context.progress(0.1, stage: 'Сравнение книг XLSX');
+  context.progress(0.1, stage: 'Сравнение таблиц');
   final XlsxDiffResult diff;
   try {
-    diff = await XlsxDiff.compare(left, right);
+    final leftXlsx = await _asXlsxInput(context, left, 'left');
+    final rightXlsx = await _asXlsxInput(context, right, 'right');
+    context.cancel.throwIfCancelled();
+    diff = await XlsxDiff.compare(leftXlsx, rightXlsx);
   } on SpreadsheetException catch (error) {
     throw EngineException(error.message, cause: error);
   }
@@ -123,16 +171,24 @@ Future<JobOutcome> _spreadsheetMerge(JobRunContext context) async {
   final outputDir = context.stringOption('outputDir');
   context.log(
     'info',
-    'Объединение XLSX: файлов ${files.length}'
-        '${baseFile != null ? ', с базовой книгой' : ''}, '
+    'Объединение таблиц: файлов ${files.length}'
+        '${baseFile != null ? ', с базовой таблицей' : ''}, '
         'стратегия ${strategy.name}',
   );
-  context.progress(0.1, stage: 'Чтение и объединение XLSX');
+  context.progress(0.1, stage: 'Чтение и объединение таблиц');
   final XlsxMergeResult result;
   try {
+    final xlsxInputs = <File>[];
+    for (var i = 0; i < files.length; i++) {
+      xlsxInputs.add(await _asXlsxInput(context, files[i], 'input_$i'));
+    }
+    final baseXlsx = baseFile == null
+        ? null
+        : await _asXlsxInput(context, baseFile, 'base');
+    context.cancel.throwIfCancelled();
     result = await XlsxMerger.merge(
-      inputs: files,
-      base: baseFile,
+      inputs: xlsxInputs,
+      base: baseXlsx,
       strategy: strategy,
     );
   } on SpreadsheetException catch (error) {

@@ -567,6 +567,70 @@ Future<JobOutcome> _mediaCover(
 
 /* -------------------------------------------------------- speech.transcribe */
 
+const Set<String> _whisperTranscriptFormats = <String>{
+  'txt',
+  'srt',
+  'vtt',
+  'md',
+};
+
+/// Разбирает опциональные `formats`/`format` задания `speech.transcribe`.
+///
+/// Возвращает `null`, если поля не заданы (тогда используются булевы флаги
+/// `txt`/`srt`/`vtt`/`md`). Поддерживает строку (в том числе через запятую) и
+/// список строк; `markdown` — алиас `md`.
+Set<String>? _whisperRequestedFormats(JobRunContext context) {
+  final raw = context.input['formats'] ?? context.input['format'];
+  if (raw == null) return null;
+  final tokens = <String>[];
+  void addToken(Object? item) {
+    if (item is! String) {
+      throw const EngineException(
+        'Форматы расшифровки (formats/format) должны быть строкой или '
+        'списком строк.',
+      );
+    }
+    for (final part in item.split(',')) {
+      var normalized = part.trim().toLowerCase();
+      while (normalized.startsWith('.')) {
+        normalized = normalized.substring(1);
+      }
+      if (normalized.isEmpty) continue;
+      tokens.add(normalized == 'markdown' ? 'md' : normalized);
+    }
+  }
+
+  if (raw is String) {
+    addToken(raw);
+  } else if (raw is List) {
+    for (final item in raw) {
+      addToken(item);
+    }
+  } else {
+    throw const EngineException(
+      'Форматы расшифровки (formats/format) должны быть строкой или списком '
+      'строк.',
+    );
+  }
+  if (tokens.isEmpty) {
+    throw const EngineException(
+      'Не выбран ни один формат расшифровки '
+      '(допустимо: txt, srt, vtt, md).',
+    );
+  }
+  final result = <String>{};
+  for (final token in tokens) {
+    if (!_whisperTranscriptFormats.contains(token)) {
+      throw EngineException(
+        'Неизвестный формат расшифровки «$token» '
+        '(допустимо: txt, srt, vtt, md).',
+      );
+    }
+    result.add(token);
+  }
+  return result;
+}
+
 Future<JobOutcome> _speechTranscribe(
   JobRunContext context,
   WhisperEngine engine,
@@ -574,24 +638,43 @@ Future<JobOutcome> _speechTranscribe(
   context.cancel.throwIfCancelled();
   final source = await _requireSourceFile(context);
   final bytesIn = await source.length();
-  if (!engine.isInstalled) {
-    throw const EngineException(
-      'Движок Whisper недоступен: не найдены whisper-cli.exe или модель '
-      'Whisper (scripts/fetch_engines.ps1).',
-    );
-  }
+  final requestedFormats = _whisperRequestedFormats(context);
   final language = context.stringOption('language') ?? 'auto';
   final threadsRaw = context.intOption('threads');
   final int? threads = threadsRaw == null || threadsRaw <= 0
       ? null
       : threadsRaw;
   final translate = context.boolOption('translate');
-  var txt = context.boolOption('txt', fallback: true);
-  var srt = context.boolOption('srt', fallback: true);
-  final vtt = context.boolOption('vtt', fallback: false);
-  if (!txt && !srt && !vtt) {
-    txt = true;
-    srt = true;
+  bool txt;
+  bool srt;
+  bool vtt;
+  bool md;
+  if (requestedFormats != null) {
+    txt = requestedFormats.contains('txt');
+    srt = requestedFormats.contains('srt');
+    vtt = requestedFormats.contains('vtt');
+    md = requestedFormats.contains('md');
+  } else {
+    txt = context.boolOption('txt', fallback: true);
+    srt = context.boolOption('srt', fallback: true);
+    vtt = context.boolOption('vtt', fallback: false);
+    md = context.boolOption('md', fallback: false);
+    if (!txt && !srt && !vtt && !md) {
+      txt = true;
+      srt = true;
+    }
+  }
+  final modelRaw =
+      context.stringOption('modelPath') ?? context.stringOption('model');
+  File? selectedModel;
+  if (modelRaw != null) {
+    selectedModel = engine.resolveModelSelection(modelRaw);
+  }
+  if (!engine.isInstalled && selectedModel == null) {
+    throw const EngineException(
+      'Движок Whisper недоступен: не найдены whisper-cli.exe или модель '
+      'Whisper (scripts/fetch_engines.ps1).',
+    );
   }
   final options = WhisperOptions(
     language: language,
@@ -600,12 +683,15 @@ Future<JobOutcome> _speechTranscribe(
     outputTxt: txt,
     outputSrt: srt,
     outputVtt: vtt,
+    outputMd: md,
+    modelPath: selectedModel?.path,
   );
   options.validate();
   context.log(
     'info',
     'Расшифровка речи: ${p.basename(source.path)} '
-        '(язык $language${translate ? ', перевод на английский' : ''})',
+        '(язык $language${translate ? ', перевод на английский' : ''}'
+        '${selectedModel == null ? '' : ', модель ${p.basename(selectedModel.path)}'})',
   );
   context.progress(0.05, stage: 'Подготовка Whisper');
   final result = await engine.transcribe(
@@ -624,18 +710,58 @@ Future<JobOutcome> _speechTranscribe(
   );
   context.cancel.throwIfCancelled();
   final outputDir = context.stringOption('outputDir');
-  final entries = <({String extension, File? file, String label})>[
-    (extension: '.txt', file: result.txtFile, label: 'TXT'),
-    (extension: '.srt', file: result.srtFile, label: 'SRT'),
-    (extension: '.vtt', file: result.vttFile, label: 'VTT'),
-  ].where((entry) => entry.file != null).toList(growable: false);
+  final entries =
+      <({String extension, String label, File? file, List<int>? bytes})>[
+            if (txt)
+              (
+                extension: '.txt',
+                label: 'TXT',
+                file: result.txtFile,
+                bytes: null,
+              ),
+            if (srt)
+              (
+                extension: '.srt',
+                label: 'SRT',
+                file: result.srtFile,
+                bytes: null,
+              ),
+            if (vtt)
+              (
+                extension: '.vtt',
+                label: 'VTT',
+                file: result.vttFile,
+                bytes: null,
+              ),
+            if (md)
+              (
+                extension: '.md',
+                label: 'Markdown',
+                file: result.mdFile,
+                bytes: result.mdFile == null
+                    ? utf8.encode(
+                        WhisperEngine.buildMarkdownTranscript(
+                          title: p.basenameWithoutExtension(source.path),
+                          text: result.text,
+                        ),
+                      )
+                    : null,
+              ),
+          ]
+          .where((entry) => entry.file != null || entry.bytes != null)
+          .toList(growable: false);
   final outputs = <String>[];
   for (var i = 0; i < entries.length; i++) {
     context.cancel.throwIfCancelled();
     final entry = entries[i];
-    final file = entry.file!;
-    await _ensureFileExists(file, 'расшифровка ${entry.label}');
-    final bytes = await _readBytes(file, 'результат расшифровки');
+    final List<int> bytes;
+    final file = entry.file;
+    if (file != null) {
+      await _ensureFileExists(file, 'расшифровка ${entry.label}');
+      bytes = await _readBytes(file, 'результат расшифровки');
+    } else {
+      bytes = entry.bytes!;
+    }
     final staged = await _stageBytes(
       context,
       'transcript${entry.extension}',

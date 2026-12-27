@@ -13,6 +13,7 @@ import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
 import '../../engines/media/media_engine.dart';
 import '../../engines/office/office_models.dart';
+import '../../engines/pdf/pdf_engine.dart';
 import '../shell/shell_tab_provider.dart';
 
 /// Режимы экрана «Документы и данные».
@@ -86,6 +87,7 @@ typedef _Engines = ({
   DocumentConvertEngine pandoc,
   DocumentConvertEngine djvu,
   MediaEngine media,
+  PdfEngine pdf,
 });
 
 /// Экран «Документы и данные» (Этап 5): универсальная конвертация по реестру,
@@ -215,7 +217,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         case DocumentToolMode.xlsxDiff:
         case DocumentToolMode.xlsxMerge:
           type = FileType.custom;
-          allowed = const <String>['xlsx'];
+          allowed = const <String>['xlsx', 'csv', 'tsv'];
       }
       final selected = await FilePicker.pickFiles(
         dialogTitle: l10n.tr('convert.addFiles'),
@@ -311,6 +313,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     pandoc: ref.watch(pandocEngineProvider),
     djvu: ref.watch(djvuEngineProvider),
     media: ref.watch(mediaEngineProvider),
+    pdf: ref.watch(pdfEngineProvider),
   );
 
   _Engines _readEngines() => (
@@ -318,6 +321,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     pandoc: ref.read(pandocEngineProvider),
     djvu: ref.read(djvuEngineProvider),
     media: ref.read(mediaEngineProvider),
+    pdf: ref.read(pdfEngineProvider),
   );
 
   bool _converterAvailable(
@@ -339,6 +343,9 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     }
     if (converterId == ConverterIds.ffmpeg) {
       return engines.media.isInstalled;
+    }
+    if (converterId == ConverterIds.pdfText) {
+      return engines.pdf.isInstalled;
     }
     if (converterId == ConverterIds.book ||
         converterId == ConverterIds.data ||
@@ -377,6 +384,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       ConverterIds.email,
       ConverterIds.vcard,
       ConverterIds.ics,
+      ConverterIds.pdfText,
     };
     if (!known.contains(converterId)) {
       return l10n.tr('convert.converter.unknown');

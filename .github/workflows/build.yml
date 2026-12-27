@@ -164,6 +164,21 @@ jobs:
           # Universal APK — asset used by the in-app updater.
           build_apk universal
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniForge-android-universal.apk
+          # Android App Bundle (AAB) for distribution outside the in-app updater.
+          for attempt in 1 2 3; do
+            echo "::group::flutter build appbundle attempt $attempt/3"
+            if flutter build appbundle --release --build-name="$APP_VERSION" --build-number="$APP_BUILD"; then
+              echo "::endgroup::"
+              break
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::AAB build failed after 3 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
+          cp build/app/outputs/bundle/release/app-release.aab dist/OmniForge-android-universal.aab
           ls -lh dist
       - name: Android native unit tests (scanner edge detection)
         working-directory: android

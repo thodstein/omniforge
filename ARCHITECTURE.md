@@ -59,35 +59,35 @@ OmniForge/
 Версии проверены через pub.dev на 2026-12-26 и разрешаются `flutter pub get` без конфликтов (Flutter 3.50.3 / Dart
 3.14.3):
 
-| Пакет                                       | Версия                    | Назначение                                                                                                   |
-| ------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `flutter_riverpod`                          | `3.5.0`                   | Управление состоянием (Notifier/AsyncNotifier), DI провайдеров                                               |
-| `drift`                                     | `2.36.0`                  | ORM SQLite, миграции, FTS5 (этап 4)                                                                          |
-| `sqlite3`                                   | `3.9.4`                   | Нативная библиотека SQLite/SQLCipher через build hooks (`source: sqlcipher`)                                 |
-| `path_provider` / `path`                    | `2.1.7` / `1.9.1`         | Каталоги данных/кэша/временных файлов, пути                                                                  |
-| `crypto`                                    | `3.0.8`                   | SHA-256, HMAC (целостность, метаданные)                                                                      |
-| `http`                                      | `1.7.0`                   | Явная проверка обновлений (манифест + загрузка с зеркал)                                                     |
-| `shelf`, `shelf_router`, `shelf_web_socket` | `1.4.3`, `1.1.5`, `3.0.0` | Локальный REST/WS API (этап 7), LAN Drop                                                                     |
-| `desktop_drop`                              | `0.8.4`                   | Drag-and-Drop файлов/каталогов (Windows); 0.8.x требуется `file_picker 13.x`                                 |
-| `file_picker`                               | `13.6.3`                  | Выбор файлов/каталогов, сохранение результатов                                                               |
-| `url_launcher`                              | `6.3.3`                   | Открытие скачанного обновления, ссылок на релиз                                                              |
-| `package_info_plus`                         | `10.2.2`                  | Версия/номер сборки из раннера                                                                               |
-| `window_manager`                            | `0.7.2`                   | Минимальный размер окна, заголовок, закрытие в трей (Windows)                                                |
-| `tray_manager`                              | `0.9.2`                   | Системный трей (этап 6)                                                                                      |
-| `shared_preferences`                        | `2.5.6`                   | Быстрые UI-настройки (не секреты)                                                                            |
-| `flutter_secure_storage`                    | `11.2.0`                  | Токены, PIN-хеш, ключи (Keychain/Keystore/DPAPI-совместимое хранилище)                                       |
-| `local_auth`                                | `3.0.4`                   | BiometricPrompt на Android; на Windows — платформенный канал Windows Hello (этап 1, честный fallback на PIN) |
-| `uuid`                                      | `4.7.0`                   | Идентификаторы заданий и пайплайнов                                                                          |
-| `intl`                                      | `0.20.3`                  | Форматирование дат/чисел ru-RU                                                                               |
-| `xml`                                       | `7.4.0`                   | Разбор XML (EPUB/FB2/XML-конвертер, этапы 4–5)                                                               |
+Фактический набор `pubspec.yaml` (Flutter 3.50.3 / Dart 3.14.3; этапы 0–7):
 
-Dev-зависимости: `flutter_test`, `flutter_lints 6.0.0`, `drift_dev 2.36.0`, `build_runner 2.17.2`, `integration_test`.
-**Этап 2 не добавил ни одного pub-пакета:** обработка изображений на Windows — ImageMagick CLI, на Android — нативные
-кодеки Kotlin (`android.graphics.Bitmap`/`BitmapFactory`/`ImageDecoder`, AndroidX ExifInterface), EXIF-редактор JPEG —
-чистый Dart. Android Gradle-зависимости этапа 2: `androidx.camera:camera-{core,camera2,lifecycle,view}:1.6.2`,
-`androidx.exifinterface:exifinterface:1.4.2`, тестовая `junit:junit:4.13.2`.
-Пакеты этапов 3–7 (ffi, image, pdf, zxing2, onnxruntime, shelf и т.п.) добавляются только вместе с реальной
-реализацией соответствующего этапа, чтобы не тащить неиспользуемые зависимости.
+| Пакет                                    | Версия                       | Назначение                                                                          |
+| ---------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------- |
+| `material_ui`                            | `^1.1.0`                     | Material 3 UI, совместимый с Flutter 3.50+ (вместо `package:flutter/material.dart`) |
+| `flutter_riverpod`                       | `^3.5.0`                     | Управление состоянием (Notifier/AsyncNotifier), DI провайдеров                      |
+| `drift` / `sqlite3`                      | `^2.36.0` / `^3.9.4`         | ORM SQLite, миграции, FTS5; SQLCipher через build hooks (`source: sqlcipher`)       |
+| `path_provider` / `path`                 | `^2.1.7` / `^1.9.1`          | Каталоги данных/логов/временных файлов, пути                                        |
+| `crypto`                                 | `^3.0.8`                     | SHA-256, HMAC (целостность, метаданные, обновления)                                 |
+| `flutter_secure_storage`                 | `^11.2.0`                    | Токены, PIN-хеш, ключи (Keychain/Keystore/DPAPI-совместимое хранилище)              |
+| `http`                                   | `^1.7.0`                     | Только явная проверка обновлений по кнопке                                          |
+| `shared_preferences`                     | `^2.5.6`                     | Быстрые UI-настройки (не секреты)                                                   |
+| `local_auth`                             | `^3.0.4`                     | BiometricPrompt на Android; на Windows — платформенный канал с fallback на PIN      |
+| `pdf` / `image`                          | `^3.14.0` / `^4.14.0`        | PDF-запись Searchable PDF/отчётов/книг; декодирование изображений/EXIF/dHash        |
+| `zxing2`                                 | `^0.2.4`                     | QR-генерация/распознавание (без сети)                                               |
+| `basic_utils`, `asn1lib`, `cryptography` | `^5.8.2`, `^1.6.9`, `^2.9.0` | X.509/CMS/ЭП, ASN.1/BER, криптография (RSA/EC/ГОСТ только разбор)                   |
+| `archive` / `xml`                        | `^4.8.0` / `^7.4.0`          | ZIP/7Z/EPUB/DOCX/XLSX-контейнеры; безопасный разбор XML                             |
+| `desktop_drop`                           | `0.8.4`                      | Drag-and-Drop файлов/каталогов (Windows); 0.8.x требуется `file_picker 13.x`        |
+| `file_picker`                            | `^13.6.3`                    | Выбор файлов/каталогов, сохранение профиля                                          |
+| `package_info_plus`                      | `^10.2.2`                    | Версия/номер сборки из раннера                                                      |
+| `url_launcher`                           | `^6.3.3`                     | Открытие скачанного обновления, ссылок на релиз                                     |
+| `uuid` / `intl`                          | `^4.7.0` / `^0.20.3`         | Идентификаторы; форматирование дат/чисел ru-RU                                      |
+
+Dev-зависимости: `flutter_test`, `flutter_lints ^6.0.0`, `drift_dev ^2.36.0`, `build_runner ^2.17.2`.
+**Чего нет осознанно:** `shelf`/`shelf_router`/`shelf_web_socket` (локальный REST/WS и LAN Drop — на `dart:io`
+`HttpServer`/`WebSocketTransformer`), `window_manager`/`tray_manager` (сворачивание в трей и контекстное меню —
+нативный C++ в `windows/runner/shell_integration.*`), `integration_test` (проверки — unit/widget + ручной/эмуляторный
+smoke). Android Gradle-зависимости: CameraX 1.6.2, ExifInterface 1.4.2, PDFBox-Android 2.0.27.0,
+`onnxruntime-android:1.32.0`, AppCompat 1.7.1, AndroidX Core 1.20.0; тестовая JUnit 4.13.2.
 
 ## 4. Схема БД Drift (`lib/core/storage/app_database.dart`)
 
@@ -95,21 +95,21 @@ SQLite + SQLCipher (ключ генерируется CSPRNG и хранится
 провайдера БД не открывается в продакшене — только явный dev-режим). `schemaVersion = 2` (v1→v2: таблицы OCR и
 внешний FTS5-индекс; миграция проверена на зашифрованном файле в `test/core/database_test.dart`).
 
-| Таблица                | Колонки                                                                                                                                                                                                                                                                                                                                                                | Назначение                                                                                   |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `app_settings`         | `key TEXT PK`, `value TEXT`, `updated_at INT`                                                                                                                                                                                                                                                                                                                          | Настройки UI/поведения (тема, режим очистки, язык, каталоги экспорта)                        |
-| `pipelines`            | `id TEXT PK`, `name TEXT`, `description TEXT`, `version INT`, `graph_json TEXT`, `is_favorite BOOL`, `created_at INT`, `updated_at INT`                                                                                                                                                                                                                                | Пользовательские пайплайны (граф узлов/рёбер JSON)                                           |
-| `compression_profiles` | `id TEXT PK`, `name TEXT`, `kind TEXT` (pdf/image/video/audio), `params_json TEXT`, `is_builtin BOOL`, `created_at INT`                                                                                                                                                                                                                                                | Профили сжатия (Screen/Office/Print, «до X МБ», видео 2-pass)                                |
-| `jobs`                 | `id TEXT PK`, `kind TEXT`, `pipeline_id TEXT NULL`, `status TEXT` (queued/running/paused/done/failed/cancelled), `priority INT`, `progress REAL`, `stage TEXT NULL`, `input_json TEXT`, `output_json TEXT NULL`, `error TEXT NULL`, `created_at INT`, `started_at INT NULL`, `finished_at INT NULL`, `duration_ms INT NULL`, `bytes_in INT NULL`, `bytes_out INT NULL` | Очередь и журнал задач                                                                       |
-| `job_logs`             | `id INTEGER PK AUTOINCREMENT`, `job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE`, `level TEXT`, `message TEXT`, `created_at INT`                                                                                                                                                                                                                                     | Структурированные логи задач (ротация — 5×10 МБ в файлах + БД)                               |
-| `file_hash_cache`      | `path TEXT PK`, `size INT`, `mtime_ms INT`, `sha256 TEXT`, `phash TEXT NULL`, `updated_at INT`                                                                                                                                                                                                                                                                         | LRU-кэш SHA-256 и dHash (этап 4), инвалидация по size/mtime                                  |
-| `ocr_documents`        | `id INTEGER PK AUTOINCREMENT`, `path TEXT UNIQUE`, `sha256 TEXT NULL`, `title TEXT NULL`, `mime TEXT NULL`, `engine TEXT NULL`, `language TEXT NULL`, `page_count INT DEFAULT 0`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`, `created_at INT`, `updated_at INT`                                                                                            | Проиндексированные OCR-документы (полный и нормализованный текст для FTS5)                   |
-| `ocr_pages`            | `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `width INT`, `height INT`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`; PK `(doc_id, page_no)`                                                                                                                                                                                   | Страницы OCR-документа                                                                       |
-| `ocr_blocks`           | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `line_no INT`, `x0/y0/x1/y1 REAL`, `text TEXT`, `score REAL DEFAULT 0`                                                                                                                                                                                      | Строки/блоки OCR с координатами исходного изображения                                        |
-| `ocr_entities`         | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT NULL`, `kind TEXT`, `value TEXT`, `normalized TEXT NULL`, `context TEXT NULL`, `confidence REAL NULL`                                                                                                                                                         | Извлечённые реквизиты (`inn`, `kpp`, `bik`, `account`, `date`, `amount`, `org`, `fio`, …)    |
-| `watch_folders`        | `id TEXT PK`, `source_dir TEXT`, `extension_filter TEXT`, `pipeline_id TEXT REFERENCES pipelines(id)`, `dest_dir TEXT`, `settle_ms INT DEFAULT 1500`, `enabled BOOL`, `last_event_at INT NULL`                                                                                                                                                                         | Правила горячих папок (этап 6–7)                                                             |
-| `secure_cards`         | `id TEXT PK`, `title TEXT`, `kind TEXT`, `fields_enc BLOB`, `created_at INT`, `updated_at INT`                                                                                                                                                                                                                                                                         | Карточки реквизитов (шифруются AES-GCM ключом из secure storage; доступ после биометрии/PIN) |
-| `audit_log`            | `id INTEGER PK AUTOINCREMENT`, `ts INT`, `interface TEXT` (REST/CLI/INTENT/UI), `client TEXT`, `operation TEXT`, `paths TEXT`, `status TEXT`                                                                                                                                                                                                                           | Локальный аудит внешних вызовов (интеграционный слой)                                        |
+| Таблица                | Колонки                                                                                                                                                                                                                                                                                                                                                                | Назначение                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `settings_entries`     | `key TEXT PK`, `value TEXT`, `updated_at INT`                                                                                                                                                                                                                                                                                                                          | Настройки UI/интеграций (`ui.themeMode`, `api.*`, `integration.*`, `security.*`)                |
+| `pipelines`            | `id TEXT PK`, `name TEXT`, `description TEXT`, `version INT`, `graph_json TEXT`, `is_favorite BOOL`, `created_at INT`, `updated_at INT`                                                                                                                                                                                                                                | Пользовательские пайплайны (граф узлов/рёбер JSON)                                              |
+| `compression_profiles` | `id TEXT PK`, `name TEXT`, `kind TEXT` (pdf/image/video/audio), `params_json TEXT`, `is_builtin BOOL`, `created_at INT`                                                                                                                                                                                                                                                | Профили сжатия (Screen/Office/Print, «до X МБ», видео 2-pass)                                   |
+| `jobs`                 | `id TEXT PK`, `kind TEXT`, `pipeline_id TEXT NULL`, `status TEXT` (queued/running/paused/done/failed/cancelled), `priority INT`, `progress REAL`, `stage TEXT NULL`, `input_json TEXT`, `output_json TEXT NULL`, `error TEXT NULL`, `created_at INT`, `started_at INT NULL`, `finished_at INT NULL`, `duration_ms INT NULL`, `bytes_in INT NULL`, `bytes_out INT NULL` | Очередь и журнал задач                                                                          |
+| `job_logs`             | `id INTEGER PK AUTOINCREMENT`, `job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE`, `level TEXT`, `message TEXT`, `created_at INT`                                                                                                                                                                                                                                     | Логи задач (файлы `app.log` ротируются 5×10 МиБ, БД ограничивается 50 000 записей)              |
+| `file_hashes`          | `path TEXT PK`, `size INT`, `mtime_ms INT`, `sha256 TEXT`, `phash TEXT NULL`, `updated_at INT`                                                                                                                                                                                                                                                                         | LRU-кэш SHA-256 и dHash (этап 4), инвалидация по size/mtime, автоочистка до 5000 записей        |
+| `ocr_documents`        | `id INTEGER PK AUTOINCREMENT`, `path TEXT UNIQUE`, `sha256 TEXT NULL`, `title TEXT NULL`, `mime TEXT NULL`, `engine TEXT NULL`, `language TEXT NULL`, `page_count INT DEFAULT 0`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`, `created_at INT`, `updated_at INT`                                                                                            | Проиндексированные OCR-документы (полный и нормализованный текст для FTS5)                      |
+| `ocr_pages`            | `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `width INT`, `height INT`, `text TEXT`, `text_norm TEXT`, `confidence REAL NULL`; PK `(doc_id, page_no)`                                                                                                                                                                                   | Страницы OCR-документа                                                                          |
+| `ocr_blocks`           | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT`, `line_no INT`, `x0/y0/x1/y1 REAL`, `text TEXT`, `score REAL DEFAULT 0`                                                                                                                                                                                      | Строки/блоки OCR с координатами исходного изображения                                           |
+| `ocr_entities`         | `id INTEGER PK AUTOINCREMENT`, `doc_id INT REFERENCES ocr_documents(id) ON DELETE CASCADE`, `page_no INT NULL`, `kind TEXT`, `value TEXT`, `normalized TEXT NULL`, `context TEXT NULL`, `confidence REAL NULL`                                                                                                                                                         | Извлечённые реквизиты (`inn`, `kpp`, `bik`, `account`, `date`, `amount`, `org`, `fio`, …)       |
+| `watch_folders`        | `id TEXT PK`, `source_dir TEXT`, `extension_filter TEXT`, `pipeline_id TEXT REFERENCES pipelines(id) ON DELETE CASCADE`, `dest_dir TEXT`, `settle_ms INT DEFAULT 1500`, `enabled BOOL`, `last_event_at INT NULL`                                                                                                                                                       | Правила горячих папок (этап 6–7)                                                                |
+| `secure_cards`         | `id TEXT PK`, `title TEXT`, `kind TEXT`, `fields_enc BLOB`, `created_at INT`, `updated_at INT`                                                                                                                                                                                                                                                                         | Карточки реквизитов (шифруются AES-GCM ключом из secure storage; доступ после биометрии/PIN)    |
+| `audit_logs`           | `id INTEGER PK AUTOINCREMENT`, `ts INT`, `interface TEXT` (REST/CLI/INTENT/PROVIDER), `client TEXT`, `operation TEXT`, `paths TEXT`, `status TEXT`                                                                                                                                                                                                                     | Локальный аудит внешних вызовов; троттлинг 401 клиент-IP, автоматическое ограничение 5000 строк |
 
 Индексы: `jobs(status, priority)`, `jobs(created_at)`, `job_logs(job_id)`, `watch_folders(enabled)`,
 `ocr_documents(sha256)`, `ocr_blocks(doc_id, page_no)`, `ocr_entities(doc_id, kind)`; `PRAGMA foreign_keys = ON` в
@@ -1039,6 +1039,84 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   приложения/CLI и тихое удаление.
 - Android: `flutter build apk --release --split-per-abi` (arm64-v8a, armeabi-v7a, x86_64) + universal APK; CI
   копирует все три split APK (`OmniForge-android-*.apk`) и universal в `dist`; `apksigner verify` проверяет
-  подписи. AAB не собирается (в ТЗ фигурируют APK; при необходимости добавляется отдельным шагом).
+  подписи. Дополнительно собирается Android App Bundle: `flutter build appbundle --release` →
+  `OmniForge-android-universal.aab` (локально 212 568 711 Б; в CI — шаг `flutter build appbundle` с 3 попытками).
 - Манифест обновлений (`scripts/generate_update_manifest.mjs`): известные ассеты автообновления — universal,
-  arm64, armv7, Windows ZIP; установщик и x86_64 APK добавляются в `SHA256SUMS.txt`, но не в манифест.
+  arm64, armv7, Windows ZIP; установщик, x86_64 APK и AAB добавляются в `SHA256SUMS.txt`, но не в манифест.
+
+### 14.8. Финальная доводка /max (2026-12-27)
+
+- **LibreOffice runtime.** `scripts/install_libreoffice.ps1` скачивает закреплённый MSI LibreOffice 26.8.4 (SHA-256
+  проверяется) и распаковывает административным `msiexec /a` в `engines/LibreOfficePortable` (без прав
+  администратора). `LibreOfficeEngine.probe()` исправлен: на Windows используется консольный `soffice.com` (если есть)
+  с `--headless --norestore --nolockcheck --nofirststartwizard -env:UserInstallation=<temp> --version` и очисткой
+  временного профиля — `soffice.exe --version` без headless мог открыть GUI и зависнуть. Реальный тест
+  `office_libreoffice_real_test.dart` конвертирует DOCX→PDF, CSV→XLSX→PDF, PPTX (Pandoc)→PDF.
+- **Логи и «Чистый след».** `AppLogger.configureFileLogging` пишет `logs/app.log` с ротацией 5 файлов × 10 МиБ
+  (`app.log` + `app.1..4.log`), вызывается в `main.dart`; `AppDatabase` ограничивает `job_logs` (50 000 строк),
+  `audit_logs` (5000 строк), LRU-кэш `file_hashes` (5000 записей) и подчищает их при старте/периодически.
+  `OmniForgeApp` зарегистрировал `AppLifecycleListener(onExitRequested)` с `sweepStale()` (плюс очистка temp в
+  `finally` каждого задания и на холодном старте).
+- **API/CLI hardening.** Строгая канонизация пути до auth (двойной слэш, `.`/`..`, `%2F`/`%5C`, `\` → 400;
+  устранён обход `POST /api//v1/jobs/pipeline/...`); обязательный allowlist `api.allowedRoots` для всех файловых
+  запросов и `output_dir` (пустой allowlist → 403 `path_not_allowed`), настройка в `ApiSection` с выбором каталогов;
+  `PathGuard` проверяет канонические пути; `/health` не отдаёт `message`/пути, а `ApiServerController` кэширует
+  `probeAll()` (TTL 30 с, single-flight); аудит троттлит 401 по clientIp, различает `REST`/`CLI` (заголовок
+  `X-OmniForge-Client: cli`); гонка stop/start закрыта очередью `_stopping`. Контракт API расширен:
+  `options.deskew`/`enhance_contrast`/`detect_tables` для OCR, `pdfa_level`/`target_size_kb`/`rasterize_fallback_dpi`
+  для convert (PDF/A и compress), `category`/`date_from`/`date_to` для `/search` (category → явная 400),
+  `model`/`model_path`/`format(s)` включая `md` для transcribe, `rules.custom_regex` (до 32 regex ≤512 символов,
+  `PdfRedactionPlanner.fromCustomPatterns` объединяет пересечения), лимиты размеров шаблонов/подписей. CLI нормализует
+  все пути в абсолютные до проверки, поддерживает `--out`, `--stamp-out`, `--model`, `--model-path`, `--threads`,
+  `--pdfa-level` (`--to pdfa|pdf/a` → `pdf.toPdfA`), сохраняет коды 0–4.
+- **Секреты пайплайнов и профиль.** `PipelineParamSpec.secret` помечает `password`/`userPassword`/`ownerPassword`;
+  `PipelineCatalog.redactSecretParamsInGraphJson` маскирует их в `/api/v1/presets`, экспорте профиля и ContentProvider;
+  редактор использует `obscureText`. `ProfileCodec.importProfileMap` выполняется в транзакции (откат при ошибке
+  любой секции), при импорте пропускаются настройки `api.*`/`integration.*`/`security.*`/`update.*` (с
+  предупреждениями); профиль не экспортирует секретные параметры пайплайнов.
+- **Android hardening (Kotlin/Dart).** `READ_RESULTS` → `protectionLevel="signature"`;
+  `allowBackup=false`/`fullBackupContent=false` + `res/xml/data_extraction_rules.xml`; `POST_NOTIFICATIONS`;
+  Intent-парсер принимает `languages` строкой с `,`/`;`/пробел/`+`, legacy-actions `com.omniforge.action.*` и
+  `SCAN_DOCUMENT`, legacy-extras (`extra_preset_id`, `extra_stream_list`, `extra_lang`, `extra_output_mode`,
+  `extra_return_text`), deep links `omniforge://pipeline/<id|name>?input=…&output=…`, `ACTION_VIEW` файлов
+  (PDF/DOC/DOCX/XLS/XLSX/PPT/PPTX/text/image → share-приёмник), только белый список extras с `try/catch Throwable`;
+  копирование `content://` в фоне (single-thread executor + main handler), лимиты external 200 МиБ/файл и
+  256 МиБ/итого/≤100 файлов, share 128 МиБ/файл и 256 МиБ/итого, очистка `cache/external_inbox/*` старше 24 ч;
+  `SCAN_DOCUMENT`/`ACTION_OPEN_SCANNER` → `openScanner`; `stop` FGS через `stopService`, `onTaskRemoved`, typed
+  `startForeground(dataSync)`; `takePending` не теряет локальный буфер при ошибке канала; `_applyForeground`
+  сериализован цепочкой и корректен при dispose; аудит `INTENT`/`PROVIDER` без путей/query; presets маскируют
+  секреты; 170 Kotlin JVM-тестов (19 suites).
+- **Безопасность документов.** `lib/core/archive/zip_preflight.dart` проверяет центральный каталог ZIP до
+  распаковки (лимит записей/суммарного размера, запрет symlink/ZIP64/шифрования) и читает записи потоковым
+  `ZLibDecoder(raw: true)` с жёстким лимитом выхода; используется в `SafePreviewService` (DOCX) и
+  `MailMerge._loadDocxTemplate`. `verify-signature` ограничивает detached-подпись/`.p7s` 16 МиБ, шаблон mail-merge
+  64 МиБ, таблица 128 МиБ.
+- **PDF/конвертация/аудио.** `ConverterIds.pdfText = 'pdf-text'`: маршруты PDF→TXT/MD/HTML через `PdfEngine`
+  (`registerStage5JobHandlers(..., pdfEngine: ...)`, подключается из `providers.dart`); задание `pdf.extract`
+  (`text`/`tables`/`images`/`attachments`, `password`; `mutool extract` и `qpdf --list-attachments/--show-attachment`
+  на Windows с бинарным `ProcessRequest.stdoutFile`, на других платформах text/tables через PdfEngine);
+  `PdfTextExport`/`PdfTableExtractor`; N-up 16 (4×4); CSV/TSV Diff/Merge через предконвертацию в XLSX;
+  автоиндексация текстовых результатов `convert.file` и `pdf.extract` в FTS5; Whisper автоматически конвертирует
+  вход в 16 кГц mono PCM WAV через FFmpeg (`buildWhisperAudioPreparer`/`prepareSpeechWav`), поддерживает `md`,
+  `model`/`modelPath`; Quick Capture декодирует QR (`QrCodec`) до OCR.
+- **Windows shell.** `WriteContextMenu` создаёт пункты в `OmniForge\shell\<id>` (как требует каскадное меню
+  Проводника), очищает `shell` и default-value, не задаёт пустой default; прежний вариант писал пункты не в тот
+  подключ. UI/проверка Проводника вручную остаётся `BLOCKED`.
+- **Runtime smoke на Android-эмуляторе (AVD `lansync36`, android-36, x86_64, `adb root`).** Проверено на release
+  APK: запуск; Custom Intent OCR с `--es languages ru,en` → `ocr.recognize` done (ONNX Runtime Android, confidence
+  0.87, 303 символа, 5 реквизитов, FTS doc #1), выходы TXT/MD/`.omniforge.json`; legacy `com.omniforge.action.OCR`
+  с `extra_lang=ru`/`extra_output_mode=PLAIN_TEXT`; `CONVERT` CSV→XLSX (`table.xlsx` 2129 Б, converter `data`);
+  FGS поднималась на время задания (`isForeground=true`, `types=0x1`) и останавливалась; deep link
+  `omniforge://pipeline/missing-preset` обработан без падения с понятной ошибкой в логе; `SCAN_DOCUMENT` доставлен;
+  ContentProvider с `signature`-разрешением успешно отвечает helper-приложению, подписанному тем же ключом:
+  `health {status: ok, version: 0.1.0}`, `jobs` содержит все задания с `outputs_json`, `presets`/`search` — строки.
+  Warning `ForegroundServiceTypeLoggerModule` на `startService`/`stopService` остаётся шумом фреймворка Android 16
+  (в `dumpsys` тип `dataSync` установлен). ActivityResult-возврат `extra_return_text` не реализован архитектурно:
+  результат доступен через очередь/ContentProvider.
+- **Обновлённые ограничения (честно).** Интерактивная работа контекстного меню/трея Windows мышью не проверялась
+  (только сборка/юнит-тесты/запуск); Android-эмулятор проверен, но не физическое устройство; LAN API/Drop без TLS;
+  `images`/`attachments` в `pdf.extract` только Windows (на Android — text/tables); универсальное слияние
+  не-PDF (DOCX/XLSX/PPTX/изображения) в один PDF не реализовано (только PDF и отдельные конвертации); scopes-токены
+  и webhooks из `INTEGRATION_API.md` не реализованы (один общий Bearer-токен, аудит локальный); кастомные
+  ONNX-модели OCR языков сверх cyrillic/en/mixed не подключаются через UI; очередь без пошаговой паузы и
+  Isolate-пула; AAB собирается, но автообновление по-прежнему использует universal APK.

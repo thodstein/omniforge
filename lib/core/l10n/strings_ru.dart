@@ -373,6 +373,7 @@ const Map<String, String> kStringsRu = <String, String>{
   'pdf.action.qrSplit': 'Разделить по QR',
   'pdf.action.qrSheets': 'Создать QR-листы',
   'pdf.action.repair': 'Восстановить PDF',
+  'pdf.action.extract': 'Извлечь',
   'pdf.action.linearize': 'Линеаризовать PDF',
 
   // PDF-студия: инструменты
@@ -413,6 +414,15 @@ const Map<String, String> kStringsRu = <String, String>{
       'Разделение пачек сканов по QR-листам и генерация листов-разделителей',
   'pdf.tool.repair': 'Восстановление',
   'pdf.tool.repair.desc': 'Пересборка XRef повреждённого PDF и линеаризация',
+  'pdf.tool.extract': 'Извлечение данных',
+  'pdf.tool.extract.desc': 'Массовое извлечение текста (TXT + Markdown), таблиц (CSV), изображений и вложений',
+  'pdf.extract.parts': 'Что извлечь',
+  'pdf.extract.part.text': 'Текст (TXT + MD)',
+  'pdf.extract.part.tables': 'Таблицы (CSV)',
+  'pdf.extract.part.images': 'Изображения',
+  'pdf.extract.part.attachments': 'Вложения',
+  'pdf.extract.hint': 'Текст и таблицы работают через PDF-движок; изображения (mutool) и вложения (qpdf) доступны в Windows-версии. Существующие файлы не перезаписываются.',
+  'pdf.extract.emptyParts': 'Выберите хотя бы одну часть для извлечения.',
 
   // PDF-студия: разбиение
   'pdf.split.mode': 'Режим разбиения',
@@ -825,6 +835,7 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.converter.email': 'Почтовый конвертер (Dart)',
   'convert.converter.vcard': 'Конвертер контактов (Dart)',
   'convert.converter.ics': 'Конвертер календарей (Dart)',
+  'convert.converter.pdf-text': 'PDF-движок (MuPDF/PDFBox)',
   'convert.converter.unknown': 'Неизвестный конвертер',
   'convert.mode.convert': 'Конвертация',
   'convert.mode.convert.desc': 'Универсальная конвертация по реестру форматов: LibreOffice, Pandoc, DjVuLibre, FFmpeg и Dart-конвертеры',
@@ -840,12 +851,10 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.mode.mailMerge': 'Mail Merge',
   'convert.mode.mailMerge.desc':
       'Генерация документов из шаблона DOCX по строкам таблицы XLSX',
-  'convert.mode.xlsxDiff': 'Сравнение XLSX',
-  'convert.mode.xlsxDiff.desc':
-      'Поячеечное сравнение двух книг с отчётом в XLSX и CSV',
-  'convert.mode.xlsxMerge': 'Объединение XLSX',
-  'convert.mode.xlsxMerge.desc':
-      'Склейка нескольких книг: добавление строк, отдельные листы или замена',
+  'convert.mode.xlsxDiff': 'Сравнение таблиц',
+  'convert.mode.xlsxDiff.desc': 'Поячеечное сравнение двух таблиц (XLSX, CSV, TSV) с отчётом в XLSX и CSV',
+  'convert.mode.xlsxMerge': 'Объединение таблиц',
+  'convert.mode.xlsxMerge.desc': 'Склейка нескольких таблиц (XLSX, CSV, TSV): добавление строк, отдельные листы или замена',
   'convert.filesHint.convert': 'Файлы поддерживаемых форматов (docx, xlsx, pdf, md, epub, fb2, djvu, json, csv, eml, vcf и др.)',
   'convert.filesHint.mail': 'Файлы писем EML или MSG',
   'convert.filesHint.comm': 'Файлы контактов VCF или календарей ICS',
@@ -854,8 +863,8 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.filesHint.mailMerge':
       'Ровно два файла: шаблон .docx и таблица данных .xlsx',
   'convert.filesHint.xlsxDiff':
-      'Ровно два файла .xlsx: первый — «до», второй — «после»',
-  'convert.filesHint.xlsxMerge': 'Два и более файла .xlsx',
+      'Ровно два файла .xlsx, .csv или .tsv: первый — «до», второй — «после»',
+  'convert.filesHint.xlsxMerge': 'Два и более файла .xlsx, .csv или .tsv',
   'convert.target': 'Целевой формат',
   'convert.noCommonTargets': 'Нет общих целевых форматов',
   'convert.noCommonTargetsHint':
@@ -923,15 +932,15 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.mailMerge.needTwo':
       'Нужно ровно два файла: шаблон .docx и таблица данных .xlsx',
   'convert.action.mailMerge': 'Собрать документы',
-  'convert.xlsxDiff.hint': 'Нужно ровно два файла .xlsx: первый — «до», второй — «после». Отчёт сохраняется в XLSX и CSV.',
-  'convert.xlsxDiff.needTwo': 'Нужно ровно два файла .xlsx',
+  'convert.xlsxDiff.hint': 'Нужно ровно два файла .xlsx/.csv/.tsv: первый — «до», второй — «после». Отчёт сохраняется в XLSX и CSV.',
+  'convert.xlsxDiff.needTwo': 'Нужно ровно два файла .xlsx, .csv или .tsv',
   'convert.action.xlsxDiff': 'Сравнить книги',
   'convert.xlsxMerge.strategy': 'Стратегия объединения',
   'convert.xlsxMerge.strategy.appendRows': 'Добавить строки',
   'convert.xlsxMerge.strategy.separateSheets': 'Отдельные листы',
   'convert.xlsxMerge.strategy.replace': 'Заменить листы',
-  'convert.xlsxMerge.hint': 'Нужно минимум два файла .xlsx; листы сопоставляются по именам, строки — по заголовкам колонок.',
-  'convert.xlsxMerge.needTwo': 'Нужно минимум два файла .xlsx',
+  'convert.xlsxMerge.hint': 'Нужно минимум два файла .xlsx/.csv/.tsv; листы сопоставляются по именам, строки — по заголовкам колонок.',
+  'convert.xlsxMerge.needTwo': 'Нужно минимум два файла .xlsx, .csv или .tsv',
   'convert.action.xlsxMerge': 'Объединить книги',
 
   // Медиа
@@ -1225,6 +1234,7 @@ const Map<String, String> kStringsRu = <String, String>{
   'pipelines.editor.paramInvalidNumber': 'Введите число',
   'pipelines.editor.paramRange': 'Диапазон: {min}…{max}',
   'pipelines.editor.paramRequired': 'обязательно',
+  'pipelines.editor.paramSecret': 'секретный параметр: значение скрыто и не попадает в /presets и экспорт профиля',
   'pipelines.editor.nodeParamsCount': 'Параметров: {count}',
   'pipelines.editor.noParams': 'У этой операции нет настраиваемых параметров.',
   'pipelines.editor.addNodeTitle': 'Новый узел',
@@ -1381,6 +1391,19 @@ const Map<String, String> kStringsRu = <String, String>{
   'settings.api.actionError': 'Не удалось применить настройки API: {error}',
   'settings.api.loadError': 'Не удалось загрузить настройки API: {error}',
   'settings.api.busy': 'Применение настроек…',
+  'settings.api.allowedTitle': 'Разрешённые каталоги (allowlist)',
+  'settings.api.allowedHint': 'Файловые запросы локального API (OCR, конвертация, пайплайны, сравнение, редакция, транскрибация, mail-merge, проверка подписи, LAN Drop) читают файлы и пишут результаты только внутри этих каталогов. Пути каноникализируются, включая символические ссылки.',
+  'settings.api.allowedEmpty': 'Разрешённые каталоги не добавлены',
+  'settings.api.allowedEmptyWarning': 'Внимание: без разрешённых каталогов любые файловые запросы к API будут отклоняться с ошибкой 403 path_not_allowed. Добавьте хотя бы один каталог.',
+  'settings.api.allowedAdd': 'Добавить каталог',
+  'settings.api.allowedRemove': 'Удалить каталог',
+  'settings.api.allowedSave': 'Сохранить и применить',
+  'settings.api.allowedSaved': 'Разрешённые каталоги сохранены',
+  'settings.api.allowedPickTitle': 'Выберите разрешённый каталог',
+  'settings.api.allowedSchemeError':
+      'Поддерживаются только локальные каталоги (схема file).',
+  'settings.api.allowedPickError': 'Не удалось выбрать каталог: {error}',
+  'settings.api.allowedDuplicate': 'Каталог уже добавлен в список',
 
   // Безопасный просмотр
   'preview.title': 'Безопасный просмотр',

@@ -226,15 +226,13 @@ LSTATUS WriteContextMenu(const std::vector<PipelineEntry> &items,
     return status;
   }
   ScopedRegKey parent(parent_raw);
-  // Удаляем старое поддерево пунктов, чтобы не оставались устаревшие id.
+  // Удаляем старое поддерево пунктов (`shell\<id>`), чтобы не оставались
+  // устаревшие id, и пустое значение по умолчанию (для каскада оно не нужно).
   status = RegDeleteTreeW(parent.key, L"shell");
   if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND) {
     return status;
   }
-  status = SetRegString(parent.key, nullptr, L"OmniForge");
-  if (status != ERROR_SUCCESS) {
-    return status;
-  }
+  RegDeleteValueW(parent.key, nullptr);
   status = SetRegString(parent.key, L"MUIVerb", L"OmniForge");
   if (status != ERROR_SUCCESS) {
     return status;
@@ -248,17 +246,15 @@ LSTATUS WriteContextMenu(const std::vector<PipelineEntry> &items,
     return status;
   }
   for (const PipelineEntry &item : items) {
+    // Проводник читает пункты каскадного подменю из `<menu>\shell\<id>`.
+    const std::wstring item_subkey = L"shell\\" + item.id;
     HKEY item_raw = nullptr;
-    status = RegCreateKeyExW(parent.key, item.id.c_str(), 0, nullptr, 0,
+    status = RegCreateKeyExW(parent.key, item_subkey.c_str(), 0, nullptr, 0,
                              KEY_READ | KEY_WRITE, nullptr, &item_raw, nullptr);
     if (status != ERROR_SUCCESS) {
       return status;
     }
     ScopedRegKey item_key(item_raw);
-    status = SetRegString(item_key.key, nullptr, item.title);
-    if (status != ERROR_SUCCESS) {
-      return status;
-    }
     status = SetRegString(item_key.key, L"MUIVerb", item.title);
     if (status != ERROR_SUCCESS) {
       return status;

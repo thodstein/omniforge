@@ -39,8 +39,8 @@ void main() {
       'Кодировки текста',
       'Переименование',
       'Mail Merge',
-      'Сравнение XLSX',
-      'Объединение XLSX',
+      'Сравнение таблиц',
+      'Объединение таблиц',
     ]) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
@@ -400,7 +400,7 @@ void main() {
         h.app(DocumentToolsScreen(initialFiles: <String>[before, after])),
       );
       await stage5PumpAsync(tester);
-      await stage5TapText(tester, 'Сравнение XLSX');
+      await stage5TapText(tester, 'Сравнение таблиц');
       expect(
         find.textContaining('Отчёт сохраняется в XLSX и CSV'),
         findsOneWidget,
@@ -422,7 +422,7 @@ void main() {
         ),
       );
       await stage5PumpAsync(tester);
-      await stage5TapText(tester, 'Объединение XLSX');
+      await stage5TapText(tester, 'Объединение таблиц');
       await stage5SelectDropdown(
         tester,
         'Стратегия объединения',
@@ -443,9 +443,12 @@ void main() {
         ),
       );
       await stage5PumpAsync(tester);
-      await stage5TapText(tester, 'Объединение XLSX');
+      await stage5TapText(tester, 'Объединение таблиц');
       await stage5Tap(tester, find.text('Объединить книги'));
-      await stage5WaitForText(tester, 'Нужно минимум два файла .xlsx');
+      await stage5WaitForText(
+        tester,
+        'Нужно минимум два файла .xlsx, .csv или .tsv',
+      );
       expect(h.enqueued, hasLength(2));
       await h.dispose(tester);
     },

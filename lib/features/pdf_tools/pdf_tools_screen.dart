@@ -38,6 +38,7 @@ enum PdfToolMode {
   print,
   qr,
   repair,
+  extract,
 }
 
 extension on PdfToolMode {
@@ -73,6 +74,8 @@ extension on PdfToolMode {
         return 'pdf.tool.qr';
       case PdfToolMode.repair:
         return 'pdf.tool.repair';
+      case PdfToolMode.extract:
+        return 'pdf.tool.extract';
     }
   }
 
@@ -110,6 +113,8 @@ extension on PdfToolMode {
         return Icons.qr_code_2;
       case PdfToolMode.repair:
         return Icons.build_outlined;
+      case PdfToolMode.extract:
+        return Icons.inventory_2_outlined;
     }
   }
 }
@@ -348,6 +353,14 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
   final TextEditingController _qrTitle = TextEditingController(
     text: 'QR-разделитель',
   );
+
+  // Извлечение данных из PDF.
+  final Set<String> _extractParts = <String>{
+    'text',
+    'tables',
+    'images',
+    'attachments',
+  };
 
   @override
   void initState() {
@@ -1753,6 +1766,28 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     );
   }
 
+  Future<void> _actionExtract() async {
+    final files = _requireFiles(1);
+    final source = files.first;
+    const order = <String>['text', 'tables', 'images', 'attachments'];
+    final parts = <String>[
+      for (final part in order)
+        if (_extractParts.contains(part)) part,
+    ];
+    if (parts.isEmpty) {
+      throw _ValidationError(context.tr('pdf.extract.emptyParts'));
+    }
+    await _submit(
+      'pdf.extract',
+      _withOutput(<String, Object?>{
+        'source': source.path,
+        'parts': parts,
+        if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
+      }),
+      'pdf.action.extract',
+    );
+  }
+
   /* --------------------------------------------------------------- UI */
 
   @override
@@ -2175,7 +2210,58 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
         return _buildQr();
       case PdfToolMode.repair:
         return _buildRepair();
+      case PdfToolMode.extract:
+        return _buildExtract();
     }
+  }
+
+  Widget _buildExtract() {
+    final l10n = context;
+    const parts = <({String value, String labelKey})>[
+      (value: 'text', labelKey: 'pdf.extract.part.text'),
+      (value: 'tables', labelKey: 'pdf.extract.part.tables'),
+      (value: 'images', labelKey: 'pdf.extract.part.images'),
+      (value: 'attachments', labelKey: 'pdf.extract.part.attachments'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _note(l10n.tr('pdf.tool.extract.desc')),
+        Text(
+          l10n.tr('pdf.extract.parts'),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final part in parts)
+              FilterChip(
+                key: ValueKey<String>('pdf-extract-part-${part.value}'),
+                label: Text(l10n.tr(part.labelKey)),
+                selected: _extractParts.contains(part.value),
+                onSelected: (selected) {
+                  setState(() {
+                    if (selected) {
+                      _extractParts.add(part.value);
+                    } else {
+                      _extractParts.remove(part.value);
+                    }
+                  });
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _note(l10n.tr('pdf.extract.hint')),
+        _actionButton(
+          key: 'pdf-action-extract',
+          labelKey: 'pdf.action.extract',
+          action: _actionExtract,
+        ),
+      ],
+    );
   }
 
   Widget _buildMerge() {
@@ -3519,6 +3605,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
                 DropdownMenuItem<int>(value: 4, child: Text('4')),
                 DropdownMenuItem<int>(value: 6, child: Text('6')),
                 DropdownMenuItem<int>(value: 9, child: Text('9')),
+                DropdownMenuItem<int>(value: 16, child: Text('16')),
               ],
               onChanged: (value) {
                 if (value != null) setState(() => _printPerSheet = value);

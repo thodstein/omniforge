@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart' as xml;
 
+import '../archive/zip_preflight.dart';
 import '../logging/app_logger.dart';
 import 'xlsx_table.dart';
 
@@ -220,8 +221,28 @@ bool _isTargetXmlPart(String name) {
       _extraTextParts.contains(name);
 }
 
+/// Максимальный размер файла шаблона DOCX (защита от переполнения памяти).
+const int maxMailMergeTemplateBytes = 64 * 1024 * 1024;
+const int maxMailMergeZipEntries = 512;
+const int maxMailMergeZipUncompressedBytes = 64 * 1024 * 1024;
+
 Future<_DocxTemplate> _loadDocxTemplate(File file) async {
-  final List<int> bytes;
+  final int declaredSize;
+  try {
+    declaredSize = await file.length();
+  } on FileSystemException catch (error) {
+    throw SpreadsheetException(
+      'Не удалось прочитать шаблон DOCX «${file.path}»: ${error.message}',
+      cause: error,
+    );
+  }
+  if (declaredSize > maxMailMergeTemplateBytes) {
+    throw SpreadsheetException(
+      'Шаблон DOCX «${p.basename(file.path)}» слишком большой '
+      '(лимит ${maxMailMergeTemplateBytes ~/ (1024 * 1024)} МБ).',
+    );
+  }
+  final Uint8List bytes;
   try {
     bytes = await file.readAsBytes();
   } on FileSystemException catch (error) {
@@ -230,12 +251,16 @@ Future<_DocxTemplate> _loadDocxTemplate(File file) async {
       cause: error,
     );
   }
-  final Archive archive;
+  final ZipPreflightResult zip;
   try {
-    archive = ZipDecoder().decodeBytes(bytes);
-  } on Object catch (error) {
+    zip = inspectZipBytes(
+      bytes,
+      maxEntries: maxMailMergeZipEntries,
+      maxTotalUncompressedBytes: maxMailMergeZipUncompressedBytes,
+    );
+  } on ZipPreflightException catch (error) {
     throw SpreadsheetException(
-      'Шаблон DOCX не является корректным ZIP-архивом: $error',
+      'Недопустимый DOCX-шаблон: ${error.message}',
       cause: error,
     );
   }
@@ -244,24 +269,24 @@ Future<_DocxTemplate> _loadDocxTemplate(File file) async {
   final xmlParts = <String, String>{};
   var hasDocument = false;
   var hasContentTypes = false;
-  for (final entry in archive.files) {
-    final name = entry.name.replaceAll('\\', '/');
-    if (!entry.isFile) {
+  for (final archiveEntry in zip.entries) {
+    final name = archiveEntry.name.replaceAll('\\', '/');
+    if (archiveEntry.isDirectory) {
       entries.add(_DocxEntry.directory(name));
       continue;
     }
-    Uint8List? data;
+    Uint8List data;
     try {
-      data = entry.readBytes();
-    } on Object catch (error) {
-      throw SpreadsheetException(
-        'Не удалось распаковать часть шаблона DOCX $name: $error',
-        cause: error,
+      data = await readZipEntryLimited(
+        bytes,
+        archiveEntry,
+        maxBytes: maxMailMergeZipUncompressedBytes,
       );
-    }
-    if (data == null) {
+    } on ZipPreflightException catch (error) {
       throw SpreadsheetException(
-        'Не удалось прочитать часть шаблона DOCX $name.',
+        'Не удалось безопасно распаковать часть шаблона DOCX $name: '
+        '${error.message}',
+        cause: error,
       );
     }
     if (name == '[Content_Types].xml') hasContentTypes = true;

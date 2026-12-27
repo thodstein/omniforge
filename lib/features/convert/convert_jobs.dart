@@ -17,12 +17,14 @@ import '../../core/mail/email_pdf_builder.dart';
 import '../../core/mail/eml_parser.dart';
 import '../../core/mail/msg_parser.dart';
 import '../../core/ocr/csv_writer.dart';
+import '../../core/pdf/pdf_extraction.dart';
 import '../../core/spreadsheet/mail_merge.dart';
 import '../../core/spreadsheet/xlsx_diff.dart';
 import '../../core/spreadsheet/xlsx_table.dart';
 import '../../engines/archive/archive_engine.dart';
 import '../../engines/media/media_engine.dart';
 import '../../engines/office/office_models.dart';
+import '../../engines/pdf/pdf_engine.dart';
 import '../../engines/speech/whisper_engine.dart';
 
 part 'convert_archive_jobs.dart';
@@ -33,7 +35,9 @@ part 'convert_spreadsheet_jobs.dart';
 ///
 /// Поддерживаемые задания:
 /// * `convert.file` — конвертация документов, книг, медиа, данных, писем и
-///   контактов по матрице [ConversionRegistry];
+///   контактов по матрице [ConversionRegistry]; маршрут `pdf-text`
+///   (PDF → TXT/Markdown/HTML) использует [pdfEngine] и доступен, когда он
+///   передан и установлен;
 /// * `text.encoding` — перекодировка текста и нормализация окончаний строк;
 /// * `media.extractAudio`, `media.trim`, `media.normalize`, `media.compress`,
 ///   `media.frames`, `media.cover` — операции с медиа через [MediaEngine];
@@ -53,6 +57,7 @@ void registerStage5JobHandlers(
   required MediaEngine mediaEngine,
   required ArchiveEngine archiveEngine,
   required WhisperEngine whisperEngine,
+  PdfEngine? pdfEngine,
 }) {
   queue.registerHandler(
     'convert.file',
@@ -62,6 +67,7 @@ void registerStage5JobHandlers(
       pandoc: pandoc,
       djvuLibre: djvuLibre,
       mediaEngine: mediaEngine,
+      pdfEngine: pdfEngine,
     ),
   );
   queue.registerHandler('text.encoding', _textEncoding);
@@ -328,6 +334,7 @@ Future<JobOutcome> _convertFile(
   required DocumentConvertEngine pandoc,
   required DocumentConvertEngine djvuLibre,
   required MediaEngine mediaEngine,
+  PdfEngine? pdfEngine,
 }) async {
   context.cancel.throwIfCancelled();
   final source = await _requireSourceFile(context);
@@ -382,6 +389,11 @@ Future<JobOutcome> _convertFile(
       }
       if (!djvuLibre.supportsTarget(targetFormat)) {
         unavailable.add('DjVuLibre не поддерживает формат «$targetFormat»');
+        continue;
+      }
+    } else if (converter == ConverterIds.pdfText) {
+      if (pdfEngine == null || !pdfEngine.isInstalled) {
+        unavailable.add('PDF-движок недоступен (не установлен)');
         continue;
       }
     } else if (converter == ConverterIds.ffmpeg) {
@@ -482,6 +494,41 @@ Future<JobOutcome> _convertFile(
         fallbackStage: 'Конвертация DjVuLibre',
       ),
     );
+  } else if (converterId == ConverterIds.pdfText) {
+    final engine = pdfEngine;
+    if (engine == null || !engine.isInstalled) {
+      throw const EngineException('PDF-движок недоступен (не установлен).');
+    }
+    final password = context.stringOption('password');
+    context.progress(0.1, stage: 'Извлечение текста PDF');
+    final rawText = await engine.extractText(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    context.cancel.throwIfCancelled();
+    if (!PdfTextExport.hasText(rawText)) {
+      throw const EngineException(PdfTextExport.noTextLayerMessage);
+    }
+    final pages = PdfTextExport.pagesOf(rawText);
+    final totalChars = pages.fold<int>(0, (sum, page) => sum + page.length);
+    context.log(
+      'info',
+      'PDF-текст: страниц ${pages.length}, символов $totalChars → $targetFormat',
+    );
+    context.progress(0.6, stage: 'Формирование $targetFormat');
+    final rawTitle = p.basenameWithoutExtension(source.path).trim();
+    final title = rawTitle.isEmpty ? 'Документ' : rawTitle;
+    final List<int> outputBytes = switch (targetFormat) {
+      'txt' => utf8.encode(PdfTextExport.toPlainText(rawText)),
+      'md' => utf8.encode(PdfTextExport.toMarkdown(rawText, title: title)),
+      'html' => utf8.encode(PdfTextExport.toHtml(rawText, title: title)),
+      _ => throw EngineException(
+        'PDF-конвертер не поддерживает целевой формат «$targetFormat».',
+      ),
+    };
+    await staged.writeAsBytes(outputBytes, flush: true);
+    context.progress(0.85, stage: 'Запись результата');
   } else if (converterId == ConverterIds.book) {
     context.progress(0.2, stage: 'Чтение книги');
     final inputBytes = await _readBytes(source, 'исходный файл');
@@ -697,6 +744,13 @@ Future<JobOutcome> _convertFile(
     }
     context.log('info', 'Сохранено вложений письма: ${files.length}');
   }
+  final indexedDocId = await _indexConvertedOutput(
+    context,
+    path: committedMain,
+    inputExt: inputExt,
+    targetFormat: targetFormat,
+    converterId: converterId,
+  );
   context.progress(1.0, stage: 'Готово');
   final bytesOut = await _totalBytes(outputs);
   return JobOutcome(
@@ -709,8 +763,65 @@ Future<JobOutcome> _convertFile(
       'converter': converterId,
       'attachments': ?emailAttachmentCount,
       'bytes': bytesOut,
+      'indexed_doc_id': ?indexedDocId,
     },
   );
+}
+
+const Set<String> _ftsIndexedTargetFormats = <String>{
+  'txt',
+  'md',
+  'html',
+  'csv',
+  'tsv',
+  'json',
+  'yaml',
+  'xml',
+};
+
+/// Автоматически индексирует текстовый результат конвертации в FTS5
+/// (SPEC Этап 4: поиск по документам, прошедшим OCR, конвертер или PDF-студию).
+Future<int?> _indexConvertedOutput(
+  JobRunContext context, {
+  required String path,
+  required String inputExt,
+  required String targetFormat,
+  required String converterId,
+}) async {
+  if (!_ftsIndexedTargetFormats.contains(targetFormat)) return null;
+  try {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    const maxIndexBytes = 5 * 1024 * 1024;
+    if (await file.length() > maxIndexBytes) {
+      context.log(
+        'warn',
+        'Результат больше ${maxIndexBytes ~/ (1024 * 1024)} МБ — '
+            'автоиндексация FTS5 пропущена.',
+      );
+      return null;
+    }
+    final bytes = await file.readAsBytes();
+    var text = utf8.decode(bytes, allowMalformed: true).trim();
+    if (targetFormat == 'html') {
+      text = EmailHtmlParser.toPlainText(text).trim();
+    }
+    if (text.isEmpty) return null;
+    final sha = await context.tempFileManager.sha256OfFile(file);
+    final docId = await context.database.upsertOcrDocument(
+      path: path,
+      text: text,
+      sha256: sha,
+      title: p.basename(path),
+      engine: 'convert:$converterId',
+      language: inputExt,
+    );
+    context.log('info', 'Результат проиндексирован в FTS5: документ #$docId');
+    return docId;
+  } on Object catch (error) {
+    context.log('warn', 'Не удалось проиндексировать результат в FTS5: $error');
+    return null;
+  }
 }
 
 String _escapeHtml(String value) => value

@@ -337,6 +337,74 @@ void main() {
   );
 
   testWidgets(
+    'транзакционный импорт: ошибка в watch_folders откатывает БД и показывает ошибку',
+    (tester) async {
+      final h = await tester.runAsync(_ProfileHarness.create);
+      addTearDown(() => h!.dispose(tester));
+      final harness = h!;
+      late String profilePath;
+      await tester.runAsync(() async {
+        await harness.db.setSetting('ui.themeMode', 'light');
+        profilePath = p.join(
+          harness.sandbox.path,
+          'rollback.omniforge-config.json',
+        );
+        await File(profilePath).writeAsString(
+          jsonEncode(<String, Object?>{
+            'format': ProfileCodec.format,
+            'version': 1,
+            'settings': <String, Object?>{'ui.themeMode': 'dark'},
+            'pipelines': <Object?>[
+              <String, Object?>{
+                'id': 'p-rollback-ui',
+                'name': 'Откат',
+                'graph_json': '{"nodes":[{"id":"in","type":"input","operation":"input.files"}],"edges":[]}',
+              },
+            ],
+            'watch_folders': 'oops',
+          }),
+        );
+      });
+
+      await tester.pumpWidget(
+        harness.app(ProfileSection(pickFile: () async => profilePath)),
+      );
+      await tester.pump();
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey('profile-import-button')),
+      );
+      await _waitFor(
+        tester,
+        () => find.text('Импортировать профиль?').evaluate().isNotEmpty,
+      );
+      await tester.pump();
+      await _tapAsync(
+        tester,
+        find.widgetWithText(FilledButton, 'Импортировать'),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const ValueKey('profile-error-text'))
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Ошибка импорта не показана',
+      );
+      await tester.pump();
+
+      expect(
+        find.textContaining('Не удалось импортировать профиль:'),
+        findsWidgets,
+      );
+      expect(await harness.db.getSetting('ui.themeMode'), 'light');
+      expect(await harness.db.listPipelines(), isEmpty);
+      expect(harness.service.reloadCount, 0);
+      await _dismissSnackBar(tester);
+    },
+  );
+
+  testWidgets(
     'ошибка импорта: некорректный JSON показывается в секции и снекбаре',
     (tester) async {
       final h = await tester.runAsync(_ProfileHarness.create);

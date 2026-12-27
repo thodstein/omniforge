@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/app_version.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
+import '../../engines/base_engine.dart';
 import '../lan_drop/lan_drop_service.dart';
 import 'api_config.dart';
 import 'api_models.dart';
@@ -19,12 +21,89 @@ abstract final class ApiSettingKeys {
   static const String allowLan = 'api.allowLan';
   static const String port = 'api.port';
 
+  /// Разрешённые каталоги для файловых запросов API (переводы строк или `;`).
+  static const String allowedRoots = 'api.allowedRoots';
+
   /// Ключ токена в `KeyStore` (`KeyStore.read/write`, не в БД).
   static const String token = 'omniforge.api.token';
 
   static const int defaultPort = 48920;
   static const int minPort = 1024;
   static const int maxPort = 65535;
+}
+
+/// Максимальное число разрешённых каталогов API.
+const int kMaxApiAllowedRoots = 64;
+
+/// Разбирает сохранённое значение `api.allowedRoots` (строки/`;`).
+List<String> parseAllowedRootsSetting(String? raw) {
+  if (raw == null) return const <String>[];
+  final result = <String>[];
+  for (final part in raw.split(RegExp(r'[\r\n;]+'))) {
+    final trimmed = part.trim();
+    if (trimmed.isEmpty) continue;
+    final normalized = p.normalize(trimmed);
+    if (!result.contains(normalized)) result.add(normalized);
+  }
+  return List<String>.unmodifiable(result);
+}
+
+/// Проверяет и каноникализирует список разрешённых каталогов API.
+///
+/// Каждый элемент должен быть абсолютным существующим каталогом; ссылки
+/// раскрываются (`resolveSymbolicLinksSync`), дубликаты удаляются. Пустой
+/// список допустим (файловые запросы API будут отклоняться 403).
+List<String> validateAllowedRoots(Iterable<String> roots) {
+  final result = <String>[];
+  for (final raw in roots) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    if (trimmed.contains('\u0000')) {
+      throw ArgumentError.value(
+        raw,
+        'allowedRoots',
+        'Путь разрешённого каталога содержит недопустимые символы.',
+      );
+    }
+    if (!p.isAbsolute(trimmed)) {
+      throw ArgumentError.value(
+        raw,
+        'allowedRoots',
+        'Разрешённый каталог должен быть абсолютным путём: $trimmed',
+      );
+    }
+    final normalized = p.normalize(trimmed);
+    final type = FileSystemEntity.typeSync(normalized, followLinks: true);
+    if (type == FileSystemEntityType.notFound) {
+      throw ArgumentError.value(
+        raw,
+        'allowedRoots',
+        'Разрешённый каталог не найден: $normalized',
+      );
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw ArgumentError.value(
+        raw,
+        'allowedRoots',
+        'Разрешённый путь не является каталогом: $normalized',
+      );
+    }
+    String canonical;
+    try {
+      canonical = p.normalize(Directory(normalized).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      canonical = normalized;
+    }
+    if (!result.contains(canonical)) result.add(canonical);
+  }
+  if (result.length > kMaxApiAllowedRoots) {
+    throw ArgumentError.value(
+      roots,
+      'allowedRoots',
+      'Слишком много разрешённых каталогов (максимум $kMaxApiAllowedRoots).',
+    );
+  }
+  return List<String>.unmodifiable(result);
 }
 
 /// Состояние локального API-сервера для UI настроек (immutable).
@@ -35,6 +114,7 @@ class ApiServerState {
     required this.allowLan,
     required this.port,
     required this.token,
+    this.allowedRoots = const <String>[],
     this.loopbackUrl,
     this.lanUrls = const <String>[],
     this.error,
@@ -56,6 +136,9 @@ class ApiServerState {
   /// Токен доступа (не логируется).
   final String token;
 
+  /// Разрешённые каталоги для файловых запросов API (пусто — запрещено всё).
+  final List<String> allowedRoots;
+
   /// Адрес `http://127.0.0.1:<port>`, пока сервер запущен.
   final String? loopbackUrl;
 
@@ -74,6 +157,7 @@ class ApiServerState {
     bool? allowLan,
     int? port,
     String? token,
+    List<String>? allowedRoots,
     String? loopbackUrl,
     bool clearLoopbackUrl = false,
     List<String>? lanUrls,
@@ -87,6 +171,7 @@ class ApiServerState {
       allowLan: allowLan ?? this.allowLan,
       port: port ?? this.port,
       token: token ?? this.token,
+      allowedRoots: allowedRoots ?? this.allowedRoots,
       loopbackUrl: clearLoopbackUrl ? null : (loopbackUrl ?? this.loopbackUrl),
       lanUrls: lanUrls ?? this.lanUrls,
       error: clearError ? null : (error ?? this.error),
@@ -100,11 +185,13 @@ class _ApiSettings {
     required this.enabled,
     required this.allowLan,
     required this.port,
+    required this.allowedRoots,
   });
 
   final bool enabled;
   final bool allowLan;
   final int port;
+  final List<String> allowedRoots;
 }
 
 /// Контроллер локального REST/WebSocket API: настройки в Drift, токен в
@@ -114,11 +201,27 @@ class _ApiSettings {
 /// пользователя/настройки; сеть наружу не используется. Ошибки привязки порта
 /// и конфигурации сохраняются в [ApiServerState.error] и не роняют провайдер.
 class ApiServerController extends AsyncNotifier<ApiServerState> {
+  ApiServerController({
+    this.healthCacheTtl = const Duration(seconds: 30),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
   static const String _logTag = 'api';
+  static const Duration _pendingStopWait = Duration(seconds: 5);
+  static final Map<int, Future<void>> _pendingStopsByPort =
+      <int, Future<void>>{};
+
+  /// Время жизни кэша `engineRegistry.probeAll()` для `GET /health`.
+  final Duration healthCacheTtl;
+  final DateTime Function() _clock;
 
   LocalApiServer? _server;
-  bool _active = false;
+  bool _active = true;
   Future<void> _tail = Future<void>.value();
+  Future<void>? _stopping;
+  List<EngineHealth>? _engineHealthCache;
+  DateTime? _engineHealthCacheAt;
+  Future<List<EngineHealth>>? _engineHealthProbe;
 
   @override
   Future<ApiServerState> build() async {
@@ -128,10 +231,11 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       final server = _server;
       _server = null;
       if (server != null) {
-        unawaited(_stopServerQuietly(server));
+        unawaited(_stopServerAndWait(server));
       }
     });
     final database = await ref.watch(databaseProvider.future);
+    if (!_active) return _defaultState();
     return _locked(() => _buildFromSettings(database));
   }
 
@@ -146,7 +250,8 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
   }) async {
     _validatePort(port);
     await _locked(() async {
-      final database = await ref.read(databaseProvider.future);
+      final database = await _databaseOrNull();
+      if (database == null) return;
       await database.setSetting(
         ApiSettingKeys.enabled,
         enabled ? 'true' : 'false',
@@ -156,25 +261,35 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         allowLan ? 'true' : 'false',
       );
       await database.setSetting(ApiSettingKeys.port, '$port');
+      if (!_active) return;
+      final allowedRootsRaw = await database.getSetting(
+        ApiSettingKeys.allowedRoots,
+      );
+      if (!_active) return;
       final token = await _ensureToken();
+      if (!_active) return;
       final base = ApiServerState(
         enabled: enabled,
         running: false,
         allowLan: allowLan,
         port: port,
         token: token,
+        allowedRoots: parseAllowedRootsSetting(allowedRootsRaw),
         busy: true,
       );
       _setState(base);
       final result = await _finishApply(database, base);
+      if (!_active) return;
       _setState(result);
     });
   }
 
   /// Включает/выключает локальный API, сохраняя остальные настройки.
   Future<void> setEnabled(bool value) async {
-    final database = await ref.read(databaseProvider.future);
+    final database = await _databaseOrNull();
+    if (database == null) return;
     final current = await _readSettings(database);
+    if (!_active) return;
     await applyConfig(
       enabled: value,
       allowLan: current.allowLan,
@@ -184,8 +299,10 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
 
   /// Включает/выключает LAN-режим (требует токен, который всегда задан).
   Future<void> setAllowLan(bool value) async {
-    final database = await ref.read(databaseProvider.future);
+    final database = await _databaseOrNull();
+    if (database == null) return;
     final current = await _readSettings(database);
+    if (!_active) return;
     await applyConfig(
       enabled: current.enabled,
       allowLan: value,
@@ -196,8 +313,10 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
   /// Меняет порт и перезапускает сервер при необходимости.
   Future<void> setPort(int value) async {
     _validatePort(value);
-    final database = await ref.read(databaseProvider.future);
+    final database = await _databaseOrNull();
+    if (database == null) return;
     final current = await _readSettings(database);
+    if (!_active) return;
     await applyConfig(
       enabled: current.enabled,
       allowLan: current.allowLan,
@@ -205,24 +324,63 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     );
   }
 
-  /// Генерирует новый токен, сохраняет его в `KeyStore` и перезапускает
-  /// работающий сервер (существующие клиенты теряют доступ).
-  Future<void> regenerateToken() async {
+  /// Сохраняет разрешённые каталоги API (allowlist) и применяет их.
+  ///
+  /// Каждый путь должен быть абсолютным существующим каталогом; пустой список
+  /// допустим (файловые запросы API будут отклоняться 403).
+  Future<void> setAllowedRoots(List<String> roots) async {
+    final normalized = validateAllowedRoots(roots);
     await _locked(() async {
-      final database = await ref.read(databaseProvider.future);
+      final database = await _databaseOrNull();
+      if (database == null) return;
       final current = await _readSettings(database);
-      final token = generateApiToken();
-      await ref.read(keyStoreProvider).write(ApiSettingKeys.token, token);
+      if (!_active) return;
+      await database.setSetting(
+        ApiSettingKeys.allowedRoots,
+        normalized.join('\n'),
+      );
+      if (!_active) return;
+      final token = await _ensureToken();
+      if (!_active) return;
       final base = ApiServerState(
         enabled: current.enabled,
         running: false,
         allowLan: current.allowLan,
         port: current.port,
         token: token,
+        allowedRoots: normalized,
         busy: true,
       );
       _setState(base);
       final result = await _finishApply(database, base);
+      if (!_active) return;
+      _setState(result);
+    });
+  }
+
+  /// Генерирует новый токен, сохраняет его в `KeyStore` и перезапускает
+  /// работающий сервер (существующие клиенты теряют доступ).
+  Future<void> regenerateToken() async {
+    await _locked(() async {
+      final database = await _databaseOrNull();
+      if (database == null) return;
+      final current = await _readSettings(database);
+      if (!_active) return;
+      final token = generateApiToken();
+      await ref.read(keyStoreProvider).write(ApiSettingKeys.token, token);
+      if (!_active) return;
+      final base = ApiServerState(
+        enabled: current.enabled,
+        running: false,
+        allowLan: current.allowLan,
+        port: current.port,
+        token: token,
+        allowedRoots: current.allowedRoots,
+        busy: true,
+      );
+      _setState(base);
+      final result = await _finishApply(database, base);
+      if (!_active) return;
       _setState(result);
     });
   }
@@ -230,8 +388,10 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
   /// Перечитывает настройки из БД и перезапускает сервер при необходимости.
   Future<void> restart() async {
     await _locked(() async {
-      final database = await ref.read(databaseProvider.future);
+      final database = await _databaseOrNull();
+      if (database == null) return;
       final result = await _buildFromSettings(database);
+      if (!_active) return;
       _setState(result);
     });
   }
@@ -240,6 +400,55 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
   Future<void> refresh() => restart();
 
   /* ------------------------------------------------------------ внутреннее */
+
+  static ApiServerState _defaultState() => const ApiServerState(
+    enabled: false,
+    running: false,
+    allowLan: false,
+    port: ApiSettingKeys.defaultPort,
+    token: '',
+  );
+
+  Future<AppDatabase?> _databaseOrNull() async {
+    if (!_active) return null;
+    final database = await ref.read(databaseProvider.future);
+    return _active ? database : null;
+  }
+
+  Future<List<EngineHealth>> _cachedEngineHealth() {
+    final now = _clock();
+    final cached = _engineHealthCache;
+    final cachedAt = _engineHealthCacheAt;
+    if (cached != null && cachedAt != null) {
+      final age = now.difference(cachedAt);
+      if (!age.isNegative && age < healthCacheTtl) {
+        return Future<List<EngineHealth>>.value(cached);
+      }
+    }
+    final inFlight = _engineHealthProbe;
+    if (inFlight != null) return inFlight;
+    final future = () async {
+      try {
+        final registry = ref.read(engineRegistryProvider);
+        final result = await registry.probeAll();
+        _engineHealthCache = List<EngineHealth>.unmodifiable(result);
+        _engineHealthCacheAt = _clock();
+        return _engineHealthCache!;
+      } on Object catch (error) {
+        // Ошибка опроса не должна ломать /health: отдаём последний кэш или
+        // пустой список движков.
+        AppLogger.warn(
+          _logTag,
+          'Не удалось опросить движки для /health: ${error.runtimeType}',
+        );
+        return _engineHealthCache ?? const <EngineHealth>[];
+      } finally {
+        _engineHealthProbe = null;
+      }
+    }();
+    _engineHealthProbe = future;
+    return future;
+  }
 
   void _setState(ApiServerState value) {
     if (!_active) return;
@@ -274,11 +483,13 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     final allowLan =
         (await database.getSetting(ApiSettingKeys.allowLan)) == 'true';
     final portRaw = await database.getSetting(ApiSettingKeys.port);
+    final rootsRaw = await database.getSetting(ApiSettingKeys.allowedRoots);
     final parsed = _parsePort(portRaw);
     return _ApiSettings(
       enabled: enabled,
       allowLan: allowLan,
       port: parsed ?? ApiSettingKeys.defaultPort,
+      allowedRoots: parseAllowedRootsSetting(rootsRaw),
     );
   }
 
@@ -304,13 +515,16 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
 
   Future<ApiServerState> _buildFromSettings(AppDatabase database) async {
     final settings = await _readSettings(database);
+    if (!_active) return _defaultState();
     final token = await _ensureToken();
+    if (!_active) return _defaultState();
     final base = ApiServerState(
       enabled: settings.enabled,
       running: false,
       allowLan: settings.allowLan,
       port: settings.port,
       token: token,
+      allowedRoots: settings.allowedRoots,
     );
     if (!settings.enabled) {
       await _stopCurrentServer();
@@ -341,6 +555,15 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     ApiServerState base,
   ) async {
     await _stopCurrentServer();
+    await _waitForPendingStops(base.port);
+    if (!_active) {
+      return base.copyWith(
+        running: false,
+        clearLoopbackUrl: true,
+        lanUrls: const <String>[],
+        busy: false,
+      );
+    }
     final ApiConfig config;
     try {
       config = ApiConfig(
@@ -369,20 +592,48 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         busy: false,
       );
     }
+    if (!_active) {
+      return base.copyWith(
+        running: false,
+        clearLoopbackUrl: true,
+        lanUrls: const <String>[],
+        busy: false,
+      );
+    }
     final AppVersion version = ref.read(currentVersionProvider);
     final server = LocalApiServer(
       database: database,
       queue: queue,
       config: config,
       appVersion: version.semver,
-      engineHealthProvider: () => ref.read(engineRegistryProvider).probeAll(),
+      engineHealthProvider: _cachedEngineHealth,
       maxConcurrentJobs: () => queue.maxConcurrent,
       lanDropShareHandler: _handleLanDropShare,
       eventPollInterval: const Duration(milliseconds: 500),
+      allowedRoots: base.allowedRoots,
     );
     _server = server;
+    if (!_active) {
+      if (identical(_server, server)) _server = null;
+      return base.copyWith(
+        running: false,
+        clearLoopbackUrl: true,
+        lanUrls: const <String>[],
+        busy: false,
+      );
+    }
     try {
       await server.start();
+      if (!_active || !identical(_server, server)) {
+        if (identical(_server, server)) _server = null;
+        await _stopServerAndWait(server);
+        return base.copyWith(
+          running: false,
+          clearLoopbackUrl: true,
+          lanUrls: const <String>[],
+          busy: false,
+        );
+      }
       return base.copyWith(
         running: server.isRunning,
         token: base.token,
@@ -396,8 +647,8 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         _logTag,
         'Не удалось запустить локальный API: ${error.runtimeType}',
       );
-      await _stopServerQuietly(server);
       if (identical(_server, server)) _server = null;
+      await _stopServerAndWait(server);
       return base.copyWith(
         running: false,
         clearLoopbackUrl: true,
@@ -412,8 +663,71 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     final server = _server;
     _server = null;
     if (server != null) {
-      await _stopServerQuietly(server);
+      await _stopServerAndWait(server);
     }
+    final stopping = _stopping;
+    if (stopping != null) {
+      try {
+        await stopping;
+      } on Object catch (_) {
+        // Ошибки остановки уже залогированы в _stopServerQuietly.
+      }
+    }
+  }
+
+  Future<void> _waitForPendingStops(int port) async {
+    final stopping = _stopping;
+    if (stopping != null) {
+      try {
+        await stopping;
+      } on Object catch (_) {
+        // Ошибки остановки уже залогированы.
+      }
+    }
+    if (port <= 0) return;
+    final pending = _pendingStopsByPort[port];
+    if (pending != null) {
+      try {
+        await pending.timeout(_pendingStopWait);
+      } on Object catch (_) {
+        // Не блокируем запуск дольше таймаута; новый bind вернёт ошибку,
+        // если порт всё ещё удерживается.
+      }
+    }
+  }
+
+  Future<void> _stopServerAndWait(LocalApiServer server) {
+    final port = server.port;
+    final stopFuture = _stopServerQuietly(server);
+    final previous = _stopping;
+    final Future<void> tracked;
+    if (previous != null && !identical(previous, stopFuture)) {
+      tracked = () async {
+        try {
+          await previous;
+        } on Object catch (_) {
+          // Предыдущая остановка уже обработана.
+        }
+        await stopFuture;
+      }();
+    } else {
+      tracked = stopFuture;
+    }
+    _stopping = tracked;
+    if (port != null && port > 0) {
+      _pendingStopsByPort[port] = tracked;
+    }
+    unawaited(
+      tracked.whenComplete(() {
+        if (identical(_stopping, tracked)) _stopping = null;
+        if (port != null &&
+            port > 0 &&
+            identical(_pendingStopsByPort[port], tracked)) {
+          _pendingStopsByPort.remove(port);
+        }
+      }),
+    );
+    return tracked;
   }
 
   static Future<void> _stopServerQuietly(LocalApiServer server) async {
@@ -569,5 +883,5 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
 /// Провайдер контроллера локального API.
 final apiServerControllerProvider =
     AsyncNotifierProvider<ApiServerController, ApiServerState>(
-      ApiServerController.new,
+      () => ApiServerController(),
     );

@@ -181,6 +181,7 @@ if (Object.keys(assets).length === 0) {
 for (const fileName of [
   `OmniForge-setup-${version}.exe`,
   "OmniForge-android-x86_64.apk",
+  "OmniForge-android-universal.aab",
 ]) {
   const filePath = join(dist, fileName);
   if (!existsSync(filePath)) continue;

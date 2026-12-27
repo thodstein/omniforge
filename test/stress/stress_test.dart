@@ -93,7 +93,7 @@ void main() {
       final enqueueMs = enqueueWatch.elapsedMilliseconds;
 
       final deadline = DateTime.now().add(const Duration(minutes: 10));
-      while (processed.length < count) {
+      while (processed.length < count || queue.isBusy) {
         if (DateTime.now().isAfter(deadline)) {
           fail('Обработано только ${processed.length} из $count заданий');
         }

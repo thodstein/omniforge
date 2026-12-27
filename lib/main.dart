@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'app.dart';
 import 'core/app_config.dart';
 import 'core/app_version.dart';
+import 'core/logging/app_logger.dart';
 import 'core/providers.dart';
 import 'core/storage/app_paths.dart';
 import 'core/process/temp_file_manager.dart';
@@ -14,6 +15,7 @@ Future<void> main(List<String> args) async {
 
   final paths = await AppPaths.resolve();
   await paths.ensureDirectories();
+  AppLogger.configureFileLogging(paths.logsDir);
 
   // Холодная зачистка следов прошлых запусков (режим «Чистый след»).
   final tempFileManager = TempFileManager(paths.tempRoot);

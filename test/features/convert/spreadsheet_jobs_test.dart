@@ -541,4 +541,52 @@ void main() {
       h.expectTempCleaned();
     });
   });
+
+  group('spreadsheet.diff/merge CSV и TSV', () {
+    test('CSV diff: сравнивает таблицы и создаёт XLSX/CSV-отчёты', () async {
+      final left = await h.writeText('left.csv', 'Код,Сумма\nA,100\nB,200\n');
+      final right = await h.writeText('right.csv', 'Код,Сумма\nA,100\nB,250\n');
+      final job = await h.runJob('spreadsheet.diff', <String, Object?>{
+        'left': left.path,
+        'right': right.path,
+      });
+      final outputs = jobOutputs(job);
+      expect(outputs, hasLength(2));
+      expect(p.basename(outputs[0]), 'left_diff.xlsx');
+      expect(p.basename(outputs[1]), 'left_diff.csv');
+      expect(jobMetrics(job)['total_changes'], greaterThan(0));
+      expect(
+        utf8.decode(await File(outputs[1]).readAsBytes()),
+        contains('250'),
+      );
+      h.expectTempCleaned();
+    });
+
+    test('CSV merge: объединяет строки CSV/TSV в XLSX', () async {
+      final a = await h.writeText('a.csv', 'Код,Сумма\nA,100\n');
+      final b = await h.writeText('b.tsv', 'Код\tСумма\nB\t200\n');
+      final job = await h.runJob('spreadsheet.merge', <String, Object?>{
+        'inputs': <String>[a.path, b.path],
+        'strategy': 'appendRows',
+      });
+      final outputs = jobOutputs(job);
+      expect(outputs, hasLength(1));
+      expect(p.basename(outputs.single), 'a_merged.xlsx');
+      expect(await File(outputs.single).length(), greaterThan(100));
+      expect(jobMetrics(job)['rows'], greaterThanOrEqualTo(2));
+      h.expectTempCleaned();
+    });
+
+    test('неподдерживаемый формат в diff → понятная ошибка', () async {
+      final a = await h.writeText('a.txt', 'not a table');
+      final b = await h.writeText('b.csv', 'A\n1\n');
+      final job = await h.runJob('spreadsheet.diff', <String, Object?>{
+        'left': a.path,
+        'right': b.path,
+      }, expectDone: false);
+      expect(job.status, JobStatus.failed);
+      expect(job.error ?? '', contains('XLSX, CSV или TSV'));
+      h.expectTempCleaned();
+    });
+  });
 }

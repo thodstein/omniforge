@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/integration/cli/omniforge_cli.dart';
+import 'package:path/path.dart' as p;
 
 class _FakeReply {
   const _FakeReply(this.statusCode, this.body);
@@ -583,6 +584,7 @@ void main() {
           'Bearer $tokenValue',
         );
         expect(fake.requests.last.queryParameters['q'], 'акт');
+        expect(fake.requests.last.headers['x-omniforge-client'], 'cli');
 
         final flagOverridesEnv = await _run(
           <String>['health', '--json', '--api-url', fake.baseUrl],
@@ -903,6 +905,172 @@ void main() {
       _expectErrorEnvelope(missingTo, 4, containsText: '--to');
     });
 
+    test('алиасы --out/--format/--pdfa-level/--stamp-out/--threads и нормализация путей', () async {
+      final fake = await _api();
+      final pdf = await _createFile(tempDir, 'contract.pdf', '%PDF-1.7');
+      final docx = await _createFile(tempDir, 'draft.docx');
+      final sig = await _createFile(tempDir, 'contract.pdf.sig');
+      final sub = Directory('${tempDir.path}${Platform.pathSeparator}sub');
+      await sub.create(recursive: true);
+      final messyInput = p.join(sub.path, '..', p.basename(pdf));
+      final outDir = '${tempDir.path}${Platform.pathSeparator}out';
+      final expectedPdf = p.normalize(p.absolute(pdf));
+      final expectedOut = p.normalize(p.absolute(outDir));
+
+      // OCR: --out == --out-dir, --output-format == --format, путь нормализуется.
+      final ocr = await _run(<String>[
+        'ocr',
+        '--input',
+        messyInput,
+        '--output-format',
+        'tables',
+        '--out',
+        outDir,
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(ocr.exitCode, 0, reason: ocr.stderrText);
+      final ocrBody = fake
+          .requestsTo('POST', '/api/v1/jobs/ocr')
+          .single
+          .jsonMap;
+      expect(ocrBody['source_path'], expectedPdf);
+      expect(ocrBody['output_format'], 'tables');
+      expect(ocrBody['output_dir'], expectedOut);
+
+      // convert --to pdf/a --pdfa-level 2b --out (PDF-источник).
+      final pdfa = await _run(<String>[
+        'convert',
+        '--input',
+        messyInput,
+        '--to',
+        'pdf/a',
+        '--pdfa-level',
+        '2b',
+        '--out',
+        outDir,
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(pdfa.exitCode, 0, reason: pdfa.stderrText);
+      expect(
+        fake.requestsTo('POST', '/api/v1/jobs/convert').single.jsonMap,
+        <String, Object?>{
+          'source_path': expectedPdf,
+          'target_format': 'pdfa',
+          'output_dir': expectedOut,
+          'pdfa_level': '2b',
+        },
+      );
+
+      final badLevel = await _run(<String>[
+        'convert',
+        '--input',
+        pdf,
+        '--to',
+        'pdfa',
+        '--pdfa-level',
+        '4z',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(badLevel.exitCode, 4);
+
+      final countBefore = fake.requests.length;
+      final nonPdfPdfa = await _run(<String>[
+        'convert',
+        '--input',
+        docx,
+        '--format',
+        'pdfa',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(nonPdfPdfa.exitCode, 4);
+      _expectErrorEnvelope(nonPdfPdfa, 4, containsText: 'PDF');
+      expect(fake.requests.length, countBefore);
+
+      // pipeline --threads.
+      final pipeline = await _run(<String>[
+        'pipeline',
+        '--preset',
+        'pipe-1',
+        '--input',
+        messyInput,
+        '--threads',
+        '4',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(pipeline.exitCode, 0, reason: pipeline.stderrText);
+      final pipelineBody = fake.requests
+          .where((request) => request.method == 'POST')
+          .last
+          .jsonMap;
+      expect(pipelineBody['inputs'], <String>[expectedPdf]);
+      expect(pipelineBody['threads'], 4);
+
+      // verify-sig --stamp-out: включает apply_stamp и задаёт каталог результата.
+      final stampTarget = p.join(
+        tempDir.path,
+        'stamps',
+        'contract_stamped.pdf',
+      );
+      final stamp = await _run(<String>[
+        'verify-sig',
+        '--input',
+        pdf,
+        '--sig',
+        sig,
+        '--stamp-out',
+        stampTarget,
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(stamp.exitCode, 0, reason: stamp.stderrText);
+      final stampBody = fake
+          .requestsTo('POST', '/api/v1/jobs/verify-signature')
+          .last
+          .jsonMap;
+      expect(stampBody['source_path'], expectedPdf);
+      expect(
+        stampBody['detached_signature_path'],
+        p.normalize(p.absolute(sig)),
+      );
+      expect(stampBody['apply_stamp'], true);
+      expect(
+        stampBody['output_dir'],
+        p.normalize(p.absolute(p.dirname(stampTarget))),
+      );
+
+      // search --date-from/--date-to.
+      final search = await _run(<String>[
+        'search',
+        '--query',
+        'договор',
+        '--date-from',
+        '2026-01-01',
+        '--date-to',
+        '2026-12-31',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(search.exitCode, 0);
+      expect(fake.requests.last.queryParameters, <String, String>{
+        'q': 'договор',
+        'date_from': '2026-01-01',
+        'date_to': '2026-12-31',
+      });
+      expect(fake.requests.last.headers['x-omniforge-client'], 'cli');
+    });
+
     test('compress: max-size, preset и валидация', () async {
       final fake = await _api();
       final input = await _createFile(tempDir, 'report.pdf');
@@ -1218,9 +1386,10 @@ void main() {
       expect(missingInput.exitCode, 1);
     });
 
-    test('transcribe: language/format/translate и ошибки', () async {
+    test('transcribe: language/format/model/threads и ошибки', () async {
       final fake = await _api();
       final input = await _createFile(tempDir, 'meeting.m4a');
+      final model = await _createFile(tempDir, 'ggml-medium.bin');
       final outDir = '${tempDir.path}${Platform.pathSeparator}out';
       final run = await _run(<String>[
         'transcribe',
@@ -1231,6 +1400,8 @@ void main() {
         '--formats',
         'txt,srt,vtt',
         '--translate',
+        '--threads',
+        '2',
         '--out-dir',
         outDir,
         '--json',
@@ -1246,6 +1417,7 @@ void main() {
           'translate': true,
           'format': <String>['txt', 'srt', 'vtt'],
           'output_dir': outDir,
+          'threads': 2,
         },
       );
 
@@ -1268,7 +1440,6 @@ void main() {
         },
       );
 
-      final countBefore = fake.requests.length;
       final md = await _run(<String>[
         'transcribe',
         '--input',
@@ -1279,8 +1450,109 @@ void main() {
         '--api-url',
         fake.baseUrl,
       ]);
-      expect(md.exitCode, 4);
-      _expectErrorEnvelope(md, 4, containsText: 'md');
+      expect(md.exitCode, 0);
+      expect(
+        fake
+            .requestsTo('POST', '/api/v1/jobs/transcribe')
+            .last
+            .jsonMap['format'],
+        <String>['txt', 'md'],
+      );
+
+      final modelOnly = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--model',
+        'medium',
+        '--model-path',
+        model,
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(modelOnly.exitCode, 4);
+      _expectErrorEnvelope(modelOnly, 4, containsText: 'model');
+
+      final modelRun = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--format',
+        'md',
+        '--model',
+        'Medium',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(modelRun.exitCode, 0);
+      expect(
+        fake.requestsTo('POST', '/api/v1/jobs/transcribe').last.jsonMap,
+        <String, Object?>{
+          'source_path': input,
+          'language': 'auto',
+          'translate': false,
+          'format': <String>['md'],
+          'model': 'medium',
+        },
+      );
+
+      final modelPathRun = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--model-path',
+        model,
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(modelPathRun.exitCode, 0);
+      expect(
+        fake
+            .requestsTo('POST', '/api/v1/jobs/transcribe')
+            .last
+            .jsonMap['model_path'],
+        model,
+      );
+
+      final countBefore = fake.requests.length;
+      final badFormat = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--formats',
+        'xml',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(badFormat.exitCode, 4);
+
+      final badModel = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--model',
+        'large',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(badModel.exitCode, 4);
+
+      final badThreads = await _run(<String>[
+        'transcribe',
+        '--input',
+        input,
+        '--threads',
+        '0',
+        '--json',
+        '--api-url',
+        fake.baseUrl,
+      ]);
+      expect(badThreads.exitCode, 4);
 
       final badLang = await _run(<String>[
         'transcribe',

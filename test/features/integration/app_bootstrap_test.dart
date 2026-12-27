@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -50,6 +52,132 @@ class _RecordingQueue extends JobQueueService {
     );
     return id;
   }
+}
+
+/// Очередь с управляемым состоянием занятости для проверки FGS-синхронизации.
+class _ForegroundQueue extends _RecordingQueue {
+  _ForegroundQueue({required super.database, required super.tempFileManager});
+
+  bool _busy = false;
+  int _running = 0;
+  int _pending = 0;
+
+  @override
+  bool get isBusy => _busy;
+
+  @override
+  int get runningCount => _running;
+
+  @override
+  int get pendingCount => _pending;
+
+  void setState({required bool busy, int running = 0, int pending = 0}) {
+    _busy = busy;
+    _running = running;
+    _pending = pending;
+    notifyListeners();
+  }
+}
+
+class _ForegroundHarness {
+  const _ForegroundHarness({
+    required this.sandbox,
+    required this.db,
+    required this.queue,
+    required this.foreground,
+    required this.channel,
+    required this.calls,
+  });
+
+  final Directory sandbox;
+  final AppDatabase db;
+  final _ForegroundQueue queue;
+  final AndroidForegroundService foreground;
+  final MethodChannel channel;
+  final List<MethodCall> calls;
+
+  Future<void> dispose(WidgetTester tester) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await foreground.dispose();
+      queue.dispose();
+      await db.close();
+      if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+    });
+  }
+}
+
+Future<void> _settleBootstrap(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+  });
+  await tester.pump();
+}
+
+Future<_ForegroundHarness> _pumpForegroundHarness(
+  WidgetTester tester, {
+  required Future<Object?> Function(MethodCall call) responder,
+}) async {
+  tester.view.physicalSize = const Size(800, 600);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  final sandbox = (await tester.runAsync(
+    () => Directory.systemTemp.createTemp('omniforge_fg_ui_'),
+  ))!;
+  final db = AppDatabase.memory();
+  final tempManager = TempFileManager(Directory(p.join(sandbox.path, 'temp')));
+  final queue = _ForegroundQueue(database: db, tempFileManager: tempManager);
+  final paths = AppPaths.create(
+    dataDir: Directory(p.join(sandbox.path, 'data')),
+    systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+  );
+  final shell = WindowsShell(isWindowsOverride: false);
+  final foreground = AndroidForegroundService(isAndroidOverride: true);
+  final intents = AndroidExternalIntents(isAndroidOverride: false);
+  final bridge = AndroidContentProviderBridge(isAndroidOverride: false);
+  final channel = MethodChannel(AndroidForegroundService.channelName);
+  final calls = <MethodCall>[];
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(channel, (MethodCall call) async {
+        calls.add(call);
+        return responder(call);
+      });
+  await tester.runAsync(() => paths.ensureDirectories());
+
+  final navigatorKey = GlobalKey<NavigatorState>();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        appPathsProvider.overrideWithValue(paths),
+        databaseProvider.overrideWith((ref) async => db),
+        jobQueueProvider.overrideWith((ref) async => queue),
+        windowsShellProvider.overrideWithValue(shell),
+        androidForegroundServiceProvider.overrideWithValue(foreground),
+        androidExternalIntentsProvider.overrideWithValue(intents),
+        androidContentProviderBridgeProvider.overrideWithValue(bridge),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        home: IntegrationBootstrap(
+          navigatorKey: navigatorKey,
+          child: const Scaffold(body: Text('Готово')),
+        ),
+      ),
+    ),
+  );
+  await _settleBootstrap(tester);
+  return _ForegroundHarness(
+    sandbox: sandbox,
+    db: db,
+    queue: queue,
+    foreground: foreground,
+    channel: channel,
+    calls: calls,
+  );
 }
 
 const ExternalIntent _convertIntent = ExternalIntent(
@@ -354,6 +482,88 @@ void main() {
       );
     });
 
+    test('журнал аудита: INTENT accepted/error, только basenames', () async {
+      await dispatchExternalIntent(
+        intent: const ExternalIntent(
+          type: ExternalIntentType.pipeline,
+          pipelineId: 'p1',
+          paths: <String>['/docs/секретная/договор.pdf', '/docs/a.pdf'],
+        ),
+        database: db,
+        queue: queue,
+        defaultOutputDir: sandbox,
+      );
+      var audit = await db.recentAudit();
+      expect(audit, hasLength(1));
+      expect(audit.single.interfaceName, 'INTENT');
+      expect(audit.single.operation, 'intent.pipeline');
+      expect(audit.single.status, 'accepted');
+      expect(audit.single.paths, 'договор.pdf, a.pdf');
+      expect(audit.single.paths, isNot(contains('/docs/')));
+
+      await expectLater(
+        dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: <String>['/private/folder/secret-file.txt'],
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      audit = await db.recentAudit();
+      expect(audit, hasLength(2));
+      final errorEntry = audit.firstWhere(
+        (entry) => entry.operation == 'intent.convert',
+      );
+      expect(errorEntry.interfaceName, 'INTENT');
+      expect(errorEntry.status, 'error');
+      expect(errorEntry.paths, 'secret-file.txt');
+      expect(errorEntry.paths, isNot(contains('/private')));
+    });
+
+    test('OCR: языки с регионами/алиасами и форматы md/text', () async {
+      Future<_RecordedJob> jobFor({
+        required List<String> languages,
+        String? outputFormat,
+      }) async {
+        queue.jobs.clear();
+        await dispatchExternalIntent(
+          intent: ExternalIntent(
+            type: ExternalIntentType.ocr,
+            paths: const <String>['/docs/scan.png'],
+            languages: languages,
+            outputFormat: outputFormat,
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        );
+        return queue.jobs.single;
+      }
+
+      final enUs = await jobFor(
+        languages: const <String>['en-US', 'ru'],
+        outputFormat: 'text',
+      );
+      expect(enUs.kind, 'ocr.recognize');
+      expect(enUs.input['language'], 'mixed');
+      final onlyEn = await jobFor(
+        languages: const <String>['en-US'],
+        outputFormat: 'md',
+      );
+      expect(onlyEn.kind, 'ocr.recognize');
+      expect(onlyEn.input['language'], 'english');
+      final tables = await jobFor(
+        languages: const <String>['ru-RU'],
+        outputFormat: 'tables',
+      );
+      expect(tables.kind, 'ocr.tables');
+      expect(tables.input['language'], 'cyrillic');
+    });
+
     test('dispatchStartupPipeline: явный и стандартный каталог', () async {
       final args = parseStartupArgs(<String>[
         '--pipeline',
@@ -540,6 +750,141 @@ void main() {
       );
       expect(emptyQuery['rows'], isEmpty);
     });
+
+    test('presets: секретные параметры графа маскируются', () async {
+      final graph = jsonEncode(<String, Object?>{
+        'nodes': <Object?>[
+          <String, Object?>{
+            'id': 'n1',
+            'type': 'pdf.encrypt',
+            'params': <String, Object?>{
+              'userPassword': 'user-secret-value',
+              'ownerPassword': 'owner-secret-value',
+              'password': 'plain-secret-value',
+              'secret': 'token-secret-value',
+              'secret_key': 'key-secret-value',
+              'allowPrinting': true,
+              'language': 'ru',
+            },
+          },
+          <String, Object?>{
+            'id': 'n2',
+            'params': <String, Object?>{'input': '/docs/a.pdf'},
+          },
+        ],
+        'edges': <Object?>[
+          <String, Object?>{'from': 'n1', 'to': 'n2'},
+        ],
+      });
+      await db.savePipeline(
+        id: 'pipe-secret',
+        name: 'Секретный',
+        description: 'Проверка маскирования',
+        graphJson: graph,
+      );
+      final presets = await buildProviderRows(
+        args: const <String, Object?>{'path': 'presets'},
+        database: db,
+        version: '1.2.3',
+      );
+      final rows = presets['rows']! as List<Map<String, Object?>>;
+      final row = rows.firstWhere((item) => item['_id'] == 'pipe-secret');
+      final maskedJson = row['graph_json']! as String;
+      for (final secret in <String>[
+        'user-secret-value',
+        'owner-secret-value',
+        'plain-secret-value',
+        'token-secret-value',
+        'key-secret-value',
+      ]) {
+        expect(maskedJson, isNot(contains(secret)));
+      }
+      final decoded = jsonDecode(maskedJson) as Map<String, Object?>;
+      final nodes = decoded['nodes']! as List<Object?>;
+      final params =
+          (nodes.first! as Map<String, Object?>)['params']!
+              as Map<String, Object?>;
+      expect(params['userPassword'], '');
+      expect(params['ownerPassword'], '');
+      expect(params['password'], '');
+      expect(params['secret'], '');
+      expect(params['secret_key'], '');
+      expect(params['allowPrinting'], isTrue);
+      expect(params['language'], 'ru');
+      expect((nodes[1]! as Map<String, Object?>)['params'], <String, Object?>{
+        'input': '/docs/a.pdf',
+      });
+      expect(decoded['edges'], <Object?>[
+        <String, Object?>{'from': 'n1', 'to': 'n2'},
+      ]);
+
+      // Граф без секретов не переформатируется.
+      final simple = await buildProviderRows(
+        args: const <String, Object?>{'path': 'presets'},
+        database: db,
+        version: '1.2.3',
+      );
+      final simpleRows = simple['rows']! as List<Map<String, Object?>>;
+      expect(
+        simpleRows.firstWhere((item) => item['_id'] == 'pipe-1')['graph_json'],
+        '{"nodes":[],"edges":[]}',
+      );
+    });
+
+    test('presets: битый graph_json не раскрывает содержимое', () async {
+      await db.savePipeline(
+        id: 'pipe-broken',
+        name: 'Битый',
+        graphJson: '{"nodes":[{"params":{"password":"broken-secret"}}',
+      );
+      final presets = await buildProviderRows(
+        args: const <String, Object?>{'path': 'presets'},
+        database: db,
+        version: '1.2.3',
+      );
+      final rows = presets['rows']! as List<Map<String, Object?>>;
+      final row = rows.firstWhere((item) => item['_id'] == 'pipe-broken');
+      expect(row['graph_json'], '{}');
+      expect(row['graph_json'], isNot(contains('broken-secret')));
+    });
+
+    test('журнал аудита: PROVIDER accepted без query и содержимого', () async {
+      await buildProviderRows(
+        args: const <String, Object?>{'path': 'health'},
+        database: db,
+        version: '1.2.3',
+      );
+      await buildProviderRows(
+        args: const <String, Object?>{
+          'path': 'search',
+          'q': 'секретный договор',
+        },
+        database: db,
+        version: '1.2.3',
+      );
+      final audit = await db.recentAudit();
+      expect(audit, hasLength(2));
+      final operations = audit.map((entry) => entry.operation).toSet();
+      expect(operations, <String>{'provider.health', 'provider.search'});
+      for (final entry in audit) {
+        expect(entry.interfaceName, 'PROVIDER');
+        expect(entry.status, 'accepted');
+        expect(entry.paths, isEmpty);
+        expect(entry.client, isEmpty);
+        expect(entry.operation, isNot(contains('секретный')));
+      }
+    });
+
+    test('ContentProvider: ошибка БД не роняет запрос и логируется', () async {
+      final closedDb = AppDatabase.memory();
+      await closedDb.close();
+      final result = await buildProviderRows(
+        args: const <String, Object?>{'path': 'jobs'},
+        database: closedDb,
+        version: '1.2.3',
+      );
+      expect(result['rows'], isEmpty);
+    });
   });
 
   testWidgets(
@@ -630,6 +975,112 @@ void main() {
         await db.close();
         if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
       });
+    },
+  );
+
+  testWidgets(
+    'IntegrationBootstrap: FGS сериализует start/update/stop без гонок',
+    (tester) async {
+      final startGate = Completer<void>();
+      final harness = await _pumpForegroundHarness(
+        tester,
+        responder: (MethodCall call) async {
+          switch (call.method) {
+            case 'start':
+              await startGate.future;
+              return true;
+            case 'update':
+            case 'stop':
+              return true;
+            case 'takeOpenScanner':
+              return false;
+            default:
+              return true;
+          }
+        },
+      );
+      expect(harness.calls.where((c) => c.method == 'start'), isEmpty);
+
+      harness.queue.setState(busy: true, running: 1, pending: 2);
+      await _settleBootstrap(tester);
+      expect(harness.calls.where((c) => c.method == 'start'), hasLength(1));
+      expect(harness.calls.where((c) => c.method == 'update'), isEmpty);
+
+      // Желаемое состояние меняется, пока start ещё не завершился.
+      harness.queue.setState(busy: false);
+      harness.queue.setState(busy: true, running: 2, pending: 1);
+      await tester.pump();
+      expect(harness.calls.where((c) => c.method == 'stop'), isEmpty);
+      expect(harness.calls.where((c) => c.method == 'update'), isEmpty);
+
+      startGate.complete();
+      await _settleBootstrap(tester);
+      expect(harness.calls.where((c) => c.method == 'start'), hasLength(1));
+      final updates = harness.calls
+          .where((c) => c.method == 'update')
+          .toList(growable: false);
+      expect(updates, hasLength(1));
+      expect(updates.single.arguments, <String, Object?>{
+        'title': 'OmniForge',
+        'text': 'Выполняется задач: 2, в очереди: 1',
+      });
+
+      harness.queue.setState(busy: false);
+      await _settleBootstrap(tester);
+      expect(harness.calls.where((c) => c.method == 'stop'), hasLength(1));
+      final updateIndex = harness.calls.indexWhere((c) => c.method == 'update');
+      final stopIndex = harness.calls.indexWhere((c) => c.method == 'stop');
+      expect(updateIndex, greaterThanOrEqualTo(0));
+      expect(stopIndex, greaterThan(updateIndex));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _settleBootstrap(tester);
+      await harness.dispose(tester);
+    },
+  );
+
+  testWidgets(
+    'IntegrationBootstrap: dispose во время start дожидается и останавливает FGS',
+    (tester) async {
+      final startGate = Completer<void>();
+      final harness = await _pumpForegroundHarness(
+        tester,
+        responder: (MethodCall call) async {
+          switch (call.method) {
+            case 'start':
+              await startGate.future;
+              return true;
+            case 'update':
+            case 'stop':
+              return true;
+            case 'takeOpenScanner':
+              return false;
+            default:
+              return true;
+          }
+        },
+      );
+
+      harness.queue.setState(busy: true, running: 1);
+      await _settleBootstrap(tester);
+      expect(harness.calls.where((c) => c.method == 'start'), hasLength(1));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(harness.calls.where((c) => c.method == 'stop'), isEmpty);
+
+      startGate.complete();
+      await _settleBootstrap(tester);
+      await _settleBootstrap(tester);
+      final lifecycle = harness.calls
+          .map((c) => c.method)
+          .where(
+            (method) =>
+                method == 'start' || method == 'update' || method == 'stop',
+          )
+          .toList(growable: false);
+      expect(lifecycle, <String>['start', 'stop']);
+      await harness.dispose(tester);
     },
   );
 }

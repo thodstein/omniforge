@@ -438,6 +438,36 @@ void main() {
       skip: available ? false : skipReason,
     );
 
+    test('prepareSpeechWav: WAV 44.1 кГц → 16 кГц mono PCM', () async {
+      final dir = await testDir('speech_wav');
+      final prepared = File(p.join(dir.path, 'speech_16k.wav'));
+      final progress = <(double, String?)>[];
+      final result = await engine.prepareSpeechWav(
+        audioWav,
+        prepared,
+        onProgress: (fraction, stage) {
+          progress.add((fraction, stage));
+        },
+      );
+      expect(result.path, prepared.path);
+      expect(await prepared.exists(), isTrue);
+      expect(await prepared.length(), greaterThan(44));
+      final info = await engine.probeMedia(prepared);
+      expect(info.hasVideo, isFalse);
+      final audio = info.audioStream!;
+      expect(audio.codecName, 'pcm_s16le');
+      expect(audio.sampleRate, 16000);
+      expect(audio.channels, 1);
+      expect(info.duration!.inMilliseconds, inInclusiveRange(1300, 1700));
+      expect(progress, isNotEmpty);
+      expect(progress.first.$2, 'Подготовка аудио 16 кГц');
+      expect(progress.last, (1.0, 'Готово'));
+      expect(
+        dir.listSync().map((entity) => p.basename(entity.path)).toList(),
+        <String>['speech_16k.wav'],
+      );
+    }, skip: available ? false : skipReason);
+
     test('normalizeLoudness: видео с копированием видео и аудио mp3', () async {
       final dir = await testDir('loudness');
       final normVideo = File(p.join(dir.path, 'norm.mp4'));

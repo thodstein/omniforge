@@ -8,6 +8,9 @@ import '../../core/process/cancellation.dart';
 import '../../core/process/process_runner.dart';
 import '../base_engine.dart';
 import '../sidecar/sidecar_paths.dart';
+import 'whisper_audio_preparer.dart';
+
+export 'whisper_audio_preparer.dart';
 
 final RegExp _languagePattern = RegExp(r'^[a-z]{2,3}(-[a-z0-9]{2,8})?$');
 final RegExp _progressPattern = RegExp(
@@ -31,6 +34,7 @@ class WhisperOptions {
     this.outputTxt = false,
     this.outputSrt = false,
     this.outputVtt = false,
+    this.outputMd = false,
     this.modelPath,
     this.timeout = const Duration(minutes: 30),
   });
@@ -52,6 +56,9 @@ class WhisperOptions {
 
   /// Сохранить субтитры в `.vtt`.
   final bool outputVtt;
+
+  /// Сохранить расшифровку в Markdown (`.md` с заголовком и текстом).
+  final bool outputMd;
 
   /// Переопределение пути к GGML-модели Whisper.
   final String? modelPath;
@@ -123,6 +130,7 @@ class WhisperResult {
     this.txtFile,
     this.srtFile,
     this.vttFile,
+    this.mdFile,
     this.language,
     this.duration,
   });
@@ -142,6 +150,9 @@ class WhisperResult {
   /// Сохранённые субтитры `.vtt` (если запрошены).
   final File? vttFile;
 
+  /// Сохранённый Markdown `.md` (если запрошен).
+  final File? mdFile;
+
   /// Язык (определённый или заданный).
   final String? language;
 
@@ -155,10 +166,15 @@ class WhisperResult {
 /// Все процессы запускаются только через [ProcessRunner] с неблокирующим
 /// чтением вывода, таймаутом и отменой. Временные файлы создаются в
 /// изолированном подкаталоге и удаляются в `finally`; запрошенные `.txt`/
-/// `.srt`/`.vtt` копируются в [workDir] (если задан) или рядом с аудиофайлом
-/// без перезаписи существующих файлов.
+/// `.srt`/`.vtt`/`.md` копируются в [workDir] (если задан) или рядом с
+/// аудиофайлом без перезаписи существующих файлов. Перед распознаванием может
+/// выполняться подготовка аудио (16 кГц mono PCM WAV) через [audioPreparer].
 class WhisperEngine implements ProcessingEngineAdapter {
-  WhisperEngine({required this.paths, this.runner = const ProcessRunner()});
+  WhisperEngine({
+    required this.paths,
+    this.runner = const ProcessRunner(),
+    this.audioPreparer,
+  });
 
   static const String engineId = 'whisper';
   static const String executableName = 'whisper-cli.exe';
@@ -168,6 +184,13 @@ class WhisperEngine implements ProcessingEngineAdapter {
 
   final SidecarPaths paths;
   final ProcessRunner runner;
+
+  /// Опциональная подготовка аудио (обычно FFmpeg → 16 кГц mono PCM WAV).
+  ///
+  /// В production передаётся из `whisperEngineProvider`
+  /// ([buildWhisperAudioPreparer]); если `null`, исходный файл передаётся в
+  /// `whisper-cli` как есть.
+  final WhisperAudioPreparer? audioPreparer;
 
   @override
   String get id => engineId;
@@ -193,6 +216,77 @@ class WhisperEngine implements ProcessingEngineAdapter {
     final env = Platform.environment[modelEnvVar]?.trim();
     if (env != null && env.isNotEmpty) return env;
     return defaultModelPath;
+  }
+
+  /// Разрешает значение `modelPath`/`model` из задания/API в файл модели.
+  ///
+  /// Поддерживаются:
+  /// * путь к файлу модели (абсолютный или относительный с разделителями);
+  /// * имя модели (`small`, `medium`, `small-q5_1`, ...) — ищется в
+  ///   `paths.modelsDir/whisper/`: `ggml-<model>.bin`, затем
+  ///   `ggml-<model>-q5_1.bin`;
+  /// * имя файла без пути (`ggml-small-q5_1.bin`) — ищется там же.
+  ///
+  /// При отсутствии файла бросает [EngineException] с русским сообщением.
+  File resolveModelSelection(String raw) {
+    final value = raw.trim();
+    if (value.isEmpty) {
+      throw const EngineException(
+        'Не указан путь или имя модели Whisper (modelPath/model).',
+      );
+    }
+    final looksLikePath =
+        p.isAbsolute(value) ||
+        value.contains('/') ||
+        value.contains(r'\') ||
+        value.contains(':');
+    if (looksLikePath) {
+      final explicit = File(value);
+      if (!explicit.existsSync()) {
+        throw EngineException(
+          'Файл модели Whisper не найден: ${explicit.path}. '
+          'Укажите существующий файл модели или имя small/medium.',
+        );
+      }
+      return explicit;
+    }
+    final whisperDir = Directory(p.join(paths.modelsDir.path, 'whisper'));
+    final lower = value.toLowerCase();
+    final candidates = <String>[];
+    if (lower.endsWith('.bin')) {
+      candidates.add(value);
+    } else {
+      final stem = lower.startsWith('ggml-') ? value : 'ggml-$value';
+      candidates.add('$stem.bin');
+      if (!RegExp(r'-(q\d_\d|f16|f32)$', caseSensitive: false).hasMatch(stem)) {
+        candidates.add('$stem-q5_1.bin');
+      }
+    }
+    for (final name in candidates) {
+      final candidate = File(p.join(whisperDir.path, name));
+      if (candidate.existsSync()) return candidate;
+    }
+    throw EngineException(
+      'Модель Whisper «$value» не найдена в ${whisperDir.path} '
+      '(ожидались ${candidates.join(' или ')}).',
+    );
+  }
+
+  /// Формирует Markdown-расшифровку: заголовок с именем аудио и текст.
+  static String buildMarkdownTranscript({
+    required String title,
+    required String text,
+  }) {
+    final normalizedTitle = title.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    final heading = normalizedTitle.isEmpty
+        ? 'Расшифровка аудио'
+        : 'Расшифровка: $normalizedTitle';
+    final body = text.replaceAll('\r\n', '\n').trim();
+    final buffer = StringBuffer('# $heading\n');
+    if (body.isNotEmpty) {
+      buffer.write('\n$body\n');
+    }
+    return buffer.toString();
   }
 
   bool get isInstalled =>
@@ -407,9 +501,12 @@ class WhisperEngine implements ProcessingEngineAdapter {
   ///
   /// [workDir] — каталог для рабочих файлов и запрошенных результатов
   /// (движок создаёт внутри временный подкаталог и удаляет его в `finally`);
-  /// если [workDir] не задан, запрошенные `.txt`/`.srt`/`.vtt` сохраняются
-  /// рядом с [audio] с уникальными именами (без перезаписи). [onProgress]
-  /// получает долю 0..1 и стадию; [onLine] — строки вывода процесса.
+  /// если [workDir] не задан, запрошенные `.txt`/`.srt`/`.vtt`/`.md`
+  /// сохраняются рядом с [audio] с уникальными именами (без перезаписи).
+  /// Перед запуском `whisper-cli` при наличии [audioPreparer] выполняется
+  /// подготовка аудио (обычно 16 кГц mono PCM WAV через FFmpeg) во временном
+  /// каталоге запуска. [onProgress] получает долю 0..1 и стадию; [onLine] —
+  /// строки вывода процесса.
   Future<WhisperResult> transcribe(
     File audio, {
     WhisperOptions options = const WhisperOptions(),
@@ -474,8 +571,28 @@ class WhisperEngine implements ProcessingEngineAdapter {
     }
 
     try {
+      var transcribeAudio = audio;
+      final prepare = audioPreparer;
+      if (prepare != null) {
+        report(0.0, 'Подготовка аудио 16 кГц');
+        final prepared = await prepare(audio, tempDir, cancel);
+        cancel?.throwIfCancelled();
+        if (!await prepared.exists()) {
+          throw EngineException(
+            'Подготовленный аудиофайл Whisper не найден: ${prepared.path}',
+          );
+        }
+        final preparedLength = await prepared.length();
+        if (preparedLength <= 44) {
+          throw EngineException(
+            'Подготовленный WAV для Whisper пуст или повреждён: '
+            '${p.basename(prepared.path)} ($preparedLength Б).',
+          );
+        }
+        transcribeAudio = prepared;
+      }
       final arguments = buildArguments(
-        audio: audio,
+        audio: transcribeAudio,
         options: options,
         modelPath: modelPath,
         outputPrefix: outputPrefix,
@@ -541,6 +658,7 @@ class WhisperEngine implements ProcessingEngineAdapter {
       File? txtFile;
       File? srtFile;
       File? vttFile;
+      File? mdFile;
       if (options.outputTxt) {
         txtFile = await _copyResult(txtSource, destDir, audio, 'txt');
       }
@@ -554,6 +672,17 @@ class WhisperEngine implements ProcessingEngineAdapter {
         }
         vttFile = await _copyResult(vttSource, destDir, audio, 'vtt');
       }
+      if (options.outputMd) {
+        final mdSource = File('$outputPrefix.md');
+        await _writeText(
+          mdSource,
+          buildMarkdownTranscript(
+            title: p.basenameWithoutExtension(audio.path),
+            text: text,
+          ),
+        );
+        mdFile = await _copyResult(mdSource, destDir, audio, 'md');
+      }
       final language = options.normalizedLanguage == 'auto'
           ? (detectedLanguage ?? 'auto')
           : options.normalizedLanguage;
@@ -564,6 +693,7 @@ class WhisperEngine implements ProcessingEngineAdapter {
         txtFile: txtFile,
         srtFile: srtFile,
         vttFile: vttFile,
+        mdFile: mdFile,
         language: language,
         duration: result.duration,
       );
@@ -601,6 +731,7 @@ class WhisperEngine implements ProcessingEngineAdapter {
           _optionBool(raw['srt']) ?? _optionBool(raw['outputSrt']) ?? true,
       outputVtt:
           _optionBool(raw['vtt']) ?? _optionBool(raw['outputVtt']) ?? false,
+      outputMd: _optionBool(raw['md']) ?? _optionBool(raw['outputMd']) ?? false,
       modelPath: _optionString(raw['modelPath']),
       timeout: _optionDuration(raw['timeout']) ?? request.timeout,
     );
@@ -632,6 +763,7 @@ class WhisperEngine implements ProcessingEngineAdapter {
       if (result.txtFile != null) result.txtFile!.path,
       if (result.srtFile != null) result.srtFile!.path,
       if (result.vttFile != null) result.vttFile!.path,
+      if (result.mdFile != null) result.mdFile!.path,
     ];
     return EngineResult(
       exitCode: 0,
@@ -715,6 +847,17 @@ Future<String> _readText(File file) async {
   } on FormatException catch (error) {
     throw EngineException(
       'Файл Whisper «${file.path}» не является корректным UTF-8: ${error.message}',
+      cause: error,
+    );
+  }
+}
+
+Future<void> _writeText(File file, String content) async {
+  try {
+    await file.writeAsString(content, flush: true);
+  } on FileSystemException catch (error) {
+    throw EngineException(
+      'Не удалось записать файл Whisper «${file.path}»: ${error.message}',
       cause: error,
     );
   }

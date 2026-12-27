@@ -360,6 +360,7 @@ const Map<String, String> kStringsEn = <String, String>{
   'pdf.action.qrSplit': 'Split by QR',
   'pdf.action.qrSheets': 'Create QR sheets',
   'pdf.action.repair': 'Repair PDF',
+  'pdf.action.extract': 'Extract',
   'pdf.action.linearize': 'Linearize PDF',
 
   // PDF Studio: tools
@@ -400,6 +401,15 @@ const Map<String, String> kStringsEn = <String, String>{
       'Split scan batches by QR sheets and generate separator sheets',
   'pdf.tool.repair': 'Repair',
   'pdf.tool.repair.desc': 'Rebuild XRef of damaged PDF and linearize',
+  'pdf.tool.extract': 'Extract data',
+  'pdf.tool.extract.desc': 'Bulk extraction of text (TXT + Markdown), tables (CSV), images and attachments',
+  'pdf.extract.parts': 'What to extract',
+  'pdf.extract.part.text': 'Text (TXT + MD)',
+  'pdf.extract.part.tables': 'Tables (CSV)',
+  'pdf.extract.part.images': 'Images',
+  'pdf.extract.part.attachments': 'Attachments',
+  'pdf.extract.hint': 'Text and tables use the PDF engine; images (mutool) and attachments (qpdf) are available on Windows. Existing files are never overwritten.',
+  'pdf.extract.emptyParts': 'Select at least one part to extract.',
 
   // PDF Studio: split
   'pdf.split.mode': 'Split mode',
@@ -810,6 +820,7 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.converter.email': 'Email converter (Dart)',
   'convert.converter.vcard': 'vCard converter (Dart)',
   'convert.converter.ics': 'Calendar converter (Dart)',
+  'convert.converter.pdf-text': 'PDF engine (MuPDF/PDFBox)',
   'convert.converter.unknown': 'Unknown converter',
   'convert.mode.convert': 'Convert',
   'convert.mode.convert.desc': 'Universal conversion via the format registry: LibreOffice, Pandoc, DjVuLibre, FFmpeg and Dart converters',
@@ -825,12 +836,10 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.mode.mailMerge': 'Mail merge',
   'convert.mode.mailMerge.desc':
       'Generate documents from a DOCX template using rows of an XLSX table',
-  'convert.mode.xlsxDiff': 'XLSX diff',
-  'convert.mode.xlsxDiff.desc':
-      'Cell-by-cell comparison of two workbooks with XLSX and CSV reports',
-  'convert.mode.xlsxMerge': 'XLSX merge',
-  'convert.mode.xlsxMerge.desc':
-      'Merge several workbooks: append rows, separate sheets or replace',
+  'convert.mode.xlsxDiff': 'Table diff',
+  'convert.mode.xlsxDiff.desc': 'Cell-by-cell comparison of two tables (XLSX, CSV, TSV) with XLSX and CSV reports',
+  'convert.mode.xlsxMerge': 'Table merge',
+  'convert.mode.xlsxMerge.desc': 'Merge several tables (XLSX, CSV, TSV): append rows, separate sheets or replace',
   'convert.filesHint.convert': 'Files of supported formats (docx, xlsx, pdf, md, epub, fb2, djvu, json, csv, eml, vcf, etc.)',
   'convert.filesHint.mail': 'EML or MSG message files',
   'convert.filesHint.comm': 'VCF contact or ICS calendar files',
@@ -840,8 +849,8 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.filesHint.mailMerge':
       'Exactly two files: a .docx template and an .xlsx data table',
   'convert.filesHint.xlsxDiff':
-      'Exactly two .xlsx files: the first is “before”, the second is “after”',
-  'convert.filesHint.xlsxMerge': 'Two or more .xlsx files',
+      'Exactly two files: .xlsx, .csv or .tsv (before and after)',
+  'convert.filesHint.xlsxMerge': 'Two or more files: .xlsx, .csv or .tsv',
   'convert.target': 'Target format',
   'convert.noCommonTargets': 'No common target formats',
   'convert.noCommonTargetsHint':
@@ -904,15 +913,17 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.mailMerge.hint': 'Placeholders {{Column}} or {Column}; the first XLSX row contains headers.',
   'convert.mailMerge.needTwo': 'Exactly two files are required: a .docx template and an .xlsx data table',
   'convert.action.mailMerge': 'Build documents',
-  'convert.xlsxDiff.hint': 'Exactly two .xlsx files are required: the first is “before”, the second is “after”. The report is saved as XLSX and CSV.',
-  'convert.xlsxDiff.needTwo': 'Exactly two .xlsx files are required',
+  'convert.xlsxDiff.hint': 'Exactly two .xlsx/.csv/.tsv files are required: the first is “before”, the second is “after”. The report is saved as XLSX and CSV.',
+  'convert.xlsxDiff.needTwo':
+      'Exactly two .xlsx, .csv or .tsv files are required',
   'convert.action.xlsxDiff': 'Compare workbooks',
   'convert.xlsxMerge.strategy': 'Merge strategy',
   'convert.xlsxMerge.strategy.appendRows': 'Append rows',
   'convert.xlsxMerge.strategy.separateSheets': 'Separate sheets',
   'convert.xlsxMerge.strategy.replace': 'Replace sheets',
-  'convert.xlsxMerge.hint': 'At least two .xlsx files are required; sheets are matched by name and rows by column headers.',
-  'convert.xlsxMerge.needTwo': 'At least two .xlsx files are required',
+  'convert.xlsxMerge.hint': 'At least two .xlsx/.csv/.tsv files are required; sheets are matched by name and rows by column headers.',
+  'convert.xlsxMerge.needTwo':
+      'At least two .xlsx, .csv or .tsv files are required',
   'convert.action.xlsxMerge': 'Merge workbooks',
 
   // Media
@@ -1204,6 +1215,7 @@ const Map<String, String> kStringsEn = <String, String>{
   'pipelines.editor.paramInvalidNumber': 'Enter a number',
   'pipelines.editor.paramRange': 'Range: {min}…{max}',
   'pipelines.editor.paramRequired': 'required',
+  'pipelines.editor.paramSecret': 'secret parameter: the value is hidden and is not included in /presets or profile export',
   'pipelines.editor.nodeParamsCount': 'Parameters: {count}',
   'pipelines.editor.noParams': 'This operation has no configurable parameters.',
   'pipelines.editor.addNodeTitle': 'New node',
@@ -1360,6 +1372,19 @@ const Map<String, String> kStringsEn = <String, String>{
   'settings.api.actionError': 'Failed to apply API settings: {error}',
   'settings.api.loadError': 'Failed to load API settings: {error}',
   'settings.api.busy': 'Applying settings:',
+  'settings.api.allowedTitle': 'Allowed directories (allowlist)',
+  'settings.api.allowedHint': 'File requests to the local API (OCR, conversion, pipelines, diff, redaction, transcription, mail-merge, signature verification, LAN Drop) can read files and write results only inside these directories. Paths are canonicalized, including symbolic links.',
+  'settings.api.allowedEmpty': 'No allowed directories added',
+  'settings.api.allowedEmptyWarning': 'Warning: without allowed directories any file request to the API is rejected with 403 path_not_allowed. Add at least one directory.',
+  'settings.api.allowedAdd': 'Add directory',
+  'settings.api.allowedRemove': 'Remove directory',
+  'settings.api.allowedSave': 'Save and apply',
+  'settings.api.allowedSaved': 'Allowed directories saved',
+  'settings.api.allowedPickTitle': 'Choose an allowed directory',
+  'settings.api.allowedSchemeError':
+      'Only local directories (file scheme) are supported.',
+  'settings.api.allowedPickError': 'Failed to pick directory: {error}',
+  'settings.api.allowedDuplicate': 'Directory is already in the list',
 
   // Safe preview
   'preview.title': 'Safe preview',

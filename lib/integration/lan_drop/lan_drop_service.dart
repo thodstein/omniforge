@@ -159,6 +159,7 @@ class LanDropService {
   HttpServer? _server;
   StreamSubscription<HttpRequest>? _serverSubscription;
   Future<HttpServer>? _startFuture;
+  int _epoch = 0;
   final Map<String, LanDropSession> _sessions = <String, LanDropSession>{};
   final Map<String, Timer> _cleanupTimers = <String, Timer>{};
   final Random _random = Random.secure();
@@ -193,8 +194,8 @@ class LanDropService {
         'Срок действия ссылки должен быть больше нуля.',
       );
     }
-    final limit = maxDownloads ?? defaultMaxDownloads;
-    if (limit < 1) {
+    final requestedLimit = maxDownloads ?? defaultMaxDownloads;
+    if (requestedLimit < 1) {
       throw const LanDropException(
         'Лимит скачиваний должен быть не меньше одного.',
       );
@@ -230,8 +231,18 @@ class LanDropService {
       fileInfos.add(LanDropFile(name: name, size: size));
       sources.add(file);
     }
+    // Для набора файлов каждый файл скачивается отдельной ссылкой; если лимит
+    // не задан явно, он не должен быть меньше числа файлов.
+    final limit =
+        maxDownloads ??
+        (defaultMaxDownloads < fileInfos.length
+            ? fileInfos.length
+            : defaultMaxDownloads);
 
     final server = await _ensureStarted();
+    if (!identical(_server, server)) {
+      throw const LanDropException('Сервер LAN Drop остановлен.');
+    }
     final hosts = await _resolveHosts();
     final actualPort = server.port;
     final token = _generateToken(32);
@@ -279,6 +290,15 @@ class LanDropService {
   /// После [stop] сервис можно использовать снова: следующий [shareFiles]
   /// лениво поднимет сервер заново.
   Future<void> stop() async {
+    _epoch++;
+    final pendingStart = _startFuture;
+    if (pendingStart != null) {
+      try {
+        await pendingStart;
+      } on Object {
+        // Запуск уже отменён/не удался — ниже всё равно чистим состояние.
+      }
+    }
     try {
       await _serverSubscription?.cancel();
     } on Object catch (error) {
@@ -356,6 +376,7 @@ class LanDropService {
   }
 
   Future<HttpServer> _startServer() async {
+    final epoch = _epoch;
     final HttpServer server;
     try {
       server = await HttpServer.bind(bindAddress, port);
@@ -370,6 +391,14 @@ class LanDropService {
         'Не удалось запустить локальный сервер LAN Drop: $error',
         cause: error,
       );
+    }
+    if (epoch != _epoch) {
+      try {
+        await server.close(force: true);
+      } on Object {
+        // Сервер остановлен во время bind — закрываем безшумно.
+      }
+      throw const LanDropException('Сервер LAN Drop остановлен.');
     }
     _server = server;
     _serverSubscription = server.listen(

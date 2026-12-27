@@ -1031,6 +1031,60 @@ class FfmpegMediaEngine implements MediaEngine {
     return target;
   }
 
+  /* ------------------------------------------------------- prepareSpeechWav */
+
+  /// Готовит аудио для `whisper.cpp`: перекодирует в PCM WAV 16 кГц mono
+  /// (`-vn -ac 1 -ar 16000 -c:a pcm_s16le`) во временный файл рядом с [target]
+  /// и атомарно переносит результат.
+  ///
+  /// Требует аудиодорожку во входном файле. Результат проверяется на
+  /// существование и размер больше заголовка WAV (44 байта); при ошибке
+  /// временные файлы удаляются.
+  Future<File> prepareSpeechWav(
+    File source,
+    File target, {
+    CancellationToken? cancel,
+    void Function(double fraction, String? stage)? onProgress,
+  }) async {
+    _ensureInstalled();
+    cancel?.throwIfCancelled();
+    await _ensureSource(source);
+    _ensureDistinct(source, target);
+    final probe = await probeMedia(source, cancel: cancel);
+    if (!probe.hasAudio) {
+      throw const EngineException(
+        'В исходном файле нет аудиодорожки для подготовки речи.',
+      );
+    }
+    await _runToStaged(
+      target: target,
+      stage: 'Подготовка аудио 16 кГц',
+      cancel: cancel,
+      duration: probe.duration,
+      onProgress: onProgress,
+      argsBuilder: (stagedPath) =>
+          buildSpeechWavArgs(source: source, outputPath: stagedPath),
+    );
+    if (!await target.exists()) {
+      throw EngineException(
+        'FFmpeg не создал WAV для Whisper: ${p.basename(target.path)}.',
+      );
+    }
+    final length = await target.length();
+    if (length <= 44) {
+      try {
+        await target.delete();
+      } on FileSystemException catch (error) {
+        AppLogger.debug('media', 'Не удалось удалить пустой WAV: $error');
+      }
+      throw EngineException(
+        'FFmpeg создал пустой или повреждённый WAV для Whisper: '
+        '${p.basename(target.path)} ($length Б).',
+      );
+    }
+    return target;
+  }
+
   /* -------------------------------------------------------------- execute */
 
   File _requireInput(List<File> inputs, String operation) {

@@ -92,5 +92,37 @@ void main() {
         throwsA(isA<ArgumentError>()),
       );
     });
+
+    test('fromCustomPatterns: regex-совпадения, объединение пересечений', () {
+      final structured = _doc(<PdfTextLine>[
+        const PdfTextLine(
+          pageIndex: 0,
+          text: 'ABC-123 и 45678',
+          x: 10,
+          y: 20,
+          width: 120,
+          height: 10,
+        ),
+      ]);
+      final plan = PdfRedactionPlanner.fromCustomPatterns(structured, <RegExp>[
+        RegExp(r'[A-Z]{3}-\d{3}'),
+        RegExp(r'ABC-\d+'),
+        RegExp(r'\d{5}'),
+      ]);
+      // Пересекающиеся диапазоны ABC-123 объединяются; 45678 — отдельно.
+      expect(plan.regions, hasLength(2));
+      expect(plan.matches, isEmpty);
+      expect(plan.regions.every((r) => r.label == 'custom'), isTrue);
+      final again = PdfRedactionPlanner.fromCustomPatterns(structured, <RegExp>[
+        RegExp('нет-совпадений'),
+      ]);
+      expect(again.isEmpty, isTrue);
+      expect(
+        () => PdfRedactionPlanner.fromCustomPatterns(structured, <RegExp>[
+          RegExp('x'),
+        ], padding: -1),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
   });
 }

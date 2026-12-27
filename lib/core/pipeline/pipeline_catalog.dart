@@ -6,6 +6,8 @@
 /// параметры — ключам `input`, которые эти обработчики читают.
 library;
 
+import 'dart:convert';
+
 /// Канонические типы узлов графа пайплайна.
 abstract final class PipelineNodeTypes {
   static const String input = 'input';
@@ -66,6 +68,7 @@ class PipelineParamSpec {
     this.defaultValue,
     this.options = const <PipelineParamOption>[],
     this.required = false,
+    this.secret = false,
     this.min,
     this.max,
   });
@@ -88,6 +91,10 @@ class PipelineParamSpec {
 
   /// Параметр обязателен для запуска узла.
   final bool required;
+
+  /// Секретный параметр (пароль): значение скрывается в UI, не попадает в
+  /// `/api/v1/presets` и экспорт профиля.
+  final bool secret;
 
   /// Минимум/максимум для числовых параметров (включительно).
   final num? min;
@@ -679,12 +686,14 @@ abstract final class PipelineCatalog {
           key: 'userPassword',
           label: 'Пароль пользователя',
           kind: PipelineParamKind.string,
+          secret: true,
           description: 'Пароль для открытия документа.',
         ),
         PipelineParamSpec(
           key: 'ownerPassword',
           label: 'Пароль владельца',
           kind: PipelineParamKind.string,
+          secret: true,
         ),
         PipelineParamSpec(
           key: 'print',
@@ -761,6 +770,7 @@ abstract final class PipelineCatalog {
           key: 'password',
           label: 'Пароль архива',
           kind: PipelineParamKind.string,
+          secret: true,
           description: 'Для ZIP используется AES-256.',
         ),
         PipelineParamSpec(
@@ -790,6 +800,7 @@ abstract final class PipelineCatalog {
           key: 'password',
           label: 'Пароль архива',
           kind: PipelineParamKind.string,
+          secret: true,
         ),
       ],
     ),
@@ -1165,7 +1176,110 @@ abstract final class PipelineCatalog {
         .where((spec) => spec.nodeType == nodeType)
         .toList(growable: false);
   }
+
+  static const Set<String> _fallbackSecretParamKeys = <String>{
+    'password',
+    'userPassword',
+    'ownerPassword',
+    'passwd',
+    'pin',
+  };
+
+  /// Возвращает копию графа, в которой значения секретных параметров
+  /// (`secret: true`) заменены на пустую строку. Исходный граф не меняется.
+  ///
+  /// Используется для выдачи `/api/v1/presets` и экспорта профиля, чтобы
+  /// пароли пайплайнов не попадали во внешние списки и файлы.
+  static Map<String, Object?> redactSecretParamsInGraph(
+    Map<String, Object?> graph,
+  ) {
+    return _redactSecretParamsGraph(graph).graph;
+  }
+
+  /// То же, что [redactSecretParamsInGraph], для JSON-строки `graph_json`.
+  ///
+  /// Если в графе нет секретных параметров (или JSON не является объектом),
+  /// возвращается исходная строка без изменений.
+  static String redactSecretParamsInGraphJson(String graphJson) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(graphJson);
+    } on FormatException {
+      return graphJson;
+    }
+    if (decoded is! Map) return graphJson;
+    final graph = <String, Object?>{
+      for (final entry in decoded.entries) '${entry.key}': entry.value,
+    };
+    final redacted = _redactSecretParamsGraph(graph);
+    if (!redacted.changed) return graphJson;
+    return jsonEncode(redacted.graph);
+  }
+
+  static ({Map<String, Object?> graph, bool changed}) _redactSecretParamsGraph(
+    Map<String, Object?> graph,
+  ) {
+    final rawNodes = graph['nodes'];
+    if (rawNodes is! List) {
+      return (graph: Map<String, Object?>.of(graph), changed: false);
+    }
+    var changed = false;
+    final nodes = <Object?>[];
+    for (final rawNode in rawNodes) {
+      if (rawNode is! Map) {
+        nodes.add(rawNode);
+        continue;
+      }
+      final node = <String, Object?>{
+        for (final entry in rawNode.entries) '${entry.key}': entry.value,
+      };
+      final operationId = node['operation'];
+      final operation = operationId is String
+          ? PipelineCatalog.operationById(operationId)
+          : null;
+      final secretKeys = <String>{
+        ..._fallbackSecretParamKeys,
+        if (operation != null)
+          for (final spec in operation.params)
+            if (spec.secret) spec.key,
+      };
+      final rawParams = node['params'];
+      if (rawParams is Map) {
+        final params = <String, Object?>{};
+        for (final entry in rawParams.entries) {
+          final key = '${entry.key}';
+          final value = entry.value;
+          if (secretKeys.contains(key) && value != null) {
+            final text = '$value';
+            if (text.isNotEmpty) {
+              params[key] = '';
+              changed = true;
+            } else {
+              params[key] = value;
+            }
+          } else {
+            params[key] = value;
+          }
+        }
+        node['params'] = params;
+      }
+      nodes.add(node);
+    }
+    final result = Map<String, Object?>.of(graph);
+    result['nodes'] = nodes;
+    return (graph: result, changed: changed);
+  }
 }
+
+/// Безопасная копия графа без значений секретных параметров
+/// (см. [PipelineCatalog.redactSecretParamsInGraph]).
+Map<String, Object?> redactSecretParamsInGraph(Map<String, Object?> graph) =>
+    PipelineCatalog.redactSecretParamsInGraph(graph);
+
+/// Безопасная `graph_json` без значений секретных параметров
+/// (см. [PipelineCatalog.redactSecretParamsInGraphJson]).
+String redactSecretParamsInGraphJson(String graphJson) =>
+    PipelineCatalog.redactSecretParamsInGraphJson(graphJson);
 
 /* ------------------------------------------------------------- параметры */
 
@@ -1257,6 +1371,7 @@ const PipelineParamSpec _pdfSourcePasswordParam = PipelineParamSpec(
   key: 'password',
   label: 'Пароль PDF',
   kind: PipelineParamKind.string,
+  secret: true,
   description: 'Пароль исходного PDF, если он зашифрован.',
 );
 

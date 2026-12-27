@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:path/path.dart' as p;
 
 import '../logging/app_logger.dart';
+import '../pipeline/pipeline_catalog.dart';
 import '../storage/app_database.dart';
 
 /// Ошибка чтения, проверки или записи файла профиля `.omniforge-config.json`.
@@ -68,6 +69,15 @@ abstract final class ProfileCodec {
     'credential',
     'salt',
     'hash',
+  ];
+
+  /// Префиксы настроек, влияющих на безопасность или сеть: при импорте
+  /// профиля пропускаются с предупреждением.
+  static const List<String> _blockedImportPrefixes = <String>[
+    'api.',
+    'integration.',
+    'security.',
+    'update.',
   ];
 
   static const Set<String> _topLevelFields = <String>{
@@ -144,6 +154,16 @@ abstract final class ProfileCodec {
   static bool _isEncryptedSettingValue(String value) =>
       value.startsWith('ENC:');
 
+  /// Ключ настройки влияет на безопасность/сеть и не импортируется из
+  /// файла профиля.
+  static bool isBlockedImportSettingKey(String key) {
+    final lower = key.trim().toLowerCase();
+    for (final prefix in _blockedImportPrefixes) {
+      if (lower.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   /// Экспортирует текущее состояние БД в JSON-объект профиля.
   ///
   /// [extraSettingsWhitelist] позволяет явно включить в экспорт отдельные
@@ -186,7 +206,9 @@ abstract final class ProfileCodec {
             'name': pipeline.name,
             'description': pipeline.description,
             'version': pipeline.version,
-            'graph_json': pipeline.graphJson,
+            'graph_json': PipelineCatalog.redactSecretParamsInGraphJson(
+              pipeline.graphJson,
+            ),
             'is_favorite': pipeline.isFavorite,
             'created_at': pipeline.createdAt,
             'updated_at': pipeline.updatedAt,
@@ -312,88 +334,92 @@ abstract final class ProfileCodec {
       );
     }
 
-    final warnings = <String>[];
-    for (final key in profile.keys) {
-      if (!_topLevelFields.contains(key)) {
-        warnings.add('Неизвестное поле профиля «$key» проигнорировано.');
+    // Все записи импорта выполняются одной транзакцией: ошибка в любой
+    // секции (например, watch_folders не массив) откатывает изменения целиком.
+    return database.transaction(() async {
+      final warnings = <String>[];
+      for (final key in profile.keys) {
+        if (!_topLevelFields.contains(key)) {
+          warnings.add('Неизвестное поле профиля «$key» проигнорировано.');
+        }
       }
-    }
 
-    var settingsImported = 0;
-    if (_hasField(profile, const <String>['settings'])) {
-      settingsImported = await _importSettings(
-        database,
-        _field(profile, const <String>['settings']),
-        warnings,
-        overwriteExisting: overwriteExisting,
-      );
-    }
-
-    var pipelinesImported = 0;
-    if (_hasField(profile, const <String>['pipelines'])) {
-      final rawPipelines = _field(profile, const <String>['pipelines']);
-      if (rawPipelines is! List) {
-        throw const ProfileCodecException(
-          'Поле pipelines должно быть списком.',
+      var settingsImported = 0;
+      if (_hasField(profile, const <String>['settings'])) {
+        settingsImported = await _importSettings(
+          database,
+          _field(profile, const <String>['settings']),
+          warnings,
+          overwriteExisting: overwriteExisting,
         );
       }
-      pipelinesImported = await _importPipelines(
-        database,
-        rawPipelines,
-        warnings,
-        overwriteExisting: overwriteExisting,
-      );
-    }
 
-    var compressionProfilesImported = 0;
-    if (_hasField(profile, const <String>[
-      'compression_profiles',
-      'compressionProfiles',
-    ])) {
-      final rawProfiles = _field(profile, const <String>[
+      var pipelinesImported = 0;
+      if (_hasField(profile, const <String>['pipelines'])) {
+        final rawPipelines = _field(profile, const <String>['pipelines']);
+        if (rawPipelines is! List) {
+          throw const ProfileCodecException(
+            'Поле pipelines должно быть списком.',
+          );
+        }
+        pipelinesImported = await _importPipelines(
+          database,
+          rawPipelines,
+          warnings,
+          overwriteExisting: overwriteExisting,
+        );
+      }
+
+      var compressionProfilesImported = 0;
+      if (_hasField(profile, const <String>[
         'compression_profiles',
         'compressionProfiles',
-      ]);
-      if (rawProfiles is! List) {
-        throw const ProfileCodecException(
-          'Поле compression_profiles должно быть списком.',
+      ])) {
+        final rawProfiles = _field(profile, const <String>[
+          'compression_profiles',
+          'compressionProfiles',
+        ]);
+        if (rawProfiles is! List) {
+          throw const ProfileCodecException(
+            'Поле compression_profiles должно быть списком.',
+          );
+        }
+        compressionProfilesImported = await _importCompressionProfiles(
+          database,
+          rawProfiles,
+          warnings,
+          overwriteExisting: overwriteExisting,
         );
       }
-      compressionProfilesImported = await _importCompressionProfiles(
-        database,
-        rawProfiles,
-        warnings,
-        overwriteExisting: overwriteExisting,
-      );
-    }
 
-    var watchFoldersImported = 0;
-    if (_hasField(profile, const <String>['watch_folders', 'watchFolders'])) {
-      final rawWatchFolders = _field(profile, const <String>[
-        'watch_folders',
-        'watchFolders',
-      ]);
-      if (rawWatchFolders is! List) {
-        throw const ProfileCodecException(
-          'Поле watch_folders должно быть списком.',
+      var watchFoldersImported = 0;
+      if (_hasField(profile, const <String>['watch_folders', 'watchFolders'])) {
+        final rawWatchFolders = _field(profile, const <String>[
+          'watch_folders',
+          'watchFolders',
+        ]);
+        if (rawWatchFolders is! List) {
+          throw const ProfileCodecException(
+            'Поле watch_folders должно быть списком.',
+          );
+        }
+        watchFoldersImported = await _importWatchFolders(
+          database,
+          rawWatchFolders,
+          warnings,
+          overwriteExisting: overwriteExisting,
         );
       }
-      watchFoldersImported = await _importWatchFolders(
-        database,
-        rawWatchFolders,
-        warnings,
-        overwriteExisting: overwriteExisting,
-      );
-    }
 
-    return ProfileImportResult(
-      settingsImported: settingsImported,
-      pipelinesImported: pipelinesImported,
-      compressionProfilesImported: compressionProfilesImported,
-      watchFoldersImported: watchFoldersImported,
-      warnings: List<String>.unmodifiable(warnings),
-      profile: profile,
-    );
+      return ProfileImportResult(
+        settingsImported: settingsImported,
+        pipelinesImported: pipelinesImported,
+        compressionProfilesImported: compressionProfilesImported,
+        watchFoldersImported: watchFoldersImported,
+        warnings: List<String>.unmodifiable(warnings),
+        profile: profile,
+      );
+    });
   }
 
   /// Импортирует профиль из байтов UTF-8 (допустим BOM).
@@ -493,6 +519,12 @@ abstract final class ProfileCodec {
       }
       if (isSensitiveSettingKey(key)) {
         warnings.add('Настройка «$key» пропущена: ключ относится к секретам.');
+        continue;
+      }
+      if (isBlockedImportSettingKey(key)) {
+        warnings.add(
+          'Настройка «$key» пропущена: влияет на безопасность или сеть.',
+        );
         continue;
       }
       if (_isEncryptedSettingValue(value)) {

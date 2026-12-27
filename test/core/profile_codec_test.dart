@@ -497,5 +497,118 @@ void main() {
         expect(folders.single.enabled, isFalse);
       },
     );
+
+    test(
+      'ошибка в watch_folders откатывает весь транзакционный импорт',
+      () async {
+        final clean = AppDatabase.memory();
+        addTearDown(clean.close);
+        await clean.setSetting('ui.themeMode', 'light');
+        await expectLater(
+          ProfileCodec.importProfileMap(clean, <String, Object?>{
+            'format': ProfileCodec.format,
+            'version': 1,
+            'settings': <String, Object?>{
+              'ui.themeMode': 'dark',
+              'ui.language': 'ru',
+            },
+            'pipelines': <Object?>[
+              <String, Object?>{
+                'id': 'p-rollback',
+                'name': 'Откат',
+                'graph_json': _graphJson,
+              },
+            ],
+            'watch_folders': 'oops',
+          }),
+          throwsA(isA<ProfileCodecException>()),
+        );
+        expect(await clean.getSetting('ui.themeMode'), 'light');
+        expect(await clean.getSetting('ui.language'), isNull);
+        expect(await clean.listPipelines(), isEmpty);
+      },
+    );
+
+    test(
+      'импорт пропускает настройки api/integration/security/update',
+      () async {
+        final clean = AppDatabase.memory();
+        addTearDown(clean.close);
+        final result = await ProfileCodec.importProfileMap(
+          clean,
+          <String, Object?>{
+            'format': ProfileCodec.format,
+            'version': 1,
+            'settings': <String, Object?>{
+              'ui.themeMode': 'dark',
+              'api.enabled': 'true',
+              'api.allowLan': 'true',
+              'api.allowedRoots': r'C:\Windows',
+              'integration.apiPort': '18234',
+              'integration.mode': 'lan',
+              'security.requirePinOnStart': 'false',
+              'update.autoCheck': 'true',
+              'update.channel': 'beta',
+            },
+          },
+        );
+        expect(result.settingsImported, 1);
+        expect(result.warnings.length, greaterThanOrEqualTo(8));
+        expect(
+          result.warnings.any((warning) => warning.contains('api.enabled')),
+          isTrue,
+        );
+        expect(
+          result.warnings.any(
+            (warning) => warning.contains('update.autoCheck'),
+          ),
+          isTrue,
+        );
+        final settings = await clean.allSettings();
+        expect(settings, <String, String>{'ui.themeMode': 'dark'});
+      },
+    );
+
+    test('экспорт пайплайна не раскрывает секретные параметры', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final secretGraph = jsonEncode(<String, Object?>{
+        'nodes': <Object?>[
+          <String, Object?>{
+            'id': 'enc',
+            'type': 'transform',
+            'operation': 'pdf.encrypt',
+            'params': <String, Object?>{
+              'userPassword': 'user-secret-123',
+              'ownerPassword': 'owner-secret-456',
+              'print': true,
+            },
+          },
+        ],
+        'edges': <Object?>[],
+      });
+      await database.upsertPipeline(
+        PipelinesCompanion.insert(
+          id: 'p-secret',
+          name: 'Секретный',
+          graphJson: secretGraph,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      final map = await ProfileCodec.exportProfile(database);
+      final pipelines = listOf(map, 'pipelines');
+      final exportedJson = pipelines.single['graph_json']! as String;
+      expect(exportedJson, isNot(contains('user-secret-123')));
+      expect(exportedJson, isNot(contains('owner-secret-456')));
+      final exportedGraph = jsonDecode(exportedJson) as Map<String, Object?>;
+      final params =
+          ((exportedGraph['nodes']! as List<Object?>).single! as Map)['params']
+              as Map;
+      expect(params['userPassword'], '');
+      expect(params['ownerPassword'], '');
+      expect(params['print'], true);
+      final stored = (await database.listPipelines()).single;
+      expect(stored.graphJson, contains('user-secret-123'));
+    });
   });
 }

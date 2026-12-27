@@ -350,4 +350,57 @@ void main() {
       expect(FfmpegProgressParser.parseDuration('no duration'), isNull);
     });
   });
+
+  group('ProcessRunner stdoutFile', () {
+    test('бинарный/текстовый stdout пишется в файл, stdout пуст', () async {
+      final dir = await Directory.systemTemp.createTemp('of_proc_file_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final out = File('${dir.path}${Platform.pathSeparator}stdout.bin');
+      final base = shell('echo file-line & echo err-line 1>&2');
+      final result = await runner.run(
+        ProcessRequest(
+          executable: base.executable,
+          arguments: base.arguments,
+          timeout: base.timeout,
+          stdoutFile: out,
+        ),
+      );
+      expect(result.exitCode, 0);
+      expect(result.stdout, isEmpty);
+      expect(result.stderr, contains('err-line'));
+      expect(await out.readAsString(), contains('file-line'));
+    });
+
+    test('превышение лимита stdoutFile завершает процесс ошибкой', () async {
+      final dir = await Directory.systemTemp.createTemp('of_proc_limit_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final out = File('${dir.path}${Platform.pathSeparator}stdout.bin');
+      final script = isWindows
+          ? 'for /L %i in (1,1,500) do @echo 0123456789012345678901234567890123456789'
+          : 'i=0; while [ \$i -lt 500 ]; do echo 0123456789012345678901234567890123456789; i=\$((i+1)); done';
+      final base = shell(script);
+      await expectLater(
+        runner.run(
+          ProcessRequest(
+            executable: base.executable,
+            arguments: base.arguments,
+            timeout: base.timeout,
+            stdoutFile: out,
+            maxStdoutFileBytes: 256,
+          ),
+        ),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('лимит'),
+          ),
+        ),
+      );
+    });
+  });
 }

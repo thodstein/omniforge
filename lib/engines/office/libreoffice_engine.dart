@@ -412,11 +412,28 @@ class LibreOfficeEngine implements DocumentConvertEngine {
         ),
       );
     }
+    // На Windows `soffice.exe` — GUI-приложение: без `--headless` вызов
+    // `--version` может открыть окно и не завершиться, а stdout не наследуется.
+    // Соседний консольный `soffice.com` (если есть) отдаёт версию в stdout;
+    // изолированный профиль исключает блокировку уже запущенным офисом.
+    final probeExe = _consoleProbeExecutable(exe);
+    Directory? probeProfile;
     try {
+      probeProfile = await Directory.systemTemp.createTemp(
+        'omniforge_soffice_probe_',
+      );
+      final profileUri = Uri.directory(probeProfile.path).toString();
       final result = await runner.run(
         ProcessRequest(
-          executable: exe,
-          arguments: const <String>['--version'],
+          executable: probeExe,
+          arguments: <String>[
+            '--headless',
+            '--norestore',
+            '--nolockcheck',
+            '--nofirststartwizard',
+            '-env:UserInstallation=$profileUri',
+            '--version',
+          ],
           timeout: const Duration(seconds: 20),
           maxOutputBytes: 256 * 1024,
         ),
@@ -447,7 +464,29 @@ class LibreOfficeEngine implements DocumentConvertEngine {
       );
     } on AppException catch (error) {
       return EngineHealth.unavailable(id, message: error.message, path: exe);
+    } finally {
+      if (probeProfile != null) {
+        try {
+          if (await probeProfile.exists()) {
+            await probeProfile.delete(recursive: true);
+          }
+        } on Object {
+          // Временный профиль probe не критичен для работы.
+        }
+      }
     }
+  }
+
+  /// Консольный `soffice.com` рядом с `soffice.exe` на Windows (если есть).
+  String _consoleProbeExecutable(String exe) {
+    if (p.extension(exe).toLowerCase() != '.exe') return exe;
+    final console = p.setExtension(exe, '.com');
+    try {
+      if (File(console).existsSync()) return console;
+    } on Object {
+      // При недоступной ФС используем исходный soffice.exe.
+    }
+    return exe;
   }
 
   @override

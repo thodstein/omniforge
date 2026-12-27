@@ -12,8 +12,10 @@ import '../../core/dedup/dhash.dart';
 import '../../core/dedup/duplicate_finder.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../../core/logging/app_logger.dart';
 import '../../core/ocr/text_layout.dart';
 import '../../core/providers.dart';
+import '../../core/qr/qr_codec.dart';
 import '../../core/search/ocr_models.dart';
 import '../../engines/ocr/ocr_engine.dart';
 import '../../platform/windows_quick_capture.dart';
@@ -649,6 +651,19 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
       if (mounted) {
         setState(() => _quickStatus = l10n.tr('ocr.engineUnavailable'));
       }
+      return;
+    }
+    // Быстрый захват поддерживает и QR-коды (декодирование без OCR).
+    String? qrText;
+    try {
+      qrText = await QrCodec.decodeImageFile(file);
+    } on Object catch (error) {
+      AppLogger.debug('ocr', 'QR при быстром захвате: $error');
+    }
+    if (qrText != null && qrText.trim().isNotEmpty) {
+      if (!mounted) return;
+      setState(() => _quickStatus = '');
+      await _showQuickResult(qrText.trim());
       return;
     }
     final result = await engine.recognizeImage(

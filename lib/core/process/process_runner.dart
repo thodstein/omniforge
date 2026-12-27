@@ -20,6 +20,8 @@ class ProcessRequest {
     this.progressParser,
     this.onLine,
     this.maxOutputBytes = 4 * 1024 * 1024,
+    this.stdoutFile,
+    this.maxStdoutFileBytes = 64 * 1024 * 1024,
   });
 
   final String executable;
@@ -32,6 +34,11 @@ class ProcessRequest {
   /// Колбэк для каждой строки stdout/stderr в реальном времени.
   final void Function(String stream, String line)? onLine;
   final int maxOutputBytes;
+
+  /// Если задан — бинарный stdout пишется в этот файл (для вложений/ресурсов),
+  /// а [ProcessResult.stdout] остаётся пустым. Лимит — [maxStdoutFileBytes].
+  final File? stdoutFile;
+  final int maxStdoutFileBytes;
 }
 
 /// Результат завершённого процесса.
@@ -153,19 +160,64 @@ class ProcessRunner {
 
     final stdoutDone = Completer<void>();
     final stderrDone = Completer<void>();
-    final stdoutSub = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen(
-          (line) => handleLine(line, true),
-          onError: (Object _) {
-            if (!stdoutDone.isCompleted) stdoutDone.complete();
-          },
-          onDone: () {
-            if (!stdoutDone.isCompleted) stdoutDone.complete();
-          },
-          cancelOnError: false,
+    final StreamSubscription<dynamic> stdoutSub;
+    IOSink? stdoutFileSink;
+    Future<void>? stdoutFileClose;
+    var stdoutFileBytes = 0;
+    final stdoutFileTarget = request.stdoutFile;
+    if (stdoutFileTarget != null) {
+      try {
+        await stdoutFileTarget.parent.create(recursive: true);
+        stdoutFileSink = stdoutFileTarget.openWrite();
+      } on Object catch (error) {
+        await terminate('cancel');
+        await process.exitCode;
+        throw EngineException(
+          'Не удалось открыть файл вывода stdout «${stdoutFileTarget.path}»: '
+          '$error',
+          cause: error,
         );
+      }
+      final sink = stdoutFileSink;
+      stdoutSub = process.stdout.listen(
+        (chunk) {
+          stdoutFileBytes += chunk.length;
+          if (stdoutFileBytes > request.maxStdoutFileBytes) {
+            truncated = true;
+            unawaited(terminate('stdout_limit'));
+            return;
+          }
+          sink.add(chunk);
+        },
+        onError: (Object _) {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+        onDone: () {
+          stdoutFileClose = sink
+              .flush()
+              .then<void>((_) => sink.close())
+              .catchError((Object _) {});
+          stdoutFileClose!.whenComplete(() {
+            if (!stdoutDone.isCompleted) stdoutDone.complete();
+          });
+        },
+        cancelOnError: false,
+      );
+    } else {
+      stdoutSub = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen(
+            (line) => handleLine(line, true),
+            onError: (Object _) {
+              if (!stdoutDone.isCompleted) stdoutDone.complete();
+            },
+            onDone: () {
+              if (!stdoutDone.isCompleted) stdoutDone.complete();
+            },
+            cancelOnError: false,
+          );
+    }
     final stderrSub = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -197,6 +249,12 @@ class ProcessRunner {
       cancel?.removeOnCancel(onCancel);
       await stdoutSub.cancel();
       await stderrSub.cancel();
+      try {
+        await stdoutFileClose?.timeout(const Duration(seconds: 5));
+        await stdoutFileSink?.close();
+      } on Object {
+        // Файл вывода мог быть уже закрыт/удалён.
+      }
       if (!progressController.isClosed) {
         await progressController.close();
       }
@@ -226,6 +284,15 @@ class ProcessRunner {
           resultCompleter.completeError(
             ProcessTimeoutException(
               'Операция «${request.executable}» превысила таймаут ${request.timeout.inSeconds} с.',
+            ),
+          );
+          return;
+        }
+        if (reason == 'stdout_limit') {
+          resultCompleter.completeError(
+            EngineException(
+              'Вывод «${request.executable}» превысил лимит '
+              '${request.maxStdoutFileBytes ~/ (1024 * 1024)} МиБ.',
             ),
           );
           return;

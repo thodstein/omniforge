@@ -37,17 +37,14 @@ class ForegroundService : Service() {
         intent: Intent?,
         flags: Int,
         startId: Int,
-    ): Int {
-        when (intent?.action) {
-            NotificationState.ACTION_STOP -> {
+    ): Int =
+        when (commandForAction(intent?.action)) {
+            Command.STOP -> {
                 stopForegroundCompat()
                 stopSelf()
-                return START_NOT_STICKY
+                START_NOT_STICKY
             }
-            NotificationState.ACTION_START,
-            NotificationState.ACTION_UPDATE,
-            null,
-            -> {
+            Command.SHOW -> {
                 val state =
                     NotificationState.resolve(
                         title = intent?.getStringExtra(NotificationState.EXTRA_TITLE),
@@ -57,18 +54,26 @@ class ForegroundService : Service() {
                 val notification = buildNotification(state)
                 val requestStart =
                     intent?.action != NotificationState.ACTION_UPDATE || !foregroundStarted
-                if (!showNotification(notification, requestStart)) {
+                if (showNotification(notification, requestStart)) {
+                    START_NOT_STICKY
+                } else {
                     foregroundStarted = false
                     stopSelf(startId)
-                    return START_NOT_STICKY
+                    START_NOT_STICKY
                 }
-                return START_NOT_STICKY
             }
-            else -> {
+            Command.IGNORE -> {
                 if (!foregroundStarted) stopSelf(startId)
-                return START_NOT_STICKY
+                START_NOT_STICKY
             }
         }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // При свайпе задачи приложение и Flutter-движок завершаются: не оставляем
+        // висящее foreground-уведомление о задачах, которые уже не выполняются.
+        stopForegroundCompat()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -154,11 +159,12 @@ class ForegroundService : Service() {
     ): Boolean =
         try {
             if (requestStart || !foregroundStarted) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val foregroundType = foregroundTypeForApi(Build.VERSION.SDK_INT)
+                if (foregroundType != null) {
                     startForeground(
                         NotificationState.NOTIFICATION_ID,
                         notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                        foregroundType,
                     )
                 } else {
                     startForeground(NotificationState.NOTIFICATION_ID, notification)
@@ -181,8 +187,34 @@ class ForegroundService : Service() {
         }
     }
 
+    /** Команда [onStartCommand], вычисленная из action Intent. */
+    enum class Command {
+        STOP,
+        SHOW,
+        IGNORE,
+    }
+
     companion object {
         private const val TAG = "OmniForgeJobService"
+
+        /** Тип foreground-сервиса для API 29+ (dataSync); `null` — для API 26–28. */
+        fun foregroundTypeForApi(apiLevel: Int): Int? =
+            if (apiLevel >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                null
+            }
+
+        /** Разбирает action Intent сервиса: STOP/UPDATE/START или неизвестное. */
+        fun commandForAction(action: String?): Command =
+            when (action) {
+                NotificationState.ACTION_STOP -> Command.STOP
+                NotificationState.ACTION_START,
+                NotificationState.ACTION_UPDATE,
+                null,
+                -> Command.SHOW
+                else -> Command.IGNORE
+            }
 
         /** Intent запуска новой фоновой задачи (действие START). */
         fun startIntent(

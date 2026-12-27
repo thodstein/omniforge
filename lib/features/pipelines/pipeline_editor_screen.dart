@@ -855,6 +855,7 @@ class _PipelineEditorScreenState extends ConsumerState<PipelineEditorScreen> {
       );
     }
     if (spec.required) parts.add(l10n.tr('pipelines.editor.paramRequired'));
+    if (spec.secret) parts.add(l10n.tr('pipelines.editor.paramSecret'));
     return parts.join(' · ');
   }
 
@@ -876,7 +877,12 @@ class _PipelineEditorScreenState extends ConsumerState<PipelineEditorScreen> {
           key: fieldKey,
           initialValue: raw == null ? '' : '$raw',
           enabled: !_busy,
-          maxLines: spec.kind == PipelineParamKind.multiline ? 3 : 1,
+          obscureText: spec.secret,
+          enableSuggestions: !spec.secret,
+          autocorrect: !spec.secret,
+          maxLines: spec.kind == PipelineParamKind.multiline && !spec.secret
+              ? 3
+              : 1,
           decoration: InputDecoration(
             labelText: label,
             helperText: helper.isEmpty ? null : helper,

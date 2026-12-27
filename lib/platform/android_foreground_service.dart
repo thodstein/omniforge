@@ -65,19 +65,22 @@ class AndroidForegroundService {
 
   bool _pendingOpenScanner = false;
   bool _pendingFetched = false;
+  bool _disposed = false;
 
   bool get isSupported => _isAndroid;
 
   /// События нативного слоя: `'openScanner'` при выборе плитки «Сканер OCR».
   Stream<String> get events {
-    if (!_isAndroid) {
+    if (!_isAndroid || _disposed) {
       return const Stream<String>.empty();
     }
     return _eventController.stream;
   }
 
-  /// Освобождает обработчик канала и закрывает поток [events].
+  /// Освобождает обработчик канала и закрывает поток [events] (идемпотентно).
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     if (_isAndroid) {
       _channel.setMethodCallHandler(null);
     }
@@ -87,7 +90,9 @@ class AndroidForegroundService {
   }
 
   Future<Object?> _handlePlatformCall(MethodCall call) async {
-    if (call.method != 'onOpenScanner' || _eventController.isClosed) {
+    if (call.method != 'onOpenScanner' ||
+        _disposed ||
+        _eventController.isClosed) {
       return null;
     }
     _emitOpenScanner();
@@ -95,6 +100,7 @@ class AndroidForegroundService {
   }
 
   void _handleFirstListen() {
+    if (_disposed) return;
     scheduleMicrotask(_flushPendingOpenScanner);
     if (!_pendingFetched) {
       _pendingFetched = true;
@@ -103,7 +109,7 @@ class AndroidForegroundService {
   }
 
   void _emitOpenScanner() {
-    if (_eventController.isClosed) {
+    if (_disposed || _eventController.isClosed) {
       return;
     }
     if (_eventController.hasListener) {
@@ -114,7 +120,7 @@ class AndroidForegroundService {
   }
 
   void _flushPendingOpenScanner() {
-    if (!_pendingOpenScanner || _eventController.isClosed) {
+    if (_disposed || !_pendingOpenScanner || _eventController.isClosed) {
       return;
     }
     _pendingOpenScanner = false;
@@ -124,7 +130,7 @@ class AndroidForegroundService {
   Future<void> _takePendingOpenScanner() async {
     try {
       final hadPending = await _channel.invokeMethod<bool>('takeOpenScanner');
-      if (hadPending == true) {
+      if (!_disposed && hadPending == true) {
         _emitOpenScanner();
       }
     } on MissingPluginException {
@@ -136,6 +142,11 @@ class AndroidForegroundService {
       AppLogger.warn(
         'foreground',
         'Не удалось получить ожидающее событие сканера: ${error.code}',
+      );
+    } on Object catch (error) {
+      AppLogger.warn(
+        'foreground',
+        'Не удалось получить ожидающее событие сканера: ${error.runtimeType}',
       );
     }
   }

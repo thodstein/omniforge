@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'cli_api_client.dart';
 import 'cli_size_parser.dart';
 
@@ -653,56 +655,78 @@ Future<FileSystemEntityType> _pathType(String path, String label) async {
   }
 }
 
-Future<void> _requireExistingFile(String path, String label) async {
-  if (path.contains('\u0000')) {
+String _normalizePathValue(String raw, String label) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    throw _CliFailure(
+      CliExitCode.usage,
+      'Путь в $label не должен быть пустым.',
+    );
+  }
+  if (trimmed.contains('\u0000')) {
     throw _CliFailure(
       CliExitCode.usage,
       'Путь в $label содержит недопустимые символы.',
     );
   }
-  final type = await _pathType(path, label);
+  return p.normalize(p.absolute(trimmed));
+}
+
+Future<String> _requireExistingFile(String path, String label) async {
+  final normalized = _normalizePathValue(path, label);
+  final type = await _pathType(normalized, label);
   if (type == FileSystemEntityType.notFound) {
     throw _CliFailure(
       CliExitCode.ioOrNetwork,
-      'Файл не найден ($label): $path',
+      'Файл не найден ($label): $normalized',
     );
   }
   if (type == FileSystemEntityType.directory) {
     throw _CliFailure(
       CliExitCode.ioOrNetwork,
-      'Ожидается файл, а не каталог ($label): $path',
+      'Ожидается файл, а не каталог ($label): $normalized',
     );
   }
   if (type != FileSystemEntityType.file) {
     throw _CliFailure(
       CliExitCode.ioOrNetwork,
-      'Ожидается обычный файл ($label): $path',
+      'Ожидается обычный файл ($label): $normalized',
     );
   }
+  return normalized;
 }
 
-Future<void> _validateOutputDir(String? dir) async {
-  if (dir == null) return;
-  if (dir.contains('\u0000')) {
-    throw const _CliFailure(
-      CliExitCode.usage,
-      'Путь в --out-dir содержит недопустимые символы.',
-    );
-  }
-  final type = await _pathType(dir, '--out-dir');
+Future<String?> _validateOutputDir(String? dir) async {
+  if (dir == null) return null;
+  final normalized = _normalizePathValue(dir, '--out-dir');
+  final type = await _pathType(normalized, '--out-dir');
   if (type == FileSystemEntityType.file) {
     throw _CliFailure(
       CliExitCode.ioOrNetwork,
-      'Путь --out-dir указывает на файл, а не каталог: $dir',
+      'Путь --out-dir указывает на файл, а не каталог: $normalized',
     );
   }
   if (type != FileSystemEntityType.notFound &&
       type != FileSystemEntityType.directory) {
     throw _CliFailure(
       CliExitCode.ioOrNetwork,
-      'Недопустимый путь --out-dir: $dir',
+      'Недопустимый путь --out-dir: $normalized',
     );
   }
+  return normalized;
+}
+
+int? _parseThreads(_CommandArgs args) {
+  final raw = _optionalSingle(args, 'threads');
+  if (raw == null) return null;
+  final value = int.tryParse(raw);
+  if (value == null || value < 1) {
+    throw _CliFailure(
+      CliExitCode.usage,
+      'Флаг --threads должен быть целым числом ≥ 1 (получено «$raw»).',
+    );
+  }
+  return value;
 }
 
 bool _hasExtension(String path, String extension) {
@@ -827,6 +851,11 @@ String _normalizeTargetFormat(String raw) {
   while (value.startsWith('.')) {
     value = value.substring(1);
   }
+  if (RegExp(r'^pdf/?a(?:[-_/]?[123][bu])?$').hasMatch(value)) {
+    return value.startsWith('pdf/a')
+        ? value.replaceFirst('pdf/a', 'pdfa')
+        : value;
+  }
   if (value.isEmpty || !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(value)) {
     throw _CliFailure(
       CliExitCode.usage,
@@ -834,6 +863,27 @@ String _normalizeTargetFormat(String raw) {
     );
   }
   return value;
+}
+
+bool _isPdfaTarget(String target) =>
+    RegExp(r'^pdf/?a(?:[-_/]?[123][bu])?$').hasMatch(target);
+
+String _normalizePdfaLevel(String raw) {
+  final text = raw.trim().toLowerCase();
+  final match = RegExp(r'^(?:pdf/?a[-_/]?)?([123][bu])$').firstMatch(text);
+  if (match == null) {
+    throw _CliFailure(
+      CliExitCode.usage,
+      'Некорректный уровень PDF/A «$raw» (допустимо: 1b, 2b, 2u, 3b '
+      'или PDF/A-2b).',
+    );
+  }
+  return match.group(1)!;
+}
+
+String? _pdfaLevelFromTarget(String target) {
+  final match = RegExp(r'^pdf/?a[-_/]?([123][bu])$').firstMatch(target);
+  return match?.group(1);
 }
 
 String _validateTranscribeLanguage(String raw) {
@@ -855,28 +905,25 @@ List<String> _resolveTranscribeFormats(List<String> rawValues) {
     for (final part in raw.split(',')) {
       final value = part.trim().toLowerCase();
       if (value.isEmpty) continue;
-      if (value == 'md' || value == 'markdown') {
-        throw const _CliFailure(
-          CliExitCode.usage,
-          'Формат «md» недоступен для транскрибации; используйте txt, srt '
-          'или vtt.',
-        );
-      }
-      if (value == 'txt' || value == 'srt' || value == 'vtt') {
-        if (!result.contains(value)) result.add(value);
-      } else {
-        throw _CliFailure(
+      final canonical = switch (value) {
+        'txt' || 'text' => 'txt',
+        'srt' => 'srt',
+        'vtt' => 'vtt',
+        'md' || 'markdown' => 'md',
+        _ => throw _CliFailure(
           CliExitCode.usage,
           'Неизвестный формат транскрибации «$part» '
-          '(допустимо: txt, srt, vtt).',
-        );
-      }
+          '(допустимо: txt, md, srt, vtt).',
+        ),
+      };
+      if (!result.contains(canonical)) result.add(canonical);
     }
   }
   if (result.isEmpty) {
     throw const _CliFailure(
       CliExitCode.usage,
-      'Флаг --formats должен содержать хотя бы один формат (txt, srt, vtt).',
+      'Флаг --formats должен содержать хотя бы один формат '
+      '(txt, md, srt, vtt).',
     );
   }
   return result;
@@ -1018,6 +1065,12 @@ Future<int> _runSearch(_CommandArgs args, _CliContext ctx) async {
     }
     queryParams['limit'] = '$limit';
   }
+  final category = _optionalSingle(args, 'category');
+  if (category != null) queryParams['category'] = category;
+  final dateFrom = _optionalSingle(args, 'date-from');
+  if (dateFrom != null) queryParams['date_from'] = dateFrom;
+  final dateTo = _optionalSingle(args, 'date-to');
+  if (dateTo != null) queryParams['date_to'] = dateTo;
   const path = '/api/v1/search';
   final response = await ctx.client.get(path, query: queryParams);
   _ensureApiSuccess(response, 'GET $path');
@@ -1031,8 +1084,11 @@ Future<int> _runSearch(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runOcr(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к изображению или PDF');
-  final outDir = _optionalSingle(args, 'out-dir');
+  final input = await _requireExistingFile(
+    _requireSingle(args, 'input', 'путь к изображению или PDF'),
+    '--input',
+  );
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   final languages = _resolveOcrLanguages(args.all('lang'));
   final format = _resolveOcrFormat(
     _optionalSingle(args, 'format'),
@@ -1040,8 +1096,6 @@ Future<int> _runOcr(_CommandArgs args, _CliContext ctx) async {
   );
   final extractMeta = args.hasFlag('extract-meta');
   final noIndex = args.hasFlag('no-index');
-  await _requireExistingFile(input, '--input');
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'source_path': input,
     'languages': languages,
@@ -1057,19 +1111,49 @@ Future<int> _runOcr(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runConvert(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к исходному документу');
+  final inputRaw = _requireSingle(args, 'input', 'путь к исходному документу');
   final target = _normalizeTargetFormat(
     _requireSingle(args, 'to', 'целевой формат, например pdf'),
   );
-  final outDir = _optionalSingle(args, 'out-dir');
+  final input = await _requireExistingFile(inputRaw, '--input');
+  final pdfaLevelRaw = _optionalSingle(args, 'pdfa-level');
+  final isPdfa = _isPdfaTarget(target);
+  String? pdfaLevel;
+  if (pdfaLevelRaw != null) {
+    if (!isPdfa) {
+      throw const _CliFailure(
+        CliExitCode.usage,
+        'Флаг --pdfa-level допустим только с --to pdfa или pdf/a.',
+      );
+    }
+    pdfaLevel = _normalizePdfaLevel(pdfaLevelRaw);
+  }
+  if (isPdfa) {
+    final targetLevel = _pdfaLevelFromTarget(target);
+    if (targetLevel != null && pdfaLevel != null && targetLevel != pdfaLevel) {
+      throw _CliFailure(
+        CliExitCode.usage,
+        'Уровень PDF/A в --to ($targetLevel) не совпадает с --pdfa-level '
+        '($pdfaLevel).',
+      );
+    }
+    pdfaLevel ??= targetLevel;
+    if (!_hasExtension(input, '.pdf')) {
+      throw const _CliFailure(
+        CliExitCode.usage,
+        'Конвертация в PDF/A поддерживается только для PDF-источников: '
+        'сначала конвертируйте документ в PDF (--to pdf).',
+      );
+    }
+  }
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   final sheet = _optionalSingle(args, 'sheet');
-  await _requireExistingFile(input, '--input');
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'source_path': input,
     'target_format': target,
     'output_dir': ?outDir,
     'sheet_name': ?sheet,
+    'pdfa_level': ?pdfaLevel,
   };
   const path = '/api/v1/jobs/convert';
   final response = await _postJson(ctx, path, body);
@@ -1078,10 +1162,13 @@ Future<int> _runConvert(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runCompress(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к PDF-файлу');
+  final input = await _requireExistingFile(
+    _requireSingle(args, 'input', 'путь к PDF-файлу'),
+    '--input',
+  );
   final maxSizeRaw = _optionalSingle(args, 'max-size');
   final presetRaw = _optionalSingle(args, 'preset');
-  final outDir = _optionalSingle(args, 'out-dir');
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   int? maxSizeBytes;
   if (maxSizeRaw != null) {
     try {
@@ -1108,14 +1195,12 @@ Future<int> _runCompress(_CommandArgs args, _CliContext ctx) async {
       );
     }
   }
-  await _requireExistingFile(input, '--input');
   if (!_hasExtension(input, '.pdf')) {
     throw _CliFailure(
       CliExitCode.usage,
       'Команда «compress» принимает только PDF-файлы: $input',
     );
   }
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'source_path': input,
     'max_size_bytes': ?maxSizeBytes,
@@ -1129,27 +1214,26 @@ Future<int> _runCompress(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runMerge(_CommandArgs args, _CliContext ctx) async {
-  final inputs = _collectInputs(args);
-  final outDir = _optionalSingle(args, 'out-dir');
-  if (inputs.length < 2) {
+  final rawInputs = _collectInputs(args);
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
+  if (rawInputs.length < 2) {
     throw const _CliFailure(
       CliExitCode.usage,
       'Команда «merge» требует не менее двух PDF-файлов '
       '(--inputs a.pdf,b.pdf или позиционные аргументы).',
     );
   }
-  for (final input in inputs) {
-    await _requireExistingFile(input, '--inputs');
-  }
-  for (final input in inputs) {
+  final inputs = <String>[];
+  for (final raw in rawInputs) {
+    final input = await _requireExistingFile(raw, '--inputs');
     if (!_hasExtension(input, '.pdf')) {
       throw _CliFailure(
         CliExitCode.usage,
         'Команда «merge» принимает только PDF-файлы: $input',
       );
     }
+    inputs.add(input);
   }
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{'source_paths': inputs, 'output_dir': ?outDir};
   const path = '/api/v1/jobs/merge';
   final response = await _postJson(ctx, path, body);
@@ -1159,16 +1243,22 @@ Future<int> _runMerge(_CommandArgs args, _CliContext ctx) async {
 
 Future<int> _runPipeline(_CommandArgs args, _CliContext ctx) async {
   final preset = _requireSingle(args, 'preset', 'id или имя пайплайна');
-  final inputs = _collectInputs(args);
-  if (inputs.isEmpty) {
+  final rawInputs = _collectInputs(args);
+  if (rawInputs.isEmpty) {
     throw const _CliFailure(
       CliExitCode.usage,
       'Команда «pipeline» требует флаг --input '
       '(путь или несколько путей через запятую).',
     );
   }
-  final outDirExplicit = _optionalSingle(args, 'out-dir');
-  final outDir = outDirExplicit ?? Directory.current.path;
+  final outDirExplicitRaw = _optionalSingle(args, 'out-dir');
+  final String outDir;
+  if (outDirExplicitRaw != null) {
+    outDir = (await _validateOutputDir(outDirExplicitRaw))!;
+  } else {
+    outDir = p.normalize(p.absolute(Directory.current.path));
+  }
+  final threads = _parseThreads(args);
   final variables = <String, String>{};
   for (final raw in args.all('var')) {
     final eq = raw.indexOf('=');
@@ -1188,17 +1278,16 @@ Future<int> _runPipeline(_CommandArgs args, _CliContext ctx) async {
     variables[key] = raw.substring(eq + 1).trim();
   }
   final stopOnError = !args.hasFlag('no-stop-on-error');
-  for (final input in inputs) {
-    await _requireExistingFile(input, '--input');
-  }
-  if (outDirExplicit != null) {
-    await _validateOutputDir(outDirExplicit);
+  final inputs = <String>[];
+  for (final raw in rawInputs) {
+    inputs.add(await _requireExistingFile(raw, '--input'));
   }
   final body = <String, Object?>{
     'inputs': inputs,
     'output_dir': outDir,
     'variables': variables,
     'stop_on_error': stopOnError,
+    'threads': ?threads,
   };
   final path = '/api/v1/jobs/pipeline/${Uri.encodeComponent(preset)}';
   final operation = 'POST /api/v1/jobs/pipeline/$preset';
@@ -1208,21 +1297,48 @@ Future<int> _runPipeline(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runTranscribe(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к аудио- или видеофайлу');
+  final input = await _requireExistingFile(
+    _requireSingle(args, 'input', 'путь к аудио- или видеофайлу'),
+    '--input',
+  );
   final language = _validateTranscribeLanguage(
     _optionalSingle(args, 'lang') ?? 'auto',
   );
   final formats = _resolveTranscribeFormats(args.all('formats'));
   final translate = args.hasFlag('translate');
-  final outDir = _optionalSingle(args, 'out-dir');
-  await _requireExistingFile(input, '--input');
-  await _validateOutputDir(outDir);
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
+  final threads = _parseThreads(args);
+  final modelRaw = _optionalSingle(args, 'model');
+  String? model;
+  if (modelRaw != null) {
+    model = modelRaw.trim().toLowerCase();
+    if (model != 'small' && model != 'medium') {
+      throw _CliFailure(
+        CliExitCode.usage,
+        'Флаг --model должен быть small или medium (получено «$modelRaw»).',
+      );
+    }
+  }
+  final modelPathRaw = _optionalSingle(args, 'model-path');
+  String? modelPath;
+  if (modelPathRaw != null) {
+    modelPath = await _requireExistingFile(modelPathRaw, '--model-path');
+  }
+  if (model != null && modelPath != null) {
+    throw const _CliFailure(
+      CliExitCode.usage,
+      'Укажите что-то одно: --model (small/medium) или --model-path.',
+    );
+  }
   final body = <String, Object?>{
     'source_path': input,
     'language': language,
     'translate': translate,
     'format': formats,
     'output_dir': ?outDir,
+    'threads': ?threads,
+    'model': ?model,
+    'model_path': ?modelPath,
   };
   const path = '/api/v1/jobs/transcribe';
   final response = await _postJson(ctx, path, body);
@@ -1231,17 +1347,19 @@ Future<int> _runTranscribe(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runDiff(_CommandArgs args, _CliContext ctx) async {
-  final original = _requireSingle(
+  final originalRaw = _requireSingle(
     args,
     'original',
     'путь к исходному документу',
   );
-  final modified = _requireSingle(
+  final modifiedRaw = _requireSingle(
     args,
     'modified',
     'путь к изменённому документу',
   );
-  final outDir = _optionalSingle(args, 'out-dir');
+  final original = await _requireExistingFile(originalRaw, '--original');
+  final modified = await _requireExistingFile(modifiedRaw, '--modified');
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   final modeRaw = _optionalSingle(args, 'mode');
   String? mode;
   if (modeRaw != null) {
@@ -1254,8 +1372,6 @@ Future<int> _runDiff(_CommandArgs args, _CliContext ctx) async {
       );
     }
   }
-  await _requireExistingFile(original, '--original');
-  await _requireExistingFile(modified, '--modified');
   final bothPdf =
       _hasExtension(original, '.pdf') && _hasExtension(modified, '.pdf');
   final bothXlsx =
@@ -1266,7 +1382,6 @@ Future<int> _runDiff(_CommandArgs args, _CliContext ctx) async {
       'Сравнение поддерживается только для пар PDF→PDF или XLSX→XLSX.',
     );
   }
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'source_path_original': original,
     'source_path_modified': modified,
@@ -1280,17 +1395,18 @@ Future<int> _runDiff(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runRedact(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к PDF-файлу');
+  final input = await _requireExistingFile(
+    _requireSingle(args, 'input', 'путь к PDF-файлу'),
+    '--input',
+  );
   final rules = _resolveRedactRules(args.all('rules'));
-  final outDir = _optionalSingle(args, 'out-dir');
-  await _requireExistingFile(input, '--input');
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   if (!_hasExtension(input, '.pdf')) {
     throw _CliFailure(
       CliExitCode.usage,
       'Команда «redact» принимает только PDF-файлы: $input',
     );
   }
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'source_path': input,
     'rules': rules,
@@ -1303,14 +1419,13 @@ Future<int> _runRedact(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runMailMerge(_CommandArgs args, _CliContext ctx) async {
-  final template = _requireSingle(args, 'template', 'путь к шаблону DOCX');
-  final data = _requireSingle(args, 'data', 'путь к таблице XLSX');
-  final outDir = _optionalSingle(args, 'out-dir');
+  final templateRaw = _requireSingle(args, 'template', 'путь к шаблону DOCX');
+  final dataRaw = _requireSingle(args, 'data', 'путь к таблице XLSX');
+  final template = await _requireExistingFile(templateRaw, '--template');
+  final data = await _requireExistingFile(dataRaw, '--data');
+  final outDir = await _validateOutputDir(_optionalSingle(args, 'out-dir'));
   final nameTemplate = _optionalSingle(args, 'name-template');
   final sheet = _optionalSingle(args, 'sheet');
-  await _requireExistingFile(template, '--template');
-  await _requireExistingFile(data, '--data');
-  await _validateOutputDir(outDir);
   final body = <String, Object?>{
     'template_path': template,
     'data_path': data,
@@ -1325,15 +1440,28 @@ Future<int> _runMailMerge(_CommandArgs args, _CliContext ctx) async {
 }
 
 Future<int> _runVerifySignature(_CommandArgs args, _CliContext ctx) async {
-  final input = _requireSingle(args, 'input', 'путь к PDF, P7S или SIG-файлу');
-  final signature = _optionalSingle(args, 'signature');
-  final applyStamp = args.hasFlag('apply-stamp');
-  final outDir = _optionalSingle(args, 'out-dir');
-  await _requireExistingFile(input, '--input');
-  if (signature != null) {
-    await _requireExistingFile(signature, '--signature');
+  final input = await _requireExistingFile(
+    _requireSingle(args, 'input', 'путь к PDF, P7S или SIG-файлу'),
+    '--input',
+  );
+  final signatureRaw = _optionalSingle(args, 'signature');
+  final signature = signatureRaw == null
+      ? null
+      : await _requireExistingFile(signatureRaw, '--signature');
+  var applyStamp = args.hasFlag('apply-stamp');
+  String? outDirRaw = _optionalSingle(args, 'out-dir');
+  final stampOutRaw = _optionalSingle(args, 'stamp-out');
+  if (stampOutRaw != null) {
+    applyStamp = true;
+    final stampTarget = _normalizePathValue(stampOutRaw, '--stamp-out');
+    final stampType = await _pathType(stampTarget, '--stamp-out');
+    if (stampType == FileSystemEntityType.directory) {
+      outDirRaw ??= stampTarget;
+    } else {
+      outDirRaw ??= p.dirname(stampTarget);
+    }
   }
-  await _validateOutputDir(outDir);
+  final outDir = await _validateOutputDir(outDirRaw);
   final body = <String, Object?>{
     'source_path': input,
     'detached_signature_path': ?signature,
@@ -1690,14 +1818,22 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
     options: <_OptionSpec>[
       _OptionSpec('query', aliases: <String>['q']),
       _OptionSpec('limit'),
+      _OptionSpec('category'),
+      _OptionSpec('date-from'),
+      _OptionSpec('date-to'),
     ],
     summary:
         'Полнотекстовый поиск по локальному индексу '
         '(GET /api/v1/search).',
-    usage: 'omniforge-cli search --query <строка> [--limit N] [--json]',
+    usage:
+        'omniforge-cli search --query <строка> [--limit N] '
+        '[--date-from <дата>] [--date-to <дата>] [--json]',
     details: '''
   --query, --q <строка>   Поисковый запрос (обязателен)
-  --limit <N>             Максимум результатов, целое 1…100''',
+  --limit <N>             Максимум результатов, целое 1…100
+  --category <категория>  Категория документа (не поддерживается индексом)
+  --date-from <дата>      Начало периода: ISO-8601 (2026-12-27) или epoch
+  --date-to <дата>        Конец периода включительно (ISO-8601 или epoch)''',
   ),
   'ocr': _CommandSpec(
     name: 'ocr',
@@ -1706,8 +1842,8 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
       _OptionSpec('lang', repeatable: true, aliases: <String>['languages']),
       _OptionSpec('searchable-pdf', takesValue: false),
       _OptionSpec('extract-meta', takesValue: false),
-      _OptionSpec('format'),
-      _OptionSpec('out-dir'),
+      _OptionSpec('format', aliases: <String>['output-format']),
+      _OptionSpec('out-dir', aliases: <String>['out']),
       _OptionSpec('no-index', takesValue: false),
     ],
     summary: 'Распознавание текста (POST /api/v1/jobs/ocr).',
@@ -1719,16 +1855,18 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
   --searchable-pdf       Сформировать Searchable PDF
                          (output_format=searchable_pdf)
   --extract-meta         Извлечь реквизиты (extract_entities=true)
-  --format <формат>      text | searchable_pdf | tables (по умолчанию text)
-  --out-dir <каталог>    Каталог результатов
+  --format <формат>      text | searchable_pdf | tables (по умолчанию text);
+                         алиас: --output-format
+  --out-dir <каталог>    Каталог результатов; алиас: --out
   --no-index             Не индексировать результат (options.index=false)''',
   ),
   'convert': _CommandSpec(
     name: 'convert',
     options: <_OptionSpec>[
       _OptionSpec('input'),
-      _OptionSpec('to'),
-      _OptionSpec('out-dir'),
+      _OptionSpec('to', aliases: <String>['format', 'output-format']),
+      _OptionSpec('pdfa-level'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
       _OptionSpec('sheet'),
     ],
     summary:
@@ -1736,11 +1874,15 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
         '(POST /api/v1/jobs/convert).',
     usage:
         'omniforge-cli convert --input <файл> --to <формат> '
-        '[--out-dir <каталог>] [--sheet <лист>] [--json]',
+        '[--pdfa-level 1b|2b|2u|3b] [--out-dir <каталог>] [--sheet <лист>] '
+        '[--json]',
     details: '''
   --input <файл>         Исходный документ (обязателен)
-  --to <формат>          Целевой формат: pdf, docx, png, ... (обязателен)
-  --out-dir <каталог>    Каталог результатов
+  --to <формат>          Целевой формат: pdf, docx, png, pdfa, pdf/a, ...
+                         (обязателен; алиасы: --format, --output-format)
+  --pdfa-level <уровень> Уровень PDF/A (1b, 2b, 2u, 3b или PDF/A-2b) для
+                         --to pdfa/pdf/a (PDF-источник; по умолчанию 2b)
+  --out-dir <каталог>    Каталог результатов; алиас: --out
   --sheet <лист>         Имя листа для таблиц (sheet_name)''',
   ),
   'compress': _CommandSpec(
@@ -1749,7 +1891,7 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
       _OptionSpec('input'),
       _OptionSpec('max-size'),
       _OptionSpec('preset'),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
     ],
     summary:
         'Сжатие PDF до заданного размера или пресета '
@@ -1762,13 +1904,13 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
   --max-size <размер>    Целевой размер: 2MB, 1.5MB, 500KB, 2048KB, 100000B
                          (единицы B/KB/MB/GB, 1 КБ = 1024 Б, минимум 1024 Б)
   --preset <пресет>      screen | office | print
-  --out-dir <каталог>    Каталог результатов''',
+  --out-dir <каталог>    Каталог результатов; алиас: --out''',
   ),
   'merge': _CommandSpec(
     name: 'merge',
     options: <_OptionSpec>[
       _OptionSpec('inputs', repeatable: true, aliases: <String>['input']),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
     ],
     allowPositionals: true,
     summary:
@@ -1782,16 +1924,17 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
   --inputs <список>      Пути к PDF через запятую; флаг можно повторять
   --input <список>       Синоним --inputs
   <пути>                 Позиционные аргументы также допускаются
-  --out-dir <каталог>    Каталог результатов''',
+  --out-dir <каталог>    Каталог результатов; алиас: --out''',
   ),
   'pipeline': _CommandSpec(
     name: 'pipeline',
     options: <_OptionSpec>[
       _OptionSpec('preset'),
       _OptionSpec('inputs', repeatable: true, aliases: <String>['input']),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
       _OptionSpec('var', repeatable: true),
       _OptionSpec('no-stop-on-error', takesValue: false),
+      _OptionSpec('threads'),
     ],
     allowPositionals: true,
     summary:
@@ -1800,12 +1943,14 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
     usage:
         'omniforge-cli pipeline --preset <id|имя> '
         '--input <файл[,файл]> [--out-dir <каталог>] '
-        '[--var key=value ...] [--no-stop-on-error] [--json]',
+        '[--threads N] [--var key=value ...] [--no-stop-on-error] [--json]',
     details: '''
   --preset <id|имя>      Идентификатор или имя пайплайна (обязателен)
   --input <список>       Входные файлы через запятую; флаг можно повторять;
                          допускаются позиционные аргументы
-  --out-dir <каталог>    Каталог результатов (по умолчанию — текущий каталог)
+  --out-dir <каталог>    Каталог результатов (по умолчанию — текущий каталог);
+                         алиас: --out
+  --threads <N>          Число потоков CPU для задания (целое ≥ 1)
   --var <key=value>      Переменная пайплайна (можно повторять)
   --no-stop-on-error     Не останавливать пайплайн при ошибке
                          (stop_on_error=false)''',
@@ -1815,28 +1960,40 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
     options: <_OptionSpec>[
       _OptionSpec('input'),
       _OptionSpec('lang', aliases: <String>['language']),
-      _OptionSpec('formats', repeatable: true, aliases: <String>['format']),
+      _OptionSpec(
+        'formats',
+        repeatable: true,
+        aliases: <String>['format', 'output-format'],
+      ),
       _OptionSpec('translate', takesValue: false),
-      _OptionSpec('out-dir'),
+      _OptionSpec('model'),
+      _OptionSpec('model-path'),
+      _OptionSpec('threads'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
     ],
     summary: 'Транскрибация аудио/видео (POST /api/v1/jobs/transcribe).',
     usage:
         'omniforge-cli transcribe --input <аудио|видео> '
-        '[--lang auto|ru|en|...] [--formats txt,srt,vtt] [--translate] '
+        '[--model small|medium] [--lang auto|ru|en|...] '
+        '[--formats txt,md,srt,vtt] [--threads N] [--translate] '
         '[--out-dir <каталог>] [--json]',
     details: '''
   --input <файл>         Аудио- или видеофайл (обязателен)
+  --model <small|medium> Модель Whisper (имя модели из models/whisper)
+  --model-path <файл>    Явный файл модели Whisper (альтернатива --model)
   --lang <код>           Язык: auto (по умолчанию), ru, en, ...
-  --formats <список>     txt, srt, vtt через запятую (по умолчанию txt,srt)
+  --formats <список>     txt, md, srt, vtt через запятую (по умолчанию txt,srt);
+                         алиасы: --format, --output-format
+  --threads <N>          Потоков CPU (целое ≥ 1)
   --translate            Перевести на английский (translate=true)
-  --out-dir <каталог>    Каталог результатов''',
+  --out-dir <каталог>    Каталог результатов; алиас: --out''',
   ),
   'diff': _CommandSpec(
     name: 'diff',
     options: <_OptionSpec>[
       _OptionSpec('original'),
       _OptionSpec('modified'),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
       _OptionSpec('mode'),
     ],
     summary:
@@ -1849,14 +2006,14 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
   --original <файл>      Исходный документ (обязателен)
   --modified <файл>      Изменённый документ (обязателен)
   --mode <режим>         text | visual | both
-  --out-dir <каталог>    Каталог результатов''',
+  --out-dir <каталог>    Каталог результатов; алиас: --out''',
   ),
   'redact': _CommandSpec(
     name: 'redact',
     options: <_OptionSpec>[
       _OptionSpec('input'),
       _OptionSpec('rules', repeatable: true),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
     ],
     summary:
         'Санитизация персональных данных (PII) в PDF '
@@ -1869,14 +2026,14 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
   --rules <список>       Правила через запятую: redact_inn (inn), snils,
                          passport, email, phone, card, ogrn, account;
                          по умолчанию включены все правила
-  --out-dir <каталог>    Каталог результатов''',
+  --out-dir <каталог>    Каталог результатов; алиас: --out''',
   ),
   'mail-merge': _CommandSpec(
     name: 'mail-merge',
     options: <_OptionSpec>[
       _OptionSpec('template'),
       _OptionSpec('data'),
-      _OptionSpec('out-dir'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
       _OptionSpec('name-template'),
       _OptionSpec('sheet'),
     ],
@@ -1890,7 +2047,7 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
     details: '''
   --template <файл>         Шаблон DOCX (обязателен)
   --data <файл>             Таблица данных XLSX (обязателен)
-  --out-dir <каталог>       Каталог результатов
+  --out-dir <каталог>       Каталог результатов; алиас: --out
   --name-template <шаблон>  Маска имени файла (file_name_template)
   --sheet <лист>            Имя листа таблицы данных (sheet_name)''',
   ),
@@ -1900,7 +2057,8 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
       _OptionSpec('input'),
       _OptionSpec('signature', aliases: <String>['sig']),
       _OptionSpec('apply-stamp', takesValue: false),
-      _OptionSpec('out-dir'),
+      _OptionSpec('stamp-out'),
+      _OptionSpec('out-dir', aliases: <String>['out']),
     ],
     summary:
         'Проверка электронной подписи '
@@ -1908,7 +2066,8 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
         'задание 202 при штампе (apply_stamp).',
     usage:
         'omniforge-cli verify-signature --input <pdf|p7s|sig> '
-        '[--signature <файл>] [--apply-stamp] [--out-dir <каталог>] [--json]',
+        '[--signature <файл>] [--apply-stamp | --stamp-out <путь>] '
+        '[--out-dir <каталог>] [--json]',
     details: '''
   --input <файл>            PDF с встроенной подписью или .p7s/.sig
                             (обязателен)
@@ -1916,6 +2075,8 @@ const Map<String, _CommandSpec> _commandSpecs = <String, _CommandSpec>{
                             (detached_signature_path)
   --apply-stamp             Проставить штамп ЭП (apply_stamp=true; для PDF,
                             вернёт задание 202)
-  --out-dir <каталог>       Каталог результата штампа''',
+  --stamp-out <путь>        Включить штамп и указать желаемый путь/каталог:
+                            для файла используется его родительский каталог
+  --out-dir <каталог>       Каталог результата штампа; алиас: --out''',
   ),
 };

@@ -78,7 +78,7 @@ class _ApiHarness {
     );
   }
 
-  Widget app() {
+  Widget app({Widget? section}) {
     return ProviderScope(
       overrides: [
         appPathsProvider.overrideWithValue(paths),
@@ -93,10 +93,10 @@ class _ApiHarness {
       ],
       child: MaterialApp(
         theme: ThemeData(useMaterial3: true),
-        home: const Scaffold(
+        home: Scaffold(
           body: SingleChildScrollView(
-            padding: EdgeInsets.all(16),
-            child: ApiSection(),
+            padding: const EdgeInsets.all(16),
+            child: section ?? const ApiSection(),
           ),
         ),
       ),
@@ -403,6 +403,133 @@ void main() {
       }
       expect(freed, isTrue, reason: 'порт не освободился после остановки');
       await h.dispose(tester);
+    },
+  );
+
+  testWidgets(
+    'Локальный API: разрешённые каталоги — добавление, удаление, сохранение',
+    (tester) async {
+      _setSurface(tester, const Size(430, 3200));
+      final h = (await tester.runAsync(_ApiHarness.create))!;
+      addTearDown(() async {
+        await h.dispose(tester);
+      });
+      final port = (await tester.runAsync(_freePort))!;
+      final allowedDir = Directory(p.join(h.sandbox.path, 'allowed_root'));
+      await tester.runAsync(() async {
+        await allowedDir.create(recursive: true);
+        await h.db.setSetting(ApiSettingKeys.port, '$port');
+        await h.db.setSetting(ApiSettingKeys.enabled, 'true');
+      });
+      var pickCalls = 0;
+      final section = ApiSection(
+        pickDirectory: () async {
+          pickCalls++;
+          if (pickCalls == 1) return Uri.parse('content://not-a-file');
+          return Uri.file(allowedDir.path);
+        },
+      );
+
+      await tester.pumpWidget(h.app(section: section));
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const ValueKey<String>('api-allowed-empty-warning'))
+            .evaluate()
+            .isNotEmpty,
+        reason: 'предупреждение о пустом allowlist не показано',
+      );
+      expect(find.textContaining('path_not_allowed'), findsOneWidget);
+
+      // Не-file схема отклоняется с ошибкой.
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('api-allowed-add-button')),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .textContaining('Поддерживаются только локальные каталоги')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'ошибка схемы выбора каталога не показана',
+      );
+      await _dismissSnackBar(tester);
+
+      // Повторный выбор добавляет каталог в список.
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('api-allowed-add-button')),
+      );
+      await _waitFor(
+        tester,
+        () => find.text(allowedDir.path).evaluate().isNotEmpty,
+        reason: 'выбранный каталог не появился в списке',
+      );
+
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('api-allowed-save-button')),
+      );
+      await _waitForState(
+        tester,
+        h,
+        (state) =>
+            state.allowedRoots.isNotEmpty && state.running && !state.busy,
+        reason: 'разрешённый каталог не применён',
+      );
+      final state = await _awaitState(tester, h);
+      expect(state.allowedRoots, <String>[allowedDir.path]);
+      expect(
+        await tester.runAsync(
+          () => h.db.getSetting(ApiSettingKeys.allowedRoots),
+        ),
+        contains(allowedDir.path),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const ValueKey<String>('api-allowed-empty-warning'))
+            .evaluate()
+            .isEmpty,
+        reason: 'предупреждение о пустом allowlist осталось',
+      );
+      await _waitFor(
+        tester,
+        () => find.text('Разрешённые каталоги сохранены').evaluate().isNotEmpty,
+        reason: 'снекбар сохранения каталогов не показан',
+      );
+      await _dismissSnackBar(tester);
+
+      // Удаление и сохранение пустого allowlist возвращает предупреждение.
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('api-allowed-remove-0')),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const ValueKey<String>('api-allowed-empty-warning'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('api-allowed-save-button')),
+      );
+      await _waitForState(
+        tester,
+        h,
+        (state) => state.allowedRoots.isEmpty && state.running && !state.busy,
+        reason: 'пустой allowlist не применён',
+      );
+      expect(
+        await tester.runAsync(
+          () => h.db.getSetting(ApiSettingKeys.allowedRoots),
+        ),
+        '',
+      );
+      await _dismissSnackBar(tester);
     },
   );
 

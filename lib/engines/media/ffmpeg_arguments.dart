@@ -422,6 +422,35 @@ List<String> buildFfprobeArgs(File file) => <String>[
   file.path,
 ];
 
+/// Аргументы FFmpeg для подготовки речи к `whisper.cpp`: PCM WAV 16 кГц mono.
+///
+/// `-vn` отбрасывает видеодорожку, `-map 0:a:0` выбирает первую аудиодорожку,
+/// `-ac 1`/`-ar 16000`/`-c:a pcm_s16le` приводят звук к формату, который
+/// ожидает whisper-cli (16 кГц, mono, 16-битный PCM).
+List<String> buildSpeechWavArgs({
+  required File source,
+  required String outputPath,
+}) {
+  if (outputPath.trim().isEmpty) {
+    throw const EngineException('Не указан путь результата FFmpeg.');
+  }
+  return <String>[
+    ..._baseArgs(),
+    '-i',
+    source.path,
+    '-map',
+    '0:a:0',
+    '-vn',
+    '-ac',
+    '1',
+    '-ar',
+    '16000',
+    '-c:a',
+    'pcm_s16le',
+    outputPath,
+  ];
+}
+
 List<String> _baseArgs() => List<String>.of(kFfmpegGlobalArgs);
 
 List<String> _audioCodecArgs({

@@ -191,9 +191,12 @@ final archiveEngineProvider = Provider<ArchiveEngine>((ref) {
   return engine;
 });
 
-/// whisper.cpp (`whisper-cli`) — офлайн-транскрибация в TXT/SRT/VTT.
+/// whisper.cpp (`whisper-cli`) — офлайн-транскрибация в TXT/SRT/VTT/Markdown.
 final whisperEngineProvider = Provider<WhisperEngine>((ref) {
-  final engine = WhisperEngine(paths: ref.watch(sidecarPathsProvider));
+  final engine = WhisperEngine(
+    paths: ref.watch(sidecarPathsProvider),
+    audioPreparer: buildWhisperAudioPreparer(ref.watch(mediaEngineProvider)),
+  );
   ref.onDispose(engine.dispose);
   return engine;
 });
@@ -279,6 +282,7 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     mediaEngine: ref.watch(mediaEngineProvider),
     archiveEngine: ref.watch(archiveEngineProvider),
     whisperEngine: ref.watch(whisperEngineProvider),
+    pdfEngine: ref.watch(pdfEngineProvider),
   );
   registerPipelineJobHandlers(queue, pdfEngine: ref.watch(pdfEngineProvider));
   await queue.recoverInterrupted();

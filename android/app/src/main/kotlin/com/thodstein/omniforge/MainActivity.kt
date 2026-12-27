@@ -1,10 +1,14 @@
 package com.thodstein.omniforge
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
@@ -22,10 +26,10 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Основная Activity OmniForge.
@@ -33,18 +37,20 @@ import java.util.UUID
  * Реализует MethodChannel:
  *  - `com.thodstein.omniforge/updater` — установка скачанного APK-обновления через FileProvider
  *    и системный установщик пакетов (с запросом разрешения «Установка неизвестных приложений»);
- *  - `com.thodstein.omniforge/share` — приём файлов из Share Intent (ACTION_SEND / ACTION_SEND_MULTIPLE)
- *    с копированием в кэш приложения и возвратом путей в Dart;
+ *  - `com.thodstein.omniforge/share` — приём файлов из Share/View Intent (ACTION_SEND /
+ *    ACTION_SEND_MULTIPLE / ACTION_VIEW для content:// и file://) с копированием в кэш
+ *    приложения (лимиты [InboxPolicy], вне главного потока) и возвратом путей в Dart;
  *  - `com.thodstein.omniforge/image_tools` и `com.thodstein.omniforge/pdf_tools` —
  *    нативные обработчики изображений и PDF (регистрируются контроллерами);
  *  - `com.thodstein.omniforge/ocr` — нативный OCR на ONNX Runtime (детекция DBNet,
  *    классификатор 0°/180°, распознавание строк cyrillic/english; контроллер OcrController);
  *  - `com.thodstein.omniforge/foreground` — Foreground Service длительных задач
  *    (`ping`, `start`, `update`, `stop`, `takeOpenScanner`) и событие
- *    `onOpenScanner` при запуске сканера из плитки быстрых настроек;
+ *    `onOpenScanner` при запуске сканера из плитки/внешнего Intent;
  *  - `com.thodstein.omniforge/external` — внешние пользовательские Intent Actions
- *    (`RUN_PIPELINE`, `CONVERT`, `OCR`): события `onIntent` (JSON-строка) и
- *    очередь `takePending`/`ping` (перенос через `ExternalIntentParser`);
+ *    (`RUN_PIPELINE`, `CONVERT`, `OCR` и легаси-aliases `com.omniforge.action.*`) и
+ *    Deep Link `omniforge://pipeline/...`: события `onIntent` (JSON-строка) и
+ *    очередь `takePending`/`ping`; копирование входов идёт вне главного потока;
  *  - `com.thodstein.omniforge/provider` — нативная сторона read-only
  *    ContentProvider (`ProviderBridge`): метод `query` вызывается в Dart-обёртке
  *    `AndroidContentProviderBridge`.
@@ -60,8 +66,9 @@ class MainActivity : FlutterFragmentActivity() {
         const val EXTERNAL_CHANNEL = "com.thodstein.omniforge/external"
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         const val EXTERNAL_INBOX_DIR = "external_inbox"
-        const val MAX_EXTERNAL_FILE_BYTES = 200L * 1024L * 1024L
-        const val COPY_BUFFER_SIZE = 64 * 1024
+        const val SHARED_INBOX_DIR = "shared_inbox"
+        const val REQUEST_NOTIFICATION_PERMISSION = 4203
+        const val MAX_PENDING_EXTERNAL_INTENTS = 64
         val UNSAFE_INBOX_CHARS = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]")
     }
 
@@ -84,6 +91,15 @@ class MainActivity : FlutterFragmentActivity() {
     private var externalDartReady = false
     private val pendingExternalIntents = ArrayDeque<String>()
     private var providerChannel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "omniforge-intent-io").apply { isDaemon = true }
+        }
+    private var notificationPermissionRequested = false
+
+    @Volatile
+    private var destroyed = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -117,7 +133,7 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "takeSharedFiles" -> result.success(drainSharedFiles())
+                    "takeSharedFiles" -> takeSharedFilesAsync(result)
                     else -> result.notImplemented()
                 }
             }
@@ -138,6 +154,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        destroyed = false
+        executeIo { cleanupStaleExternalInbox() }
         captureShareIntent(intent)
         handleOpenScannerIntent(intent)
         handleExternalIntent(intent)
@@ -161,6 +179,13 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        try {
+            ioExecutor.shutdownNow()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось остановить исполнитель фоновой обработки Intent", error)
+        }
+        pendingSharedUris.clear()
         scannerController?.dispose()
         scannerController = null
         imageProcessor?.dispose()
@@ -253,15 +278,26 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun captureShareIntent(intent: Intent?) {
         if (intent == null) return
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val uri = extractSingleStream(intent)
-                if (uri != null) pendingSharedUris.add(uri)
+        try {
+            when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    val uri = extractSingleStream(intent)
+                    if (uri != null) pendingSharedUris.add(uri)
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val uris = extractMultipleStreams(intent)
+                    if (uris != null) pendingSharedUris.addAll(uris)
+                }
+                Intent.ACTION_VIEW -> {
+                    val data = intent.data ?: return
+                    val scheme = data.scheme?.lowercase(Locale.ROOT)
+                    if (scheme == "content" || scheme == "file") {
+                        pendingSharedUris.add(data)
+                    }
+                }
             }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = extractMultipleStreams(intent)
-                if (uris != null) pendingSharedUris.addAll(uris)
-            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось разобрать входящий файловый Intent", error)
         }
     }
 
@@ -281,23 +317,61 @@ class MainActivity : FlutterFragmentActivity() {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
         }
 
-    private fun drainSharedFiles(): List<String> {
-        val result = mutableListOf<String>()
+    /**
+     * Забирает накопленные Share/View URI и копирует их в `cache/shared_inbox`
+     * на отдельном потоке, возвращая пути в Dart через `result.success` на главном.
+     */
+    private fun takeSharedFilesAsync(result: MethodChannel.Result) {
+        if (destroyed) {
+            pendingSharedUris.clear()
+            safeResultSuccess(result, emptyList<String>())
+            return
+        }
         val uris = pendingSharedUris.toList()
         pendingSharedUris.clear()
-        for (uri in uris) {
-            try {
-                val copied = copySharedUri(uri)
-                if (copied != null) result.add(copied)
-            } catch (error: Exception) {
-                Log.w(TAG, "Не удалось скопировать файл из Share Intent: $uri", error)
+        val accepted =
+            executeIo {
+                val copiedFiles = ArrayList<File>()
+                val paths = ArrayList<String>()
+                try {
+                    val budget = InboxPolicy.shareBudget()
+                    for (uri in uris) {
+                        if (destroyed) break
+                        val copied = copySharedUri(uri, budget, copiedFiles)
+                        if (copied != null) paths.add(copied)
+                    }
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Не удалось скопировать файлы входящего Share Intent", error)
+                }
+                postToMain {
+                    if (destroyed || isFinishing) {
+                        cleanupCopiedFiles(copiedFiles)
+                        safeResultSuccess(result, emptyList<String>())
+                    } else {
+                        try {
+                            result.success(paths)
+                        } catch (error: Throwable) {
+                            Log.w(TAG, "Не удалось вернуть файлы Share Intent в Dart", error)
+                            cleanupCopiedFiles(copiedFiles)
+                        }
+                    }
+                }
             }
+        if (!accepted) {
+            safeResultSuccess(result, emptyList<String>())
         }
-        return result
     }
 
-    private fun copySharedUri(uri: Uri): String? {
-        val directory = File(cacheDir, "shared_inbox/${UUID.randomUUID()}").apply { mkdirs() }
+    private fun copySharedUri(
+        uri: Uri,
+        budget: InboxPolicy.CopyBudget,
+        copied: MutableList<File>,
+    ): String? {
+        if (!budget.canAcceptFile()) {
+            Log.w(TAG, "Превышен лимит числа или суммарного объёма файлов Share Intent")
+            return null
+        }
+        val directory = File(cacheDir, "$SHARED_INBOX_DIR/${UUID.randomUUID()}").apply { mkdirs() }
         val name = resolveDisplayName(uri) ?: "shared_${System.currentTimeMillis()}"
         val safeName =
             name
@@ -305,11 +379,35 @@ class MainActivity : FlutterFragmentActivity() {
                 .take(120)
                 .ifBlank { "shared_file" }
         val target = File(directory, safeName)
-        val input = contentResolver.openInputStream(uri) ?: return null
-        input.use { source ->
-            FileOutputStream(target).use { output -> source.copyTo(output) }
+        var success = false
+        try {
+            val input =
+                contentResolver.openInputStream(uri) ?: run {
+                    Log.w(TAG, "Не удалось открыть поток Share Intent")
+                    return null
+                }
+            input.use { source ->
+                FileOutputStream(target).use { output ->
+                    if (!InboxPolicy.copyWithBudget(source, output, budget)) {
+                        Log.w(
+                            TAG,
+                            "Файл Share Intent превышает лимит ${InboxPolicy.MAX_SHARE_FILE_BYTES} байт или общий лимит",
+                        )
+                        return null
+                    }
+                }
+            }
+            success = true
+            copied.add(target)
+            return target.absolutePath
+        } catch (error: Exception) {
+            Log.w(TAG, "Не удалось скопировать файл Share Intent", error)
+            return null
+        } finally {
+            if (!success) {
+                deleteInboxArtifacts(target, directory, "Share Intent")
+            }
         }
-        return target.absolutePath
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -370,6 +468,7 @@ class MainActivity : FlutterFragmentActivity() {
                             ForegroundService.updateIntent(this, args.title, args.text, args.progress)
                         }
                     ContextCompat.startForegroundService(this, intent)
+                    requestNotificationPermissionIfNeeded()
                     result.success(true)
                 } catch (error: Exception) {
                     Log.w(TAG, "Не удалось запустить фоновый сервис задач", error)
@@ -380,12 +479,14 @@ class MainActivity : FlutterFragmentActivity() {
                     )
                 }
             }
-            "stop" ->
+            "stop" -> {
+                foregroundDartReady = true
                 try {
-                    foregroundDartReady = true
-                    startService(ForegroundService.stopIntent(this))
+                    // stopService безопасен из фона (в отличие от startService на Android 8+);
+                    // ForegroundService.onDestroy снимает уведомление через stopForeground.
+                    stopService(Intent(this, ForegroundService::class.java))
                     result.success(true)
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
                     Log.w(TAG, "Не удалось остановить фоновый сервис задач", error)
                     result.error(
                         "ENGINE_ERROR",
@@ -393,7 +494,29 @@ class MainActivity : FlutterFragmentActivity() {
                         null,
                     )
                 }
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationPermissionRequested) return
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            if (isFinishing || isDestroyed) return
+            notificationPermissionRequested = true
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATION_PERMISSION,
+            )
+        } catch (error: Throwable) {
+            notificationPermissionRequested = false
+            Log.w(TAG, "Не удалось запросить разрешение на уведомления", error)
         }
     }
 
@@ -423,12 +546,18 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun handleOpenScannerIntent(intent: Intent?) {
-        if (intent?.action != ACTION_OPEN_SCANNER) return
-        // Сбрасываем действие, чтобы повторное создание Activity не открывало
-        // сканер заново без явного нажатия плитки.
-        intent.action = null
-        pendingOpenScanner = true
-        deliverOpenScanner()
+        if (intent == null) return
+        try {
+            val action = intent.action ?: return
+            if (!ExternalIntentParser.isOpenScannerAction(action)) return
+            // Сбрасываем действие, чтобы повторное создание Activity не открывало
+            // сканер заново без явного нажатия плитки/внешнего Intent.
+            intent.action = null
+            pendingOpenScanner = true
+            deliverOpenScanner()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось обработать Intent открытия сканера", error)
+        }
     }
 
     private fun deliverOpenScanner() {
@@ -437,7 +566,7 @@ class MainActivity : FlutterFragmentActivity() {
         pendingOpenScanner = false
         try {
             channel.invokeMethod("onOpenScanner", null)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             pendingOpenScanner = true
             Log.w(TAG, "Не удалось передать событие открытия сканера в Dart", error)
         }
@@ -471,112 +600,243 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /**
-     * Обрабатывает внешние пользовательские Intent Actions (`RUN_PIPELINE`, `CONVERT`, `OCR`).
+     * Обрабатывает внешние пользовательские Intent Actions и Deep Link.
      *
-     * `content://` потоки копируются в `cache/external_inbox/<uuid>/<безопасное имя>`
-     * с лимитом [MAX_EXTERNAL_FILE_BYTES]; `file://` и обычные пути проверяются на
-     * существование файла. После нормализации и валидации [ExternalIntentParser]
-     * событие передаётся в Dart (`onIntent`) либо ставится в очередь до `takePending`.
+     * Чтение extras — только по известным ключам ([ExternalIntentParser.EXTERNAL_EXTRA_KEYS])
+     * с перехватом ошибок Parcelable; неизвестные extras игнорируются. Копирование
+     * `content://` потоков, проверка путей и разбор выполняются на отдельном потоке
+     * [ioExecutor] с лимитами [InboxPolicy]; доставка в Dart — на главном потоке.
      * Action/extras/data сбрасываются сразу, чтобы не обработать Intent повторно.
      */
     private fun handleExternalIntent(intent: Intent?) {
         if (intent == null) return
-        val action = intent.action ?: return
-        if (!ExternalIntentParser.isHandledAction(action)) return
-        val extras = readIntentExtras(intent)
-        val streamUris = extractExternalStreamUris(intent).distinctBy { it.toString() }
-        val dataUri = intent.data
-        intent.action = null
-        intent.replaceExtras(null)
-        intent.data = null
-        intent.clipData = null
-
-        val copiedFiles = ArrayList<File>()
-        val streamPaths = ArrayList<String>()
-        for (uri in streamUris) {
-            val resolved = resolveExternalUri(uri, copiedFiles)
-            if (resolved != null) {
-                streamPaths.add(resolved)
-            } else {
-                Log.w(TAG, "Пропущен файл из EXTRA_STREAM внешнего Intent: $uri")
+        try {
+            val action = intent.action ?: return
+            val dataUri = intent.data
+            val dataText = dataUri?.toString()
+            val deepLink =
+                action == ExternalIntentParser.ACTION_VIEW &&
+                    ExternalIntentParser.isDeepLinkData(dataText)
+            if (!ExternalIntentParser.isHandledAction(action) && !deepLink) return
+            val extras = readIntentExtras(intent)
+            val streamValues = readStreamValues(extras)
+            if (extras.containsKey(ExternalIntentParser.EXTRA_RETURN_TEXT)) {
+                Log.i(
+                    TAG,
+                    "Внешний Intent запросил extra_return_text: ActivityResult не используется, " +
+                        "результат OCR доступен через очередь задач",
+                )
             }
+            try {
+                intent.action = null
+                intent.replaceExtras(null)
+                intent.data = null
+                intent.clipData = null
+            } catch (error: Throwable) {
+                Log.w(TAG, "Не удалось сбросить обработанный внешний Intent", error)
+            }
+            val pathDataUri = if (deepLink) null else dataUri
+            executeIo {
+                processExternalIntent(
+                    action = action,
+                    deepLink = deepLink,
+                    extras = extras,
+                    streamValues = streamValues,
+                    dataUri = pathDataUri,
+                    dataText = dataText,
+                )
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось обработать внешний Intent", error)
         }
-        val dataPath = dataUri?.let { resolveExternalUri(it, copiedFiles) }
-        when (val result = ExternalIntentParser.parse(action, extras, streamPaths, dataPath)) {
-            is ExternalIntentParseResult.NotHandled -> cleanupCopiedFiles(copiedFiles)
-            is ExternalIntentParseResult.Invalid -> {
-                Log.w(TAG, "Внешний Intent отклонён (${result.code}): ${result.message}")
-                cleanupCopiedFiles(copiedFiles)
-            }
-            is ExternalIntentParseResult.Parsed -> {
-                val resolvedPaths = ArrayList<String>()
-                val seen = LinkedHashSet<String>()
-                for (rawPath in result.intent.paths) {
-                    val resolved = resolveExternalPath(rawPath, copiedFiles)
-                    if (resolved == null) {
-                        Log.w(TAG, "Файл внешнего Intent недоступен и пропущен")
-                        continue
-                    }
-                    if (seen.add(resolved)) resolvedPaths.add(resolved)
-                }
-                if (resolvedPaths.isEmpty()) {
-                    Log.w(TAG, "Внешний Intent ${result.intent.type.wireName} не содержит доступных файлов")
+    }
+
+    private fun processExternalIntent(
+        action: String,
+        deepLink: Boolean,
+        extras: Map<String, Any?>,
+        streamValues: List<String>,
+        dataUri: Uri?,
+        dataText: String?,
+    ) {
+        cleanupStaleExternalInbox()
+        if (destroyed) return
+        val budget = InboxPolicy.externalBudget()
+        val copiedFiles = ArrayList<File>()
+        try {
+            val streamPaths = ArrayList<String>()
+            val seenStreams = HashSet<String>()
+            for (raw in streamValues) {
+                if (destroyed) {
                     cleanupCopiedFiles(copiedFiles)
                     return
                 }
-                deliverExternalIntent(result.intent.copy(paths = resolvedPaths).toJson())
+                if (!seenStreams.add(raw)) continue
+                val resolved = resolveExternalPath(raw, copiedFiles, budget)
+                if (resolved != null) {
+                    streamPaths.add(resolved)
+                } else {
+                    Log.w(TAG, "Файл из EXTRA_STREAM внешнего Intent пропущен")
+                }
             }
+            val dataPath =
+                if (!deepLink && dataUri != null) {
+                    resolveExternalPath(dataUri.toString(), copiedFiles, budget)
+                } else {
+                    null
+                }
+            val parseResult =
+                if (deepLink) {
+                    ExternalIntentParser.parse(action, extras, emptyList(), null, data = dataText)
+                } else {
+                    ExternalIntentParser.parse(action, extras, streamPaths, dataPath)
+                }
+            when (parseResult) {
+                is ExternalIntentParseResult.NotHandled -> {
+                    cleanupCopiedFiles(copiedFiles)
+                }
+                is ExternalIntentParseResult.Invalid -> {
+                    Log.w(TAG, "Внешний Intent отклонён (${parseResult.code}): ${parseResult.message}")
+                    cleanupCopiedFiles(copiedFiles)
+                }
+                is ExternalIntentParseResult.Parsed -> {
+                    val resolvedPaths = ArrayList<String>()
+                    val seen = HashSet<String>()
+                    for (rawPath in parseResult.intent.paths) {
+                        if (destroyed) {
+                            cleanupCopiedFiles(copiedFiles)
+                            return
+                        }
+                        val resolved = resolveExternalPath(rawPath, copiedFiles, budget)
+                        if (resolved == null) {
+                            Log.w(TAG, "Файл внешнего Intent недоступен и пропущен")
+                            continue
+                        }
+                        if (seen.add(resolved)) resolvedPaths.add(resolved)
+                    }
+                    if (resolvedPaths.isEmpty()) {
+                        Log.w(TAG, "Внешний Intent ${parseResult.intent.type.wireName} не содержит доступных файлов")
+                        cleanupCopiedFiles(copiedFiles)
+                        return
+                    }
+                    val payload = parseResult.intent.copy(paths = resolvedPaths).toJson()
+                    postToMain {
+                        if (destroyed) {
+                            cleanupCopiedFiles(copiedFiles)
+                        } else {
+                            deliverExternalIntent(payload)
+                        }
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Ошибка обработки внешнего Intent", error)
+            cleanupCopiedFiles(copiedFiles)
         }
     }
 
     private fun deliverExternalIntent(json: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                try {
+                    deliverExternalIntent(json)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Не удалось передать внешний Intent в Dart", error)
+                }
+            }
+            return
+        }
         val channel = externalChannel
         if (!externalDartReady || channel == null) {
-            pendingExternalIntents.addLast(json)
+            enqueuePendingExternal(json)
             return
         }
         try {
             channel.invokeMethod("onIntent", json)
-        } catch (error: Exception) {
-            pendingExternalIntents.addLast(json)
+        } catch (error: Throwable) {
+            enqueuePendingExternal(json)
             Log.w(TAG, "Не удалось передать внешний Intent в Dart", error)
         }
     }
 
+    private fun enqueuePendingExternal(json: String) {
+        if (pendingExternalIntents.size >= MAX_PENDING_EXTERNAL_INTENTS) {
+            pendingExternalIntents.removeFirst()
+            Log.w(TAG, "Очередь внешних Intent переполнена, самый старый элемент отклонён")
+        }
+        pendingExternalIntents.addLast(json)
+    }
+
     @Suppress("DEPRECATION")
     private fun readIntentExtras(intent: Intent): Map<String, Any?> {
-        val bundle = intent.extras ?: return emptyMap()
         val extras = LinkedHashMap<String, Any?>()
-        for (key in bundle.keySet()) {
-            extras[key] = bundle.get(key)
+        val bundle =
+            try {
+                intent.extras
+            } catch (error: Throwable) {
+                Log.w(TAG, "Не удалось прочитать extras внешнего Intent", error)
+                null
+            } ?: return extras
+        for (key in ExternalIntentParser.EXTERNAL_EXTRA_KEYS) {
+            try {
+                if (!bundle.containsKey(key)) continue
+                val normalized = normalizeExtraValue(bundle.get(key)) ?: continue
+                extras[key] = normalized
+            } catch (error: Throwable) {
+                Log.w(TAG, "Не удалось прочитать extra «$key» внешнего Intent: ${error.javaClass.simpleName}")
+            }
         }
         return extras
     }
 
-    @Suppress("DEPRECATION")
-    private fun extractExternalStreamUris(intent: Intent): List<Uri> {
-        val raw = intent.extras?.get(ExternalIntentParser.EXTRA_STREAM) ?: return emptyList()
-        val uris = ArrayList<Uri>()
+    private fun normalizeExtraValue(raw: Any?): Any? =
         when (raw) {
-            is Uri -> uris.add(raw)
-            is Array<*> -> for (item in raw) if (item is Uri) uris.add(item)
-            is Iterable<*> -> for (item in raw) if (item is Uri) uris.add(item)
+            null -> null
+            is String, is Boolean, is Int, is Long -> raw
+            is Uri -> raw.toString()
+            is Array<*> -> normalizeExtraList(raw.asList())
+            is Iterable<*> -> normalizeExtraList(raw.toList())
+            else -> null
         }
-        return uris
+
+    private fun normalizeExtraList(items: List<*>): Any? {
+        val result = ArrayList<Any?>(items.size)
+        for (item in items) {
+            when (item) {
+                null -> continue
+                is String -> result.add(item)
+                is Uri -> result.add(item.toString())
+                is Boolean, is Int, is Long -> result.add(item)
+                else -> Unit
+            }
+        }
+        return result
+    }
+
+    private fun readStreamValues(extras: Map<String, Any?>): List<String> {
+        val raw = extras[ExternalIntentParser.EXTRA_STREAM] ?: return emptyList()
+        val result = ArrayList<String>()
+        when (raw) {
+            is String -> if (raw.isNotBlank()) result.add(raw)
+            is Array<*> -> for (item in raw) if (item is String && item.isNotBlank()) result.add(item)
+            is Iterable<*> -> for (item in raw) if (item is String && item.isNotBlank()) result.add(item)
+        }
+        return result
     }
 
     private fun resolveExternalPath(
         raw: String,
         copied: MutableList<File>,
+        budget: InboxPolicy.CopyBudget,
     ): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         val lower = trimmed.lowercase(Locale.ROOT)
         return when {
-            lower.startsWith("content://") -> resolveExternalUri(Uri.parse(trimmed), copied)
-            lower.startsWith("file://") -> resolveExternalUri(Uri.parse(trimmed), copied)
+            lower.startsWith("content://") -> resolveExternalUri(Uri.parse(trimmed), copied, budget)
+            lower.startsWith("file://") -> resolveExternalUri(Uri.parse(trimmed), copied, budget)
             trimmed.contains("://") -> {
-                Log.w(TAG, "Неподдерживаемая схема URI во внешнем Intent: $trimmed")
+                Log.w(TAG, "Неподдерживаемая схема URI во внешнем Intent")
                 null
             }
             else -> validateLocalFile(trimmed)
@@ -586,9 +846,10 @@ class MainActivity : FlutterFragmentActivity() {
     private fun resolveExternalUri(
         uri: Uri,
         copied: MutableList<File>,
+        budget: InboxPolicy.CopyBudget,
     ): String? =
         when (uri.scheme?.lowercase(Locale.ROOT)) {
-            "content" -> copyExternalUri(uri, copied)
+            "content" -> copyExternalUri(uri, copied, budget)
             "file", null -> validateLocalFile(uri.path)
             else -> {
                 Log.w(TAG, "Неподдерживаемая схема URI во внешнем Intent: ${uri.scheme}")
@@ -603,11 +864,11 @@ class MainActivity : FlutterFragmentActivity() {
             try {
                 File(raw).canonicalFile
             } catch (error: Exception) {
-                Log.w(TAG, "Некорректный путь во внешнем Intent: $raw", error)
+                Log.w(TAG, "Некорректный путь во внешнем Intent", error)
                 return null
             }
         if (!file.isFile) {
-            Log.w(TAG, "Файл из внешнего Intent не найден: $raw")
+            Log.w(TAG, "Файл из внешнего Intent не найден")
             return null
         }
         return file.absolutePath
@@ -616,7 +877,12 @@ class MainActivity : FlutterFragmentActivity() {
     private fun copyExternalUri(
         uri: Uri,
         copied: MutableList<File>,
+        budget: InboxPolicy.CopyBudget,
     ): String? {
+        if (!budget.canAcceptFile()) {
+            Log.w(TAG, "Превышен лимит числа или суммарного объёма файлов внешнего Intent")
+            return null
+        }
         val directory = File(cacheDir, "$EXTERNAL_INBOX_DIR/${UUID.randomUUID()}").apply { mkdirs() }
         val name = sanitizeInboxName(resolveDisplayName(uri)) ?: buildFallbackInboxName(uri)
         val target = File(directory, name)
@@ -624,13 +890,16 @@ class MainActivity : FlutterFragmentActivity() {
         try {
             val input =
                 contentResolver.openInputStream(uri) ?: run {
-                    Log.w(TAG, "Не удалось открыть поток внешнего Intent: $uri")
+                    Log.w(TAG, "Не удалось открыть поток внешнего Intent")
                     return null
                 }
             input.use { source ->
                 FileOutputStream(target).use { output ->
-                    if (!copyWithLimit(source, output)) {
-                        Log.w(TAG, "Файл из внешнего Intent превышает лимит $MAX_EXTERNAL_FILE_BYTES байт")
+                    if (!InboxPolicy.copyWithBudget(source, output, budget)) {
+                        Log.w(
+                            TAG,
+                            "Файл внешнего Intent превышает лимит ${InboxPolicy.MAX_EXTERNAL_FILE_BYTES} байт или общий лимит",
+                        )
                         return null
                     }
                 }
@@ -639,31 +908,13 @@ class MainActivity : FlutterFragmentActivity() {
             copied.add(target)
             return target.absolutePath
         } catch (error: Exception) {
-            Log.w(TAG, "Не удалось скопировать файл из внешнего Intent: $uri", error)
+            Log.w(TAG, "Не удалось скопировать файл из внешнего Intent", error)
             return null
         } finally {
             if (!success) {
-                target.delete()
-                directory.delete()
+                deleteInboxArtifacts(target, directory, "внешнего Intent")
             }
         }
-    }
-
-    private fun copyWithLimit(
-        source: InputStream,
-        target: OutputStream,
-    ): Boolean {
-        val buffer = ByteArray(COPY_BUFFER_SIZE)
-        var total = 0L
-        while (true) {
-            val read = source.read(buffer)
-            if (read < 0) break
-            if (read == 0) continue
-            total += read
-            if (total > MAX_EXTERNAL_FILE_BYTES) return false
-            target.write(buffer, 0, read)
-        }
-        return true
     }
 
     private fun sanitizeInboxName(value: String?): String? {
@@ -692,14 +943,83 @@ class MainActivity : FlutterFragmentActivity() {
         return "intent_${System.currentTimeMillis()}.$extension"
     }
 
+    private fun cleanupStaleExternalInbox(): Int {
+        val root = File(cacheDir, EXTERNAL_INBOX_DIR)
+        return try {
+            val removed = InboxPolicy.cleanupStaleEntries(root, System.currentTimeMillis())
+            if (removed > 0) {
+                Log.i(TAG, "Удалено устаревших элементов external_inbox: $removed")
+            }
+            removed
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось очистить устаревшие файлы external_inbox", error)
+            0
+        }
+    }
+
+    private fun deleteInboxArtifacts(
+        target: File,
+        directory: File,
+        label: String,
+    ) {
+        try {
+            target.delete()
+            directory.delete()
+        } catch (error: Exception) {
+            Log.w(TAG, "Не удалось удалить временный файл $label", error)
+        }
+    }
+
     private fun cleanupCopiedFiles(files: List<File>) {
         for (file in files) {
-            try {
-                file.delete()
-                file.parentFile?.delete()
-            } catch (error: Exception) {
-                Log.w(TAG, "Не удалось удалить временный файл внешнего Intent: ${file.name}", error)
+            deleteInboxArtifacts(file, file.parentFile ?: file, "обработанного Intent")
+        }
+    }
+
+    private fun executeIo(block: () -> Unit): Boolean =
+        try {
+            ioExecutor.execute {
+                try {
+                    block()
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Ошибка фоновой обработки Intent", error)
+                }
             }
+            true
+        } catch (error: RejectedExecutionException) {
+            Log.w(TAG, "Фоновая обработка Intent недоступна: Activity завершена", error)
+            false
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось запустить фоновую обработку Intent", error)
+            false
+        }
+
+    private fun postToMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                action()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Ошибка отложенного действия OmniForge", error)
+            }
+            return
+        }
+        mainHandler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Ошибка отложенного действия OmniForge", error)
+            }
+        }
+    }
+
+    private fun safeResultSuccess(
+        result: MethodChannel.Result,
+        value: Any?,
+    ) {
+        try {
+            result.success(value)
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось завершить вызов канала", error)
         }
     }
 }

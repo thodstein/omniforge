@@ -32,11 +32,13 @@ abstract final class PdfPrintLayout {
         return (columns: 2, rows: 3);
       case 9:
         return (columns: 3, rows: 3);
+      case 16:
+        return (columns: 4, rows: 4);
       default:
         throw ArgumentError.value(
           perSheet,
           'perSheet',
-          'Поддерживается 2, 4, 6 или 9 страниц на листе',
+          'Поддерживается 2, 4, 6, 9 или 16 страниц на листе',
         );
     }
   }

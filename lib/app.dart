@@ -1,7 +1,11 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/l10n/app_localizations.dart';
+import 'core/logging/app_logger.dart';
+import 'core/providers.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/status_views.dart';
 import 'features/dashboard/import_queue_controller.dart';
@@ -26,13 +30,33 @@ class OmniForgeApp extends ConsumerStatefulWidget {
 
 class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _onExitRequested,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _consumeSharedFiles();
     });
+  }
+
+  /// Плановая зачистка следов при штатном выходе («Чистый след»).
+  Future<AppExitResponse> _onExitRequested() async {
+    try {
+      await ref.read(tempFileManagerProvider).sweepStale();
+    } on Object catch (error) {
+      AppLogger.warn('app', 'Очистка temp при выходе не удалась: $error');
+    }
+    return AppExitResponse.exit;
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener?.dispose();
+    super.dispose();
   }
 
   /// Забирает файлы из Android Share Intent и добавляет их в рабочую область.

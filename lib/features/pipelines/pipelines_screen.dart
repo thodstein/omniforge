@@ -2,9 +2,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../../core/logging/app_logger.dart';
 import '../../core/pipeline/pipeline_templates.dart';
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
+import '../../core/watch/watch_folder_providers.dart';
 import '../../core/widgets/status_views.dart';
 import '../shell/shell_tab_provider.dart';
 import 'pipeline_editor_screen.dart';
@@ -191,7 +193,24 @@ class _PipelinesScreenState extends ConsumerState<PipelinesScreen> {
     if (confirmed != true || !mounted) return;
     try {
       final database = await ref.read(databaseProvider.future);
+      final linkedRules = (await database.listWatchFolders())
+          .where((rule) => rule.pipelineId == pipeline.id)
+          .toList(growable: false);
       await database.deletePipeline(pipeline.id);
+      if (linkedRules.isNotEmpty) {
+        // Правила горячих папок удаляются каскадно; перезагружаем watcher'ы,
+        // чтобы не оставались «призрачные» наблюдатели удалённого пайплайна.
+        try {
+          final service = await ref.read(watchFolderServiceProvider.future);
+          await service.reload();
+        } on Object catch (error) {
+          AppLogger.warn(
+            'pipelines',
+            'Не удалось перезагрузить горячие папки после удаления пайплайна: '
+                '$error',
+          );
+        }
+      }
       if (!mounted) return;
       await _load();
       if (!mounted) return;

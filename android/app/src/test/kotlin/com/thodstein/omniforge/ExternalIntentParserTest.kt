@@ -509,4 +509,324 @@ class ExternalIntentParserTest {
             )
         assertEquals("BAD_ARGS", controlName.code)
     }
+
+    @Test
+    fun legacyActionAliasesAndExtrasMapToCanonical() {
+        assertEquals(
+            ExternalIntentParser.ACTION_RUN_PIPELINE,
+            ExternalIntentParser.canonicalAction(ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY),
+        )
+        assertEquals(
+            ExternalIntentParser.ACTION_CONVERT,
+            ExternalIntentParser.canonicalAction(ExternalIntentParser.ACTION_CONVERT_LEGACY),
+        )
+        assertEquals(
+            ExternalIntentParser.ACTION_OCR,
+            ExternalIntentParser.canonicalAction(ExternalIntentParser.ACTION_OCR_LEGACY),
+        )
+        assertNull(ExternalIntentParser.canonicalAction("com.omniforge.action.OTHER"))
+        assertTrue(ExternalIntentParser.isHandledAction(ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY))
+        assertTrue(ExternalIntentParser.isHandledAction(ExternalIntentParser.ACTION_CONVERT_LEGACY))
+        assertTrue(ExternalIntentParser.isHandledAction(ExternalIntentParser.ACTION_OCR_LEGACY))
+
+        val pipeline =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_PRESET_ID to "  archive_document ",
+                        ExternalIntentParser.EXTRA_STREAM_LIST to
+                            arrayOf(
+                                " content://provider/doc.pdf ",
+                                "/docs/2.pdf",
+                            ),
+                    ),
+                ),
+            )
+        assertEquals(ExternalIntentType.PIPELINE, pipeline.type)
+        assertEquals("archive_document", pipeline.pipelineId)
+        assertNull(pipeline.pipelineName)
+        assertEquals(listOf("content://provider/doc.pdf", "/docs/2.pdf"), pipeline.paths)
+
+        val canonical =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_RUN_PIPELINE,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_PIPELINE_ID to "canonical",
+                        ExternalIntentParser.EXTRA_PRESET_ID to "ignored-old",
+                        ExternalIntentParser.EXTRA_INPUT_PATHS to listOf("/docs/a.pdf"),
+                        ExternalIntentParser.EXTRA_STREAM_LIST to listOf("/docs/a.pdf", "/docs/b.pdf"),
+                    ),
+                ),
+            )
+        assertEquals("canonical", canonical.pipelineId)
+        assertEquals(listOf("/docs/a.pdf", "/docs/b.pdf"), canonical.paths)
+
+        val convert =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_CONVERT_LEGACY,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_TARGET_FORMAT to "pdf",
+                        ExternalIntentParser.EXTRA_STREAM_LIST to arrayOf("/in/a.docx"),
+                    ),
+                ),
+            )
+        assertEquals(ExternalIntentType.CONVERT, convert.type)
+        assertEquals(listOf("/in/a.docx"), convert.paths)
+        assertEquals("pdf", convert.targetFormat)
+    }
+
+    @Test
+    fun languagesStringSeparatorsAndLimit() {
+        fun langs(
+            key: String,
+            value: Any?,
+        ): List<String> =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        key to value,
+                    ),
+                ),
+            ).languages
+
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANGUAGES, "ru,en"))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANGUAGES, "ru en"))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANGUAGES, "ru;en"))
+        assertEquals(listOf("ru", "en", "en-us"), langs(ExternalIntentParser.EXTRA_LANGUAGES, " RU, en ; EN-US "))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANGUAGES, arrayOf("ru,en")))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANGUAGES, listOf("ru;en")))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANG, "ru,en"))
+        assertEquals(listOf("ru", "en"), langs(ExternalIntentParser.EXTRA_LANG, arrayOf("ru", "en")))
+
+        val invalidToken =
+            invalid(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_LANGUAGES to "ru,??",
+                    ),
+                ),
+            )
+        assertEquals("BAD_ARGS", invalidToken.code)
+        assertTrue(invalidToken.message.contains("языка"))
+
+        val seventeen = (0 until 17).joinToString(",") { index -> "l" + ('a' + index) }
+        val tooMany =
+            invalid(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_LANGUAGES to seventeen,
+                    ),
+                ),
+            )
+        assertEquals("BAD_ARGS", tooMany.code)
+        assertTrue(tooMany.message.contains("16"))
+
+        val duplicateString =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_LANGUAGES to "ru,ru;RU en",
+                    ),
+                ),
+            )
+        assertEquals(listOf("ru", "en"), duplicateString.languages)
+    }
+
+    @Test
+    fun legacyOcrExtrasNormalizeOutputModeAndReturnText() {
+        fun format(extra: Map<String, Any?>): String =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg") + extra,
+                ),
+            ).outputFormat ?: ""
+
+        assertEquals("text", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "PLAIN_TEXT")))
+        assertEquals("searchable_pdf", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "SEARCHABLE_PDF")))
+        assertEquals("tables", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "STRUCTURED_JSON")))
+        assertEquals("tables", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "tables")))
+        assertEquals("md", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "MD")))
+        assertEquals("md", format(mapOf(ExternalIntentParser.EXTRA_OUTPUT_MODE to "markdown")))
+        assertEquals(
+            "text",
+            format(
+                mapOf(
+                    ExternalIntentParser.EXTRA_OUTPUT_FORMAT to "searchable_pdf",
+                    ExternalIntentParser.EXTRA_RETURN_TEXT to true,
+                ),
+            ),
+        )
+        assertEquals(
+            "text",
+            format(
+                mapOf(
+                    ExternalIntentParser.EXTRA_OUTPUT_FORMAT to "searchable_pdf",
+                    ExternalIntentParser.EXTRA_RETURN_TEXT to "true",
+                ),
+            ),
+        )
+        assertEquals(
+            "searchable_pdf",
+            format(
+                mapOf(
+                    ExternalIntentParser.EXTRA_OUTPUT_FORMAT to "searchable_pdf",
+                    ExternalIntentParser.EXTRA_RETURN_TEXT to false,
+                ),
+            ),
+        )
+
+        val badReturn =
+            invalid(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_RETURN_TEXT to "maybe",
+                    ),
+                ),
+            )
+        assertEquals("BAD_ARGS", badReturn.code)
+        val badModeType =
+            invalid(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_OUTPUT_MODE to 5,
+                    ),
+                ),
+            )
+        assertEquals("BAD_ARGS", badModeType.code)
+    }
+
+    @Test
+    fun deepLinkParsesContractExampleAndVariants() {
+        val contractLink =
+            "omniforge://pipeline/archive_document" +
+                "?uri=content%3A%2F%2Fcom.myapp%2Ffiles%2Fdoc.pdf&callback=myapp%3A%2F%2Fprocessed"
+        assertTrue(ExternalIntentParser.isDeepLinkData(contractLink))
+        assertFalse(ExternalIntentParser.isDeepLinkData("https://example.org/pipeline"))
+        val intent = parsed(ExternalIntentParser.parseDeepLink(contractLink))
+        assertEquals(ExternalIntentType.PIPELINE, intent.type)
+        assertEquals("archive_document", intent.pipelineId)
+        assertNull(intent.pipelineName)
+        assertEquals(listOf("content://com.myapp/files/doc.pdf"), intent.paths)
+        assertNull(intent.outputDir)
+
+        val upper =
+            parsed(
+                ExternalIntentParser.parseDeepLink(
+                    "OMNIFORGE://PIPELINE/%D0%9D%D0%BE%D1%87%D0%BD%D0%BE%D0%B9" +
+                        "?input=%2Fdocs%2Fa.pdf&file=%2Fdocs%2Fb.pdf&output=%2Fout&callback=ignored",
+                ),
+            )
+        assertEquals("Ночной", upper.pipelineId)
+        assertEquals(listOf("/docs/a.pdf", "/docs/b.pdf"), upper.paths)
+        assertEquals("/out", upper.outputDir)
+
+        val queryId =
+            parsed(
+                ExternalIntentParser.parseDeepLink(
+                    "omniforge://pipeline?pipeline_name=OCR%20%D0%BF%D0%B0%D0%BA%D0%B5%D1%82" +
+                        "&file=%2Fa.pdf&out=%2Fresult#fragment",
+                ),
+            )
+        assertNull(queryId.pipelineId)
+        assertEquals("OCR пакет", queryId.pipelineName)
+        assertEquals(listOf("/a.pdf"), queryId.paths)
+        assertEquals("/result", queryId.outputDir)
+
+        val viaParse =
+            parsed(
+                ExternalIntentParser.parse(
+                    ExternalIntentParser.ACTION_VIEW,
+                    emptyMap(),
+                    data = "omniforge://pipeline/p1?uri=content%3A%2F%2Fprovider%2F1&output=%2Fout",
+                ),
+            )
+        assertEquals("p1", viaParse.pipelineId)
+        assertEquals(listOf("content://provider/1"), viaParse.paths)
+        assertEquals("/out", viaParse.outputDir)
+
+        val noPaths = parsed(ExternalIntentParser.parseDeepLink("omniforge://pipeline/p1?callback=x"))
+        assertEquals("p1", noPaths.pipelineId)
+        assertTrue(noPaths.paths.isEmpty())
+    }
+
+    @Test
+    fun deepLinkRejectsMalformedAndForeignLinks() {
+        assertTrue(ExternalIntentParser.parseDeepLink(null) is ExternalIntentParseResult.NotHandled)
+        assertTrue(ExternalIntentParser.parseDeepLink("") is ExternalIntentParseResult.NotHandled)
+        assertTrue(ExternalIntentParser.parseDeepLink("https://pipeline/p1") is ExternalIntentParseResult.NotHandled)
+        assertTrue(ExternalIntentParser.parseDeepLink("omniforge:/pipeline/p1") is ExternalIntentParseResult.NotHandled)
+        assertTrue(
+            ExternalIntentParser.parse(ExternalIntentParser.ACTION_VIEW, emptyMap(), data = "content://x/y") is
+                ExternalIntentParseResult.NotHandled,
+        )
+
+        val rejected =
+            listOf(
+                "omniforge://other/p1?uri=%2Fa.pdf",
+                "omniforge:///p1?uri=%2Fa.pdf",
+                "omniforge://pipeline?uri=%2Fa.pdf",
+                "omniforge://pipeline/p1/extra?uri=%2Fa.pdf",
+                "omniforge://pipeline/%ZZ?uri=%2Fa.pdf",
+                "omniforge://pipeline/p1?uri=%2Fbad%0Aname.pdf",
+                "omniforge://pipeline/p1?uri=%E0%A4%A",
+                "omniforge://pipeline/p1?uri=%2F" + "a".repeat(5000),
+                "omniforge://pipeline/" + "a".repeat(257) + "?uri=%2Fa.pdf",
+                "omniforge://pipeline/p1?" + (1..65).joinToString("&") { "uri=%2Ff$it.pdf" },
+                "omniforge://pipeline/p1?uri=%2Fa.pdf\u0007",
+            )
+        for (link in rejected) {
+            val result = ExternalIntentParser.parseDeepLink(link)
+            assertTrue("Ожидался Invalid для $link, получено $result", result is ExternalIntentParseResult.Invalid)
+            assertEquals("BAD_ARGS", (result as ExternalIntentParseResult.Invalid).code)
+        }
+    }
+
+    @Test
+    fun scannerActionsAndKnownExtrasAreRecognized() {
+        assertTrue(ExternalIntentParser.isOpenScannerAction(ACTION_OPEN_SCANNER))
+        assertTrue(ExternalIntentParser.isOpenScannerAction(ExternalIntentParser.ACTION_SCAN_DOCUMENT))
+        assertTrue(ExternalIntentParser.isOpenScannerAction(ExternalIntentParser.ACTION_SCAN_DOCUMENT_LEGACY))
+        assertFalse(ExternalIntentParser.isOpenScannerAction(ExternalIntentParser.ACTION_OCR))
+        assertFalse(ExternalIntentParser.isOpenScannerAction(null))
+        assertFalse(ExternalIntentParser.isHandledAction(ExternalIntentParser.ACTION_SCAN_DOCUMENT))
+        assertFalse(ExternalIntentParser.isHandledAction(ExternalIntentParser.ACTION_VIEW))
+
+        assertTrue(
+            ExternalIntentParser.EXTERNAL_EXTRA_KEYS.containsAll(
+                setOf(
+                    ExternalIntentParser.EXTRA_PIPELINE_ID,
+                    ExternalIntentParser.EXTRA_PIPELINE_NAME,
+                    ExternalIntentParser.EXTRA_INPUT_PATHS,
+                    ExternalIntentParser.EXTRA_INPUT_PATH,
+                    ExternalIntentParser.EXTRA_STREAM,
+                    ExternalIntentParser.EXTRA_SOURCE_PATH,
+                    ExternalIntentParser.EXTRA_TARGET_FORMAT,
+                    ExternalIntentParser.EXTRA_OUTPUT_FORMAT,
+                    ExternalIntentParser.EXTRA_OUTPUT_DIR,
+                    ExternalIntentParser.EXTRA_LANGUAGES,
+                    ExternalIntentParser.EXTRA_PRESET_ID,
+                    ExternalIntentParser.EXTRA_STREAM_LIST,
+                    ExternalIntentParser.EXTRA_LANG,
+                    ExternalIntentParser.EXTRA_OUTPUT_MODE,
+                    ExternalIntentParser.EXTRA_RETURN_TEXT,
+                ),
+            ),
+        )
+    }
 }

@@ -2,11 +2,42 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/error/app_exception.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/engines/media/media_engine.dart';
+import 'package:omniforge/engines/speech/whisper_engine.dart';
+import 'package:omniforge/features/convert/convert_jobs.dart';
 import 'package:path/path.dart' as p;
 
+import '../../support/fake_stage5_engines.dart';
 import 'convert_job_harness.dart';
+
+/// Фейковый Whisper с записью переданных [WhisperOptions].
+class _CapturingWhisperEngine extends FakeWhisperEngine {
+  _CapturingWhisperEngine({required super.paths});
+
+  final List<WhisperOptions> capturedOptions = <WhisperOptions>[];
+
+  @override
+  Future<WhisperResult> transcribe(
+    File audio, {
+    WhisperOptions options = const WhisperOptions(),
+    Directory? workDir,
+    CancellationToken? cancel,
+    void Function(double fraction, String? stage)? onProgress,
+    void Function(String stream, String line)? onLine,
+  }) {
+    capturedOptions.add(options);
+    return super.transcribe(
+      audio,
+      options: options,
+      workDir: workDir,
+      cancel: cancel,
+      onProgress: onProgress,
+      onLine: onLine,
+    );
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +54,20 @@ void main() {
 
   Map<String, Object?> lastMediaCall(String operation) =>
       h.media.calls.lastWhere((call) => call['operation'] == operation);
+
+  _CapturingWhisperEngine useCapturingWhisper() {
+    final engine = _CapturingWhisperEngine(paths: h.whisper.paths);
+    registerStage5JobHandlers(
+      h.queue,
+      libreOffice: h.libreOffice,
+      pandoc: h.pandoc,
+      djvuLibre: h.djvuLibre,
+      mediaEngine: h.media,
+      archiveEngine: h.archive,
+      whisperEngine: engine,
+    );
+    return engine;
+  }
 
   group('media.extractAudio', () {
     test('извлекает аудио с параметрами и сохраняет исходник', () async {
@@ -598,6 +643,183 @@ void main() {
         File(p.join(h.inputDir.path, 'voice_transcript.txt')).existsSync(),
         isFalse,
       );
+      h.expectTempCleaned();
+    });
+
+    test(
+      'format/formats включая md: Markdown и комбинированные форматы',
+      () async {
+        final whisper = useCapturingWhisper();
+        final source = await h.writeFile('lecture.mp3', <int>[1, 2, 3]);
+        final original = await source.readAsBytes();
+
+        final mdJob = await h.runJob('speech.transcribe', <String, Object?>{
+          'source': source.path,
+          'format': 'md',
+        });
+        final mdOutputs = jobOutputs(mdJob);
+        expect(mdOutputs, hasLength(1));
+        expect(p.basename(mdOutputs.single), 'lecture_transcript.md');
+        final mdText = await File(mdOutputs.single).readAsString();
+        expect(mdText, startsWith('# Расшифровка: lecture\n'));
+        expect(mdText, contains('Тестовая расшифровка'));
+        var options = whisper.capturedOptions.last;
+        expect(options.outputMd, isTrue);
+        expect(options.outputTxt, isFalse);
+        expect(options.outputSrt, isFalse);
+        expect(options.outputVtt, isFalse);
+        expect(await source.readAsBytes(), original);
+
+        final combinedSource = await h.writeFile('webinar.mp3', <int>[7, 8]);
+        final combined = await h.runJob('speech.transcribe', <String, Object?>{
+          'source': combinedSource.path,
+          'formats': <String>['txt', 'md'],
+        });
+        final combinedOutputs = jobOutputs(combined);
+        expect(combinedOutputs, hasLength(2));
+        expect(combinedOutputs.map(p.basename).toList(), <String>[
+          'webinar_transcript.txt',
+          'webinar_transcript.md',
+        ]);
+        expect(
+          await File(combinedOutputs[1]).readAsString(),
+          contains('Тестовая расшифровка'),
+        );
+        options = whisper.capturedOptions.last;
+        expect(options.outputTxt, isTrue);
+        expect(options.outputMd, isTrue);
+        expect(options.outputSrt, isFalse);
+        expect(options.outputVtt, isFalse);
+
+        final aliasSource = await h.writeFile('notes.m4a', <int>[4, 5]);
+        final aliasJob = await h.runJob('speech.transcribe', <String, Object?>{
+          'source': aliasSource.path,
+          'format': '.markdown',
+        });
+        expect(p.basename(jobOutputs(aliasJob).single), 'notes_transcript.md');
+        expect(
+          await File(jobOutputs(aliasJob).single).readAsString(),
+          startsWith('# Расшифровка: notes\n'),
+        );
+
+        final listSource = await h.writeFile('clip.wav', <int>[6]);
+        final listJob = await h.runJob('speech.transcribe', <String, Object?>{
+          'source': listSource.path,
+          'formats': 'srt, md',
+        });
+        final listOutputs = jobOutputs(listJob);
+        expect(listOutputs.map(p.basename).toList(), <String>[
+          'clip_transcript.srt',
+          'clip_transcript.md',
+        ]);
+        expect(
+          await File(listOutputs[0]).readAsString(),
+          contains('00:00:00,000'),
+        );
+        expect(
+          await File(listOutputs[1]).readAsString(),
+          startsWith('# Расшифровка: clip\n'),
+        );
+        h.expectTempCleaned();
+      },
+    );
+
+    test('modelPath/model: явный файл, small/medium и ошибки', () async {
+      final whisper = useCapturingWhisper();
+      final source = await h.writeFile('voice.mp3', <int>[1, 2, 3]);
+      final explicitModel = await h.writeFile('custom-model.bin', <int>[9]);
+
+      final explicitJob = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'modelPath': explicitModel.path,
+        'format': 'md',
+      });
+      expect(p.basename(jobOutputs(explicitJob).single), 'voice_transcript.md');
+      expect(whisper.capturedOptions.last.modelPath, explicitModel.path);
+      expect(whisper.capturedOptions.last.outputMd, isTrue);
+      final callsAfterExplicit = whisper.capturedOptions.length;
+
+      final modelsDir = Directory(
+        p.join(h.whisper.paths.modelsDir.path, 'whisper'),
+      );
+      await modelsDir.create(recursive: true);
+      final mediumFile = File(p.join(modelsDir.path, 'ggml-medium.bin'));
+      await mediumFile.writeAsBytes(const <int>[1]);
+      final mediumJob = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'model': 'medium',
+      });
+      expect(mediumJob.status, JobStatus.done);
+      expect(whisper.capturedOptions.last.modelPath, mediumFile.path);
+
+      final smallFile = File(p.join(modelsDir.path, 'ggml-small-q5_1.bin'));
+      await smallFile.writeAsBytes(const <int>[1]);
+      final smallJob = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'model': 'small',
+      });
+      expect(smallJob.status, JobStatus.done);
+      expect(whisper.capturedOptions.last.modelPath, smallFile.path);
+
+      final bareJob = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'model': 'ggml-small-q5_1.bin',
+      });
+      expect(bareJob.status, JobStatus.done);
+      expect(whisper.capturedOptions.last.modelPath, smallFile.path);
+      final callsAfterModels = whisper.capturedOptions.length;
+      expect(callsAfterModels, callsAfterExplicit + 3);
+
+      final missingPath = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'modelPath': p.join(h.sandbox.path, 'nope.bin'),
+      }, expectDone: false);
+      expect(missingPath.status, JobStatus.failed);
+      expect(
+        missingPath.error ?? '',
+        contains('Файл модели Whisper не найден'),
+      );
+
+      final missingName = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'model': 'large',
+      }, expectDone: false);
+      expect(missingName.status, JobStatus.failed);
+      expect(
+        missingName.error ?? '',
+        contains('Модель Whisper «large» не найдена'),
+      );
+      expect(whisper.capturedOptions.length, callsAfterModels);
+      h.expectTempCleaned();
+    });
+
+    test('некорректные formats/format отклоняются до запуска движка', () async {
+      final source = await h.writeFile('bad.mp3', <int>[1]);
+      final unknown = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'format': 'docx',
+      }, expectDone: false);
+      expect(unknown.status, JobStatus.failed);
+      expect(unknown.error ?? '', contains('Неизвестный формат расшифровки'));
+      expect(unknown.error ?? '', contains('txt, srt, vtt, md'));
+
+      final emptyList = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'formats': <String>[],
+      }, expectDone: false);
+      expect(emptyList.status, JobStatus.failed);
+      expect(emptyList.error ?? '', contains('Не выбран ни один формат'));
+
+      final wrongType = await h.runJob('speech.transcribe', <String, Object?>{
+        'source': source.path,
+        'format': 123,
+      }, expectDone: false);
+      expect(wrongType.status, JobStatus.failed);
+      expect(
+        wrongType.error ?? '',
+        contains('должны быть строкой или списком строк'),
+      );
+      expect(h.whisper.calls, isEmpty);
       h.expectTempCleaned();
     });
   });

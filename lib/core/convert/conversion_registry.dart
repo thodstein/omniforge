@@ -39,6 +39,7 @@ abstract final class ConverterIds {
   static const String email = 'email';
   static const String vcard = 'vcard';
   static const String ics = 'ics';
+  static const String pdfText = 'pdf-text';
 }
 
 /// Маршрут конвертации: входное расширение → целевое расширение.
@@ -386,6 +387,15 @@ abstract final class ConversionRegistry {
       ConverterIds.djvuLibre,
       ConversionCategory.book,
       10,
+    );
+
+    // PDF-движок (MuPDF/PDFBox): PDF → TXT / Markdown / HTML.
+    add(
+      const <String>['pdf'],
+      const <String>['txt', 'md', 'html'],
+      ConverterIds.pdfText,
+      ConversionCategory.document,
+      5,
     );
 
     // FFmpeg: аудио/видео и извлечение аудио.

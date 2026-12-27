@@ -27,6 +27,8 @@ const List<String> _defaultJobKinds = <String>[
   'pdf.diff',
   'spreadsheet.diff',
   'pdf.redact',
+  'pdf.toPdfA',
+  'pdf.compress',
   'speech.transcribe',
   'spreadsheet.mailMerge',
   'pdf.signatureStamp',
@@ -64,6 +66,64 @@ Map<String, Object?> _asMap(Object? value) {
     return value.map<String, Object?>((key, item) => MapEntry('$key', item));
   }
   fail('Ожидался JSON-объект, получено: $value');
+}
+
+Future<({int statusCode, Map<String, Object?> json, String text})> _rawHttp(
+  int port,
+  String method,
+  String target, {
+  Map<String, String> headers = const <String, String>{},
+  String? body,
+}) async {
+  final socket = await Socket.connect(
+    InternetAddress.loopbackIPv4,
+    port,
+    timeout: const Duration(seconds: 5),
+  );
+  try {
+    final bodyBytes = body == null ? null : utf8.encode(body);
+    final head = StringBuffer()
+      ..write('$method $target HTTP/1.1\r\n')
+      ..write('Host: 127.0.0.1:$port\r\n')
+      ..write('Connection: close\r\n');
+    headers.forEach((key, value) => head.write('$key: $value\r\n'));
+    if (bodyBytes != null) {
+      head
+        ..write('Content-Type: application/json\r\n')
+        ..write('Content-Length: ${bodyBytes.length}\r\n');
+    }
+    head.write('\r\n');
+    socket.add(utf8.encode(head.toString()));
+    if (bodyBytes != null) socket.add(bodyBytes);
+    await socket.flush();
+    final chunks = <int>[];
+    await for (final chunk in socket.timeout(const Duration(seconds: 5))) {
+      chunks.addAll(chunk);
+    }
+    final raw = utf8.decode(chunks, allowMalformed: true);
+    final separator = raw.indexOf('\r\n\r\n');
+    final headerText = separator < 0 ? raw : raw.substring(0, separator);
+    final bodyText = separator < 0 ? '' : raw.substring(separator + 4);
+    final statusLine = headerText.split('\r\n').first;
+    final statusParts = statusLine.split(' ');
+    final statusCode = statusParts.length > 1
+        ? int.tryParse(statusParts[1]) ?? 0
+        : 0;
+    var json = <String, Object?>{};
+    if (bodyText.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(bodyText.trim());
+        if (decoded is Map) {
+          json = decoded.map((key, value) => MapEntry('$key', value));
+        }
+      } on FormatException {
+        // Тело не JSON — тест проверит статус/текст.
+      }
+    }
+    return (statusCode: statusCode, json: json, text: raw);
+  } finally {
+    socket.destroy();
+  }
 }
 
 Future<void> _waitFor(
@@ -186,7 +246,8 @@ class _TestEnv {
     DateTime Function()? clock,
     Duration eventPollInterval = const Duration(milliseconds: 30),
     int maxBodyBytes = 1024 * 1024,
-    bool restrictToSandbox = false,
+    bool emptyAllowedRoots = false,
+    List<String> extraAllowedRoots = const <String>[],
   }) async {
     final sandbox = await Directory.systemTemp.createTemp('omniforge_api_it_');
     final tempManager = TempFileManager(
@@ -239,9 +300,9 @@ class _TestEnv {
       clock: effectiveClock,
       eventPollInterval: eventPollInterval,
       maxBodyBytes: maxBodyBytes,
-      allowedRoots: restrictToSandbox
-          ? <String>[sandbox.path]
-          : const <String>[],
+      allowedRoots: emptyAllowedRoots
+          ? const <String>[]
+          : <String>[sandbox.path, ...extraAllowedRoots],
     );
     try {
       await server.start();
@@ -397,12 +458,19 @@ void main() {
             available: true,
             version: '1.28.5',
             path: 'C:/secret/mutool.exe',
+            details: <String, Object?>{
+              'name': 'C:/secret/display-name',
+              'executable': 'C:/secret/mutool.exe',
+            },
           ),
           EngineHealth(
             engineId: 'whisper',
             available: false,
-            message: 'не установлен',
+            message: 'не установлен: C:/secret/whisper-cli.exe',
             path: 'C:/secret/whisper-cli.exe',
+            details: <String, Object?>{
+              'model': 'C:/Users/private/models/ggml.bin',
+            },
           ),
         ],
       );
@@ -433,9 +501,14 @@ void main() {
       expect(engines['whisper'], <String, Object?>{
         'name': 'whisper',
         'available': false,
-        'message': 'не установлен',
       });
+      final whisperJson = _asMap(engines['whisper']);
+      expect(whisperJson.containsKey('message'), isFalse);
+      expect(whisperJson.containsKey('details'), isFalse);
       expect(res.text, isNot(contains('C:/secret')));
+      expect(res.text, isNot(contains('C:/Users')));
+      expect(res.text, isNot(contains('не установлен')));
+      expect(res.text, isNot(contains('display-name')));
       expect(await env.db.recentAudit(), isEmpty);
     });
 
@@ -484,6 +557,152 @@ void main() {
       }
     });
 
+    test('аудит: 401 троттлится ~5 c, интерфейс CLI по заголовку', () async {
+      var now = _fixedNow;
+      final local = await _TestEnv.start(clock: () => now);
+      try {
+        for (var i = 0; i < 3; i++) {
+          final res = await local.send('GET', '/api/v1/presets', auth: false);
+          expect(res.statusCode, 401);
+        }
+        var audits = await local.db.recentAudit(limit: 100);
+        final unauthorized = audits
+            .where((entry) => entry.status == '401')
+            .toList(growable: false);
+        expect(unauthorized, hasLength(1));
+        expect(unauthorized.single.interfaceName, 'REST');
+
+        final cli = await local.send(
+          'GET',
+          '/api/v1/presets',
+          headers: const <String, String>{'x-omniforge-client': 'cli'},
+        );
+        expect(cli.statusCode, 200);
+        audits = await local.db.recentAudit(limit: 100);
+        final cliAudit = audits.firstWhere(
+          (entry) =>
+              entry.operation == 'GET /api/v1/presets' &&
+              entry.status == '200' &&
+              entry.interfaceName == 'CLI',
+        );
+        expect(cliAudit.client, '127.0.0.1');
+
+        final rest = await local.send('GET', '/api/v1/presets');
+        expect(rest.statusCode, 200);
+        audits = await local.db.recentAudit(limit: 100);
+        expect(
+          audits.where(
+            (entry) =>
+                entry.operation == 'GET /api/v1/presets' &&
+                entry.status == '200' &&
+                entry.interfaceName == 'REST',
+          ),
+          isNotEmpty,
+        );
+
+        now = now.add(const Duration(seconds: 6));
+        final again = await local.send('GET', '/api/v1/presets', auth: false);
+        expect(again.statusCode, 401);
+        audits = await local.db.recentAudit(limit: 100);
+        expect(audits.where((entry) => entry.status == '401'), hasLength(2));
+      } finally {
+        await local.dispose();
+      }
+    });
+
+    test(
+      'каноникализация пути: обходы auth (//, %2F, ./, ../, %5C) отклоняются',
+      () async {
+        final body = jsonEncode(<String, Object?>{
+          'source_path': env.path('doc.docx'),
+          'target_format': 'pdf',
+        });
+        final invalidTargets = <String>[
+          '/api//v1/jobs/convert',
+          '/api/v1//jobs/convert',
+          '/api/v1/jobs//convert',
+          '/api/v1/jobs%2Fconvert',
+          '/api/v1/jobs/pipeline/a%2Fb',
+          '/api/v1/jobs%5Cconvert',
+          '/api//v1/presets',
+          '/api//v1/events',
+        ];
+        for (final target in invalidTargets) {
+          final method = target.contains('presets') || target.contains('events')
+              ? 'GET'
+              : 'POST';
+          final res = await _rawHttp(
+            env.port,
+            method,
+            target,
+            body: method == 'POST' ? body : null,
+          );
+          expect(
+            res.statusCode,
+            400,
+            reason: '$target → ${res.statusCode}: ${res.text}',
+          );
+          expect(res.json['error'], 'invalid_path', reason: target);
+        }
+        for (final target in <String>[
+          '/api/v1/./jobs/convert',
+          '/api/v1/../v1/jobs/convert',
+          '/api/v1/jobs/./convert',
+          '/api/v1/jobs/../jobs/convert',
+        ]) {
+          final res = await _rawHttp(env.port, 'POST', target, body: body);
+          expect(
+            res.statusCode,
+            anyOf(400, 401),
+            reason: '$target → ${res.statusCode}: ${res.text}',
+          );
+        }
+        // Закодированное имя фиксированного сегмента канонизируется и
+        // требует авторизацию, а не обходит её.
+        final encodedFixed = await _rawHttp(
+          env.port,
+          'GET',
+          '/api/%76%31/presets',
+        );
+        expect(encodedFixed.statusCode, 401);
+        // Валидный trailing slash без токена тоже требует авторизацию.
+        final trailingNoAuth = await _rawHttp(
+          env.port,
+          'POST',
+          '/api/v1/jobs/convert/',
+          body: body,
+        );
+        expect(trailingNoAuth.statusCode, 401);
+        expect(env.calls, isEmpty);
+        expect(await env.db.recentJobs(limit: 10), isEmpty);
+
+        // Валидные пути (включая trailing slash) работают с токеном.
+        final convert = await env.send(
+          'POST',
+          '/api/v1/jobs/convert/',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.docx'),
+            'target_format': 'pdf',
+          },
+        );
+        expect(convert.statusCode, 202);
+        await _waitFor(() => env.calls.isNotEmpty);
+        final presets = await env.send('GET', '/api/v1/presets/');
+        expect(presets.statusCode, 200);
+        final health = await env.send('GET', '/api/v1/health/', auth: false);
+        expect(health.statusCode, 200);
+        final encodedWithToken = await _rawHttp(
+          env.port,
+          'GET',
+          '/api/%76%31/presets',
+          headers: const <String, String>{
+            'authorization': 'Bearer $_defaultToken',
+          },
+        );
+        expect(encodedWithToken.statusCode, 200);
+      },
+    );
+
     test('presets возвращает сохранённые пайплайны и граф', () async {
       await env.db.upsertPipeline(
         PipelinesCompanion.insert(
@@ -530,6 +749,101 @@ void main() {
       final second = list.firstWhere((item) => item['id'] == 'preset-2');
       expect(second['graph'], isNull);
       expect(second['graph_json'], '{not-json');
+    });
+
+    test('presets: graph_json не раскрывает секретные параметры пайплайна', () async {
+      const secretGraphJson =
+          '{"nodes":[{"id":"enc","type":"transform","operation":"pdf.encrypt","params":{"userPassword":"pass-123","ownerPassword":"owner-456","print":true}}],"edges":[]}';
+      await env.db.upsertPipeline(
+        PipelinesCompanion.insert(
+          id: 'preset-secret',
+          name: 'Секретный экземпляр',
+          graphJson: secretGraphJson,
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        ),
+      );
+      final res = await env.send('GET', '/api/v1/presets');
+      expect(res.statusCode, 200);
+      final item = res.jsonList.firstWhere(
+        (entry) => entry['id'] == 'preset-secret',
+      );
+      final graph = _asMap(item['graph']);
+      final node = _asMap((graph['nodes'] as List).single);
+      final params = _asMap(node['params']);
+      expect(params['userPassword'], '');
+      expect(params['ownerPassword'], '');
+      expect(params['print'], true);
+      expect(res.text, isNot(contains('pass-123')));
+      expect(res.text, isNot(contains('owner-456')));
+      final stored = await env.db.pipelineById('preset-secret');
+      expect(stored?.graphJson, contains('pass-123'));
+      expect(stored?.graphJson, contains('owner-456'));
+    });
+
+    test('search: date_from/date_to фильтруют по created_at, category → 400', () async {
+      final oldId = await env.db.upsertOcrDocument(
+        path: '/docs/old.pdf',
+        text: 'Договор старый документ',
+      );
+      final newId = await env.db.upsertOcrDocument(
+        path: '/docs/new.pdf',
+        text: 'Договор новый документ',
+      );
+      expect(oldId, isPositive);
+      expect(newId, isPositive);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await env.db.customStatement(
+        'UPDATE ocr_documents SET created_at = ? WHERE id = ?',
+        <Object?>[now - const Duration(days: 10).inMilliseconds, oldId],
+      );
+      await env.db.customStatement(
+        'UPDATE ocr_documents SET created_at = ? WHERE id = ?',
+        <Object?>[now, newId],
+      );
+      final from = DateTime.fromMillisecondsSinceEpoch(
+        now - const Duration(days: 2).inMilliseconds,
+        isUtc: true,
+      ).toIso8601String().substring(0, 10);
+
+      final filtered = await env.send(
+        'GET',
+        '/api/v1/search?q=${Uri.encodeQueryComponent('договор')}'
+            '&date_from=$from',
+      );
+      expect(filtered.statusCode, 200);
+      final hits = (filtered.jsonObject['hits'] as List).map(_asMap).toList();
+      expect(hits.map((hit) => hit['path']), <String>['/docs/new.pdf']);
+
+      final epochFiltered = await env.send(
+        'GET',
+        '/api/v1/search?q=${Uri.encodeQueryComponent('договор')}'
+            '&date_to=${(now - const Duration(days: 5).inMilliseconds) ~/ 1000}',
+      );
+      expect(epochFiltered.statusCode, 200);
+      final oldHits = (epochFiltered.jsonObject['hits'] as List)
+          .map(_asMap)
+          .toList();
+      expect(oldHits.map((hit) => hit['path']), <String>['/docs/old.pdf']);
+
+      final inverted = await env.send(
+        'GET',
+        '/api/v1/search?q=договор&date_from=2026-12-31&date_to=2026-01-01',
+      );
+      expect(inverted.statusCode, 400);
+
+      final badDate = await env.send(
+        'GET',
+        '/api/v1/search?q=договор&date_from=not-a-date',
+      );
+      expect(badDate.statusCode, 400);
+
+      final category = await env.send(
+        'GET',
+        '/api/v1/search?q=договор&category=contracts',
+      );
+      expect(category.statusCode, 400);
+      expect(category.jsonObject['error'], 'unsupported_filter');
     });
 
     test('search: FTS5, limit/offset и ошибки параметров', () async {
@@ -767,6 +1081,225 @@ void main() {
       );
       expect(missingField.statusCode, 400);
     });
+
+    test(
+      'jobs/ocr: deskew/enhance_contrast/detect_tables и неизвестные опции',
+      () async {
+        final res = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'output_format': 'text',
+            'options': <String, Object?>{
+              'deskew': true,
+              'enhance_contrast': true,
+              'detect_tables': true,
+            },
+          },
+        );
+        expect(res.statusCode, 202);
+        await _waitFor(() => env.calls.isNotEmpty);
+        expect(env.calls.last.kind, 'ocr.tables');
+        expect(env.calls.last.input['doAngle'], true);
+        expect(env.calls.last.input['preprocess'], true);
+
+        final deskewOnly = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'options': <String, Object?>{'deskew': true},
+          },
+        );
+        expect(deskewOnly.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 2);
+        expect(env.calls.last.kind, 'ocr.recognize');
+        expect(env.calls.last.input['doAngle'], true);
+        expect(env.calls.last.input['preprocess'], true);
+
+        final contrastOnly = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'options': <String, Object?>{'enhanceContrast': true},
+          },
+        );
+        expect(contrastOnly.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 3);
+        expect(env.calls.last.input['doAngle'], false);
+        expect(env.calls.last.input['preprocess'], true);
+
+        final tablesSearchable = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'output_format': 'searchable_pdf',
+            'options': <String, Object?>{'detect_tables': true},
+          },
+        );
+        expect(tablesSearchable.statusCode, 400);
+
+        final badType = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'options': <String, Object?>{'deskew': 'yes'},
+          },
+        );
+        expect(badType.statusCode, 400);
+
+        final unknown = await env.send(
+          'POST',
+          '/api/v1/jobs/ocr',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('scan.png'),
+            'options': <String, Object?>{'magic': true},
+          },
+        );
+        expect(unknown.statusCode, 400);
+        expect(unknown.jsonObject['message'], contains('magic'));
+      },
+    );
+
+    test(
+      'jobs/convert: PDF/A, target_size_kb и rasterize_fallback_dpi',
+      () async {
+        final pdfA = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'PDF/A',
+            'pdfa_level': 'PDF/A-2b',
+            'output_dir': env.path('out'),
+          },
+        );
+        expect(pdfA.statusCode, 202);
+        await _waitFor(() => env.calls.isNotEmpty);
+        expect(env.calls.last.kind, 'pdf.toPdfA');
+        expect(env.calls.last.input, <String, Object?>{
+          'source': env.absPath('doc.pdf'),
+          'conformance': '2b',
+          'outputDir': env.absDir('out'),
+        });
+
+        final suffix = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'pdfa-3b',
+          },
+        );
+        expect(suffix.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 2);
+        expect(env.calls.last.kind, 'pdf.toPdfA');
+        expect(env.calls.last.input['conformance'], '3b');
+        expect(env.calls.last.input['outputDir'], isNull);
+
+        final nonPdf = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.docx'),
+            'target_format': 'pdfa',
+          },
+        );
+        expect(nonPdf.statusCode, 400);
+        expect(nonPdf.jsonObject['message'], contains('PDF-источник'));
+
+        final badLevel = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'pdfa',
+            'pdfa_level': '4z',
+          },
+        );
+        expect(badLevel.statusCode, 400);
+
+        final conflict = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'pdfa-1b',
+            'pdfa_level': '2b',
+          },
+        );
+        expect(conflict.statusCode, 400);
+
+        final levelNotPdfa = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'txt',
+            'pdfa_level': '2b',
+          },
+        );
+        expect(levelNotPdfa.statusCode, 400);
+
+        final sizeKb = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'pdf',
+            'target_size_kb': 500,
+            'output_dir': env.path('out'),
+          },
+        );
+        expect(sizeKb.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 3);
+        expect(env.calls.last.kind, 'pdf.compress');
+        expect(env.calls.last.input, <String, Object?>{
+          'source': env.absPath('doc.pdf'),
+          'targetBytes': 512000,
+          'outputDir': env.absDir('out'),
+        });
+
+        final sizeNonPdf = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.docx'),
+            'target_format': 'pdf',
+            'target_size_kb': 500,
+          },
+        );
+        expect(sizeNonPdf.statusCode, 400);
+        expect(sizeNonPdf.jsonObject['message'], contains('PDF'));
+
+        final rasterize = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.docx'),
+            'target_format': 'pdf',
+            'rasterize_fallback_dpi': 300,
+          },
+        );
+        expect(rasterize.statusCode, 400);
+        expect(rasterize.jsonObject['error'], 'unsupported_option');
+
+        final badRasterize = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.docx'),
+            'target_format': 'pdf',
+            'rasterize_fallback_dpi': 'abc',
+          },
+        );
+        expect(badRasterize.statusCode, 400);
+      },
+    );
 
     test('jobs/convert: kind convert.file и валидация target_format', () async {
       final res = await env.send(
@@ -1029,6 +1562,58 @@ void main() {
       expect(mismatch.statusCode, 400);
     });
 
+    test('jobs/redact: валидация custom_regex до unsupported_rule', () async {
+      final tooMany = await env.send(
+        'POST',
+        '/api/v1/jobs/redact',
+        jsonBody: <String, Object?>{
+          'source_path': env.path('doc.pdf'),
+          'rules': <String, Object?>{
+            'custom_regex': List<String>.generate(33, (i) => 'a$i'),
+          },
+        },
+      );
+      expect(tooMany.statusCode, 400);
+      expect(tooMany.jsonObject['message'], contains('32'));
+
+      final emptyPattern = await env.send(
+        'POST',
+        '/api/v1/jobs/redact',
+        jsonBody: <String, Object?>{
+          'source_path': env.path('doc.pdf'),
+          'rules': <String, Object?>{
+            'custom_regex': <String>['  '],
+          },
+        },
+      );
+      expect(emptyPattern.statusCode, 400);
+
+      final longPattern = await env.send(
+        'POST',
+        '/api/v1/jobs/redact',
+        jsonBody: <String, Object?>{
+          'source_path': env.path('doc.pdf'),
+          'rules': <String, Object?>{
+            'custom_regex': <String>['a' * 513],
+          },
+        },
+      );
+      expect(longPattern.statusCode, 400);
+
+      final badRegex = await env.send(
+        'POST',
+        '/api/v1/jobs/redact',
+        jsonBody: <String, Object?>{
+          'source_path': env.path('doc.pdf'),
+          'rules': <String, Object?>{
+            'custom_regex': <String>['('],
+          },
+        },
+      );
+      expect(badRegex.statusCode, 400);
+      expect(badRegex.jsonObject['error'], 'invalid_request');
+    });
+
     test(
       'jobs/redact: правила PII, manual_regions, fill_color и ошибки',
       () async {
@@ -1114,18 +1699,25 @@ void main() {
           },
         ]);
 
+        final beforeCustom = env.calls.length;
         final customRegex = await env.send(
           'POST',
           '/api/v1/jobs/redact',
           jsonBody: <String, Object?>{
             'source_path': env.path('doc.pdf'),
             'rules': <String, Object?>{
-              'custom_regex': <String>[r'\d+'],
+              'custom_regex': <String>[r'\d+', r'[A-Z]{2}-\d{3}'],
             },
           },
         );
-        expect(customRegex.statusCode, 400);
-        expect(customRegex.jsonObject['error'], 'unsupported_rule');
+        expect(customRegex.statusCode, 202);
+        await _waitFor(() => env.calls.length > beforeCustom);
+        expect(env.calls.last.kind, 'pdf.redact');
+        expect(env.calls.last.input['autoPii'], false);
+        expect(env.calls.last.input['customRegex'], <String>[
+          r'\d+',
+          r'[A-Z]{2}-\d{3}',
+        ]);
 
         final noRules = await env.send(
           'POST',
@@ -1178,115 +1770,187 @@ void main() {
       },
     );
 
-    test('jobs/transcribe: txt/srt/vtt, md → 400, model_path → 400', () async {
-      final resTxt = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'language': 'RU',
-          'format': 'txt',
+    test(
+      'jobs/transcribe: txt/srt/vtt/md, model/model_path и ошибки',
+      () async {
+        final modelFile = File(env.path('ggml-small.bin'));
+        await modelFile.writeAsBytes(<int>[1, 2, 3, 4], flush: true);
+
+        final resTxt = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'language': 'RU',
+            'format': 'txt',
+            'translate': true,
+            'threads': 4,
+            'output_dir': env.path('out'),
+          },
+        );
+        expect(resTxt.statusCode, 202);
+        await _waitFor(() => env.calls.isNotEmpty);
+        expect(env.calls.last.kind, 'speech.transcribe');
+        expect(env.calls.last.input, <String, Object?>{
+          'source': env.absPath('audio.mp3'),
+          'language': 'ru',
           'translate': true,
           'threads': 4,
-          'output_dir': env.path('out'),
-        },
-      );
-      expect(resTxt.statusCode, 202);
-      await _waitFor(() => env.calls.isNotEmpty);
-      expect(env.calls.last.kind, 'speech.transcribe');
-      expect(env.calls.last.input, <String, Object?>{
-        'source': env.absPath('audio.mp3'),
-        'language': 'ru',
-        'translate': true,
-        'threads': 4,
-        'txt': true,
-        'srt': false,
-        'vtt': false,
-        'outputDir': env.absDir('out'),
-      });
+          'txt': true,
+          'srt': false,
+          'vtt': false,
+          'md': false,
+          'outputDir': env.absDir('out'),
+        });
 
-      final resSrt = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'format': <String>['srt', 'vtt'],
-        },
-      );
-      expect(resSrt.statusCode, 202);
-      await _waitFor(() => env.calls.length >= 2);
-      expect(env.calls.last.input, <String, Object?>{
-        'source': env.absPath('audio.mp3'),
-        'language': 'auto',
-        'translate': false,
-        'txt': false,
-        'srt': true,
-        'vtt': true,
-      });
+        final resSrt = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'format': <String>['srt', 'vtt'],
+          },
+        );
+        expect(resSrt.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 2);
+        expect(env.calls.last.input, <String, Object?>{
+          'source': env.absPath('audio.mp3'),
+          'language': 'auto',
+          'translate': false,
+          'txt': false,
+          'srt': true,
+          'vtt': true,
+          'md': false,
+        });
 
-      final resDefault = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{'source_path': env.path('audio.mp3')},
-      );
-      expect(resDefault.statusCode, 202);
-      await _waitFor(() => env.calls.length >= 3);
-      expect(env.calls.last.input['txt'], true);
-      expect(env.calls.last.input['srt'], true);
-      expect(env.calls.last.input['vtt'], false);
+        final resDefault = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{'source_path': env.path('audio.mp3')},
+        );
+        expect(resDefault.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 3);
+        expect(env.calls.last.input['txt'], true);
+        expect(env.calls.last.input['srt'], true);
+        expect(env.calls.last.input['vtt'], false);
+        expect(env.calls.last.input['md'], false);
 
-      final md = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'format': 'md',
-        },
-      );
-      expect(md.statusCode, 400);
-      expect(md.text, contains('txt'));
+        final md = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'format': 'md',
+          },
+        );
+        expect(md.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 4);
+        expect(env.calls.last.input['md'], true);
+        expect(env.calls.last.input['txt'], false);
 
-      final mdInList = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'format': <String>['txt', 'md'],
-        },
-      );
-      expect(mdInList.statusCode, 400);
+        final formats = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'formats': <String>['txt', 'markdown'],
+          },
+        );
+        expect(formats.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 5);
+        expect(env.calls.last.input['txt'], true);
+        expect(env.calls.last.input['md'], true);
 
-      final badThreads = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'threads': 0,
-        },
-      );
-      expect(badThreads.statusCode, 400);
+        final model = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model': 'medium',
+          },
+        );
+        expect(model.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 6);
+        expect(env.calls.last.input['modelPath'], 'medium');
 
-      final badLanguage = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'language': 'russian',
-        },
-      );
-      expect(badLanguage.statusCode, 400);
+        final modelPath = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model_path': modelFile.path,
+          },
+        );
+        expect(modelPath.statusCode, 202);
+        await _waitFor(() => env.calls.length >= 7);
+        expect(
+          env.calls.last.input['modelPath'],
+          env.absPath('ggml-small.bin'),
+        );
 
-      final modelPath = await env.send(
-        'POST',
-        '/api/v1/jobs/transcribe',
-        jsonBody: <String, Object?>{
-          'source_path': env.path('audio.mp3'),
-          'model_path': '/models/ggml-small.bin',
-        },
-      );
-      expect(modelPath.statusCode, 400);
-      expect(modelPath.jsonObject['error'], 'unsupported_option');
-    });
+        final badThreads = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'threads': 0,
+          },
+        );
+        expect(badThreads.statusCode, 400);
+
+        final badLanguage = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'language': 'russian',
+          },
+        );
+        expect(badLanguage.statusCode, 400);
+
+        final badModel = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model': 'large',
+          },
+        );
+        expect(badModel.statusCode, 400);
+
+        final bothModels = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model': 'small',
+            'model_path': modelFile.path,
+          },
+        );
+        expect(bothModels.statusCode, 400);
+
+        final missingModel = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model_path': env.path('missing-model.bin'),
+          },
+        );
+        expect(missingModel.statusCode, 400);
+
+        final outsideModel = await env.send(
+          'POST',
+          '/api/v1/jobs/transcribe',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('audio.mp3'),
+            'model_path': p.join(Directory.current.path, 'pubspec.yaml'),
+          },
+        );
+        expect(outsideModel.statusCode, 403);
+        expect(outsideModel.jsonObject['error'], 'path_not_allowed');
+      },
+    );
 
     test('jobs/mail-merge: spreadsheet.mailMerge', () async {
       final res = await env.send(
@@ -1444,8 +2108,17 @@ void main() {
     test(
       'verify-signature: встроенная подпись PDF, detached CMS и ошибки',
       () async {
-        final signedPdf = File('test/fixtures/signature/signed.pdf');
-        expect(await signedPdf.exists(), isTrue);
+        final fixtureDir = Directory(env.path('sig_fixtures'));
+        await fixtureDir.create(recursive: true);
+        Future<File> copyFixture(String name) async {
+          final source = File('test/fixtures/signature/$name');
+          expect(await source.exists(), isTrue, reason: name);
+          return source.copy(p.join(fixtureDir.path, name));
+        }
+
+        final signedPdf = await copyFixture('signed.pdf');
+        final docBin = await copyFixture('doc.bin');
+        final detached = await copyFixture('detached.p7s');
 
         final pdfRes = await env.send(
           'POST',
@@ -1466,8 +2139,6 @@ void main() {
         expect(signers.single['status'], 'valid');
         expect(signers.single['common_name'], contains('OmniForge Test'));
 
-        final docBin = File('test/fixtures/signature/doc.bin');
-        final detached = File('test/fixtures/signature/detached.p7s');
         final detachedRes = await env.send(
           'POST',
           '/api/v1/jobs/verify-signature',
@@ -2082,7 +2753,7 @@ void main() {
     test(
       'allowedRoots: PathGuard отклоняет пути вне allowlist (403)',
       () async {
-        final env = await _TestEnv.start(restrictToSandbox: true);
+        final env = await _TestEnv.start();
         try {
           final ok = await env.send(
             'POST',
@@ -2097,16 +2768,126 @@ void main() {
             'POST',
             '/api/v1/jobs/convert',
             jsonBody: <String, Object?>{
-              'source_path': 'test/fixtures/signature/doc.bin',
+              'source_path': p.join('test', 'fixtures', 'signature', 'doc.bin'),
               'target_format': 'txt',
             },
           );
           expect(forbidden.statusCode, 403);
-          expect(forbidden.jsonObject['error'], 'forbidden');
+          expect(forbidden.jsonObject['error'], 'path_not_allowed');
+          expect(
+            forbidden.jsonObject['message'],
+            contains('вне разрешённых каталогов'),
+          );
         } finally {
           await env.dispose();
         }
       },
     );
+    test('allowlist пуст: файловые запросы 403 path_not_allowed, остальные доступны', () async {
+      final local = await _TestEnv.start(emptyAllowedRoots: true);
+      try {
+        final health = await local.send('GET', '/api/v1/health', auth: false);
+        expect(health.statusCode, 200);
+        final presets = await local.send('GET', '/api/v1/presets');
+        expect(presets.statusCode, 200);
+        final search = await local.send('GET', '/api/v1/search?q=test');
+        expect(search.statusCode, 200);
+
+        final convert = await local.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': local.path('doc.docx'),
+            'target_format': 'pdf',
+          },
+        );
+        expect(convert.statusCode, 403);
+        expect(convert.jsonObject['error'], 'path_not_allowed');
+        expect(convert.text, contains('api.allowedRoots'));
+        expect(convert.text, contains('Разрешённые каталоги'));
+        expect(local.calls, isEmpty);
+
+        final ws = await _WsClient.connect(local.wsUri(token: _defaultToken));
+        try {
+          await _waitFor(
+            () => ws.hasEvent('hello'),
+            reason: 'WebSocket /events не работает без allowlist',
+          );
+        } finally {
+          await ws.close();
+        }
+        await _waitFor(() => !local.server.isEventPolling);
+      } finally {
+        await local.dispose();
+      }
+    });
+
+    test('allowlist: output_dir, pipeline inputs/output_dir и lan-drop вне корней → 403', () async {
+      var lanCalled = false;
+      final local = await _TestEnv.start(
+        lanDropShareHandler: (body) async {
+          lanCalled = true;
+          return const <String, Object?>{'id': 'should-not-happen'};
+        },
+      );
+      try {
+        final outsideDir = p.join(Directory.current.path, 'build');
+        final outsideInput = p.join('test', 'fixtures', 'signature', 'doc.bin');
+        final convert = await local.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': local.path('doc.docx'),
+            'target_format': 'pdf',
+            'output_dir': outsideDir,
+          },
+        );
+        expect(convert.statusCode, 403);
+        expect(convert.jsonObject['error'], 'path_not_allowed');
+
+        await local.db.upsertPipeline(
+          PipelinesCompanion.insert(
+            id: 'pipe-sec',
+            name: 'Sec',
+            graphJson: '{"nodes":[],"edges":[]}',
+            createdAt: 1,
+            updatedAt: 2,
+          ),
+        );
+        final pipelineOut = await local.send(
+          'POST',
+          '/api/v1/jobs/pipeline/pipe-sec',
+          jsonBody: <String, Object?>{
+            'inputs': <String>[local.path('doc.pdf')],
+            'output_dir': outsideDir,
+          },
+        );
+        expect(pipelineOut.statusCode, 403);
+        expect(pipelineOut.jsonObject['error'], 'path_not_allowed');
+
+        final pipelineIn = await local.send(
+          'POST',
+          '/api/v1/jobs/pipeline/pipe-sec',
+          jsonBody: <String, Object?>{
+            'inputs': <String>[outsideInput],
+            'output_dir': local.path('out'),
+          },
+        );
+        expect(pipelineIn.statusCode, 403);
+        expect(pipelineIn.jsonObject['error'], 'path_not_allowed');
+
+        final drop = await local.send(
+          'POST',
+          '/api/v1/lan-drop/share',
+          jsonBody: <String, Object?>{'path': outsideInput},
+        );
+        expect(drop.statusCode, 403);
+        expect(drop.jsonObject['error'], 'path_not_allowed');
+        expect(lanCalled, isFalse);
+        expect(local.calls, isEmpty);
+      } finally {
+        await local.dispose();
+      }
+    });
   });
 }

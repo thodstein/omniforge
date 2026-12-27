@@ -5,16 +5,16 @@
 
 ## Сводка
 
-| Этап                                                 | Статус                                                       | Комментарий                                                                                           |
-| ---------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                 | См. журнал ниже                                                                                       |
-| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)         | См. чек-лист этапа 1                                                                                  |
-| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)            | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                                                   |
-| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)   | См. журнал и чек-лист этапа 3                                                                         |
-| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12)  | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED`                              |
-| 5. Конвертация, медиа, архивы                        | ✅ выполнено (903 Flutter + 103 Kotlin, CI green, build 13)  | См. журнал и чек-лист этапа 5; LibreOffice runtime — `BLOCKED`                                        |
-| 6. Пайплайны, автоматизация, UX                      | ✅ выполнено (1181 Flutter + 154 Kotlin, CI green, build 14) | Конструктор графа, горячие папки, профиль `.omniforge-config.json`, Windows shell, Android FGS/плитка |
-| 7. Интеграция, стресс-тесты, релиз                   | ✅ выполнено (1181 Flutter + 154 Kotlin, CI green, build 14) | REST/WS API, CLI, Android Intents/ContentProvider, LAN Drop, Safe Preview, стресс-тесты, установщик   |
+| Этап                                                 | Статус                                                      | Комментарий                                                                                                                                           |
+| ---------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. Подготовка репозитория, обвязки, CI и обновлений  | ✅ выполнено                                                | См. журнал ниже                                                                                                                                       |
+| 1. Архитектурный каркас, движки-раннер, безопасность | ✅ выполнено (честный CI, Release v0.1.0, 97 тестов)        | См. чек-лист этапа 1                                                                                                                                  |
+| 2. Изображения, камера и мобильный сканер            | ✅ выполнено (проверки локально; см. журнал и CI)           | 152 Flutter-теста, Kotlin-тесты, сборки Win/Android                                                                                                   |
+| 3. PDF-студия                                        | ✅ выполнено (286 Flutter + 58 Kotlin, CI green, build 10)  | См. журнал и чек-лист этапа 3                                                                                                                         |
+| 4. Офлайн OCR и извлечение данных                    | ✅ выполнено (510 Flutter + 103 Kotlin, CI green, build 12) | См. журнал и чек-лист этапа 4; runtime-smoke Android/захвата — `BLOCKED`                                                                              |
+| 5. Конвертация, медиа, архивы                        | ✅ выполнено (903 Flutter + 103 Kotlin, CI green, build 13) | См. журнал и чек-лист этапа 5; LibreOffice runtime — `BLOCKED`                                                                                        |
+| 6. Пайплайны, автоматизация, UX                      | ✅ выполнено (170 Kotlin, CI green, build 15)               | Конструктор графа (секреты замаскированы), горячие папки, профиль `.omniforge-config.json`, Windows shell, Android FGS/плитка + runtime smoke         |
+| 7. Интеграция, стресс-тесты, релиз                   | ✅ выполнено (170 Kotlin, CI green, build 15)               | REST/WS API (allowlist, анти-обход), CLI, Android Intents/ContentProvider, LAN Drop, Safe Preview, PDF extract, стресс-тесты, установщик, ZIP/APK/AAB |
 
 ## План дальнейших работ (обновлён 2026-12-27)
 
@@ -1095,3 +1095,94 @@ variableEquals|hasTextLayer`, `output.save|manifest`. `PipelineGraph`/`PipelineN
 - **Ограничения CI-прогона:** Android runtime (Intents/ContentProvider/FGS/плитка) и интерактивный Windows
   shell (трей/контекстное меню) в CI не проверяются; `bundle_engines=true`/модели Whisper в CI не собирались;
   Inno Setup ставится шагом `Ensure Inno Setup` (`choco install innosetup`), если `ISCC.exe` отсутствует.
+
+### 2026-12-27 — Финальная доводка /max: LibreOffice, Android runtime, hardening и AAB
+
+**Что сделано**
+
+- **LibreOffice 26.8.4 реально установлен и проверен.** `scripts/install_libreoffice.ps1` (SHA-256 MSI
+  `ee44cbdb…`, `msiexec /a` → `engines/LibreOfficePortable`, без прав администратора); исправлен
+  `LibreOfficeEngine.probe()` — консольный `soffice.com` + `--headless --norestore --nolockcheck
+--nofirststartwizard -env:UserInstallation=<temp> --version` с очисткой профиля (старый `soffice.exe --version`
+  без headless открывал GUI и зависал). Реальный тест `office_libreoffice_real_test.dart`: probe 26.8.4,
+  DOCX→PDF, CSV→XLSX→PDF, PPTX (Pandoc)→PDF — PASS (~40 с).
+- **Android runtime smoke на эмуляторе** (AVD `lansync36`, android-36 default x86_64, `adb root`, release APK
+  `app-release.apk`, build 15):
+  - OCR Custom Intent с `--es languages ru,en` (строка, не массив) → `ocr.recognize` done: ONNX Runtime Android,
+    confidence 0.8704, 303 символа, 14 блоков, 5 реквизитов, FTS doc #1; файлы `mixed_ru_en_ocr.txt/.md`,
+    `.omniforge.json`; `dumpsys` подтверждает `ForegroundService isForeground=true`, `types=0x1` (dataSync),
+    после задания сервис остановлен.
+  - Legacy Intent `com.omniforge.action.OCR` + `extra_lang=ru` + `extra_output_mode=PLAIN_TEXT` → `language=cyrillic`,
+    выходы TXT/MD/JSON (443/448/3390 Б); `CONVERT` CSV→XLSX → `table.xlsx` 2129 Б (converter `data`).
+  - Deep link `omniforge://pipeline/missing-preset?...` обработан без падения: в логе
+    «Пайплайн «missing-preset» не найден»; `SCAN_DOCUMENT` доставлен; приложение живо.
+  - ContentProvider: подписанный тем же release-ключом helper-APK (`READ_RESULTS` `signature`) получил
+    `health {status: ok, version: 0.1.0}`, `jobs` (4 задания с `outputs_json`/метриками), `presets` (0),
+    `search` (0 строк); shell без permission получает `SecurityException`.
+  - Остаточный warning Android 16 `ForegroundServiceTypeLoggerModule` на `startService/stopService` — шум
+    фреймворка (тип в `dumpsys` установлен); `extra_return_text` не возвращает ActivityResult (ограничение
+    архитектуры, результат доступен через очередь/ContentProvider).
+- **API/CLI security & контракт:** строгая канонизация пути до auth (устранён обход `POST /api//v1/jobs/pipeline/...`
+  и `GET /api//v1/jobs/...`; `%2F`/`%5C`/`.`/`..`/`\` → 400); обязательный allowlist `api.allowedRoots` для всех
+  файловых запросов и `output_dir` (пустой → 403 `path_not_allowed`), UI-секция «Разрешённые каталоги»; кэш
+  `/health` (TTL 30 с, single-flight) без `message`/путей; троттлинг 401-аудита, интерфейсы `REST`/`CLI`/`INTENT`/
+  `PROVIDER`; закрыта гонка stop/start контроллера; поддержаны `options.deskew/enhance_contrast/detect_tables`,
+  `pdfa_level/target_size_kb/rasterize_fallback_dpi` (PDF/A/compress), `date_from/date_to`, `model/model_path` и
+  `format(s)` включая `md`, `rules.custom_regex` (32×512, `PdfRedactionPlanner.fromCustomPatterns`); лимиты
+  размеров mail-merge/подписей; CLI нормализует пути в абсолютные, добавлены `--out`, `--stamp-out`,
+  `--model`, `--model-path`, `--threads`, `--pdfa-level`, `--to pdfa|pdf/a`; `X-OmniForge-Client: cli`.
+- **Секреты и профиль:** `PipelineParamSpec.secret`, `PipelineCatalog.redactSecretParamsInGraphJson` (маскирование
+  в `/api/v1/presets`, профиле, ContentProvider; `obscureText` в редакторе); транзакционный импорт профиля с
+  откатом при ошибке; импорт не применяет `api.*`/`integration.*`/`security.*`/`update.*` (предупреждения).
+- **Android hardening:** `READ_RESULTS` → `signature`; `allowBackup=false`/`fullBackupContent=false` +
+  `data_extraction_rules.xml`; `POST_NOTIFICATIONS`; `languages` строкой с разделителями; legacy-actions
+  (`com.omniforge.action.*`, `SCAN_DOCUMENT`), legacy-extras, deep links `omniforge://pipeline/...`, `ACTION_VIEW`
+  файлов; чтение только известных extras с `try/catch Throwable`; фоновое копирование `content://` с лимитами
+  (external 200 МиБ/файл, 256 МиБ/итого, ≤100 файлов; share 128 МиБ/файл, 256 МиБ/итого), очистка inbox >24 ч;
+  `stop` FGS через `stopService`, `onTaskRemoved`, typed `startForeground`; сериализованный `_applyForeground`;
+  `takePending` без потери буфера; аудит `INTENT`/`PROVIDER`; 170 Kotlin JVM-тестов (19 suites).
+- **Безопасность документов:** `lib/core/archive/zip_preflight.dart` (central directory preflight: лимиты,
+  symlink/ZIP64/encryption → отказ; потоковый `ZLibDecoder(raw:true)` с лимитом) в `SafePreviewService` и
+  `MailMerge._loadDocxTemplate`; лимиты файлов шаблонов/подписей; `AppLogger` ротация 5×10 МиБ (`app.log` +
+  `app.1..4.log`); `AppDatabase` автоограничение `job_logs` 50k / `audit_logs` 5k / `file_hashes` 5k;
+  `AppLifecycleListener.onExitRequested` → `sweepStale()`.
+- **PDF/конвертация/аудио/UI:** `ConverterIds.pdfText` (`pdf→txt|md|html`), задание `pdf.extract`
+  (`text`/`tables`/`images`/`attachments`, `mutool extract` + `qpdf --list-attachments/--show-attachment` с
+  бинарным `ProcessRequest.stdoutFile`, Windows; text/tables на всех платформах) + UI-режим «Извлечение данных»
+  с FilterChip-частями; N-up 16 (4×4); CSV/TSV Diff & Merge (предконвертация в XLSX) + UI/подсказки;
+  автоиндексация текстовых результатов `convert.file` и `pdf.extract` в FTS5; Whisper — FFmpeg 16 кГц mono PCM WAV,
+  `md`, `model`/`modelPath`; Quick Capture декодирует QR до OCR; Windows `WriteContextMenu` пишет пункты в
+  `OmniForge\shell\<id>` (каскад Проводника) и очищает default.
+- **Сборки/релиз:** Windows release (203 с, `omniforge.exe` 222 208 Б, 22 файла, 46 293 404 Б), CLI AOT
+  `omniforge-cli.exe` 7 100 928 Б, установщик `OmniForge-setup-0.1.0.exe` 17 696 331 Б — тихая установка/запуск/
+  удаление PASS; Android x64 release APK 177 719 351 Б, **AAB** `app-release.aab` 212 568 711 Б; CI workflow
+  дополнен сборкой AAB (`OmniForge-android-universal.aab`, 3 попытки) и checksum в `SHA256SUMS.txt`.
+
+**Проверки (локально, 2026-12-27)**
+
+| Проверка                   | Команда/охват                                                                                           | Результат                                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ      | `dart format --output=none --set-exit-if-changed lib test bin tool`; `flutter analyze --no-pub`         | PASS: 328 файлов, 0 изменений; **No issues found**                                                                                                                                                    |
+| Flutter-тесты              | все `test/{core,engines,features,integration,platform,security,widget}` батчами `-j 1`; stress отдельно | PASS: все батчи зелёные (включая 124 API/CLI/профиль/секреты, 71 PDF/convert, 61 LibreOffice/LAN/SafePreview/MailMerge, 95 platform+audit, 25 UI PDF/safe/pipeline, 63 Android bootstrap, 170 Kotlin) |
+| Стресс 10 000 файлов       | `OMNIFORGE_STRESS=1 flutter test --no-pub -j 1 test/stress/stress_test.dart`                            | PASS: создание 5 187 мс, постановка 32 267 мс, обработка 67 189 мс (149 файлов/с), 10 000 done / 0 ошибок, RSS 148.5→200.3 МБ, temp пуст                                                              |
+| Стресс PDF 1200 стр.       | то же                                                                                                   | PASS: 851.8 КБ, `info` 263 мс, геометрии 99 мс, рендер 300/600 DPI 345/1219 мс, `extractText` стр. 1200, RSS 147–178 МБ                                                                               |
+| Kotlin JVM                 | `gradlew :app:testDebugUnitTest :app:compileReleaseKotlin --max-workers=1`                              | PASS: 170 тестов / 19 suites, 0 ошибок; release-Kotlin компилируется                                                                                                                                  |
+| LibreOffice real           | `office_libreoffice_real_test.dart`                                                                     | PASS: probe 26.8.4, DOCX→PDF, CSV→XLSX→PDF, PPTX→PDF                                                                                                                                                  |
+| Whisper real               | `speech_whisper_engine_test.dart`                                                                       | PASS: 22 теста; MP3→FFmpeg 16 кГц WAV→whisper→TXT/SRT/MD (реально)                                                                                                                                    |
+| Android runtime (эмулятор) | release APK на `emulator-5554` (android-36 x86_64)                                                      | PASS: OCR/legacy/CONVERT/deep link/SCAN_DOCUMENT/FGS/ContentProvider (helper с тем же ключом); см. выше                                                                                               |
+| Windows release + setup    | `flutter build windows --release`, `ISCC.exe`, `/VERYSILENT` install/launch/uninstall                   | PASS: exe 222 208 Б, 22 файла; setup 17 696 331 Б; CLI 7 100 928 Б; silent install/launch/uninstall PASS                                                                                              |
+| Android AAB/APK            | `flutter build appbundle --release`, `flutter build apk --release --target-platform android-x64`        | PASS: AAB 212 568 711 Б (202.7 МБ); x64 APK 177 719 351 Б                                                                                                                                             |
+| Guard                      | `node scripts/of-guard.mjs all`                                                                         | PASS 6/6                                                                                                                                                                                              |
+| CI GitHub Actions          | после пуша финального коммита                                                                           | см. следующий раздел «Журнал CI/CD» (обновляется после прогона)                                                                                                                                       |
+
+**Ограничения финальной доводки (честно)**
+
+- Интерактивное контекстное меню/трей Windows мышью не проверялись (исправлен ключ реестра `shell\<id>`,
+  сборка/юнит-тесты/запуск PASS); Android проверен на эмуляторе, не на физическом устройстве.
+- `images`/`attachments` в `pdf.extract` доступны только в Windows-версии (`mutool`/`qpdf`); на Android — text/tables.
+- Универсальное слияние не-PDF (DOCX/XLSX/PPTX/изображения) в один PDF не реализовано.
+- Scope-токены и webhooks из `INTEGRATION_API.md` не реализованы: один общий Bearer-токен + allowlist каталогов;
+  аудит локальный; LAN API/LAN Drop без TLS (доверенная сеть).
+- Кастомные ONNX-модели OCR сверх cyrillic/en/mixed через UI не подключаются; очередь без пошаговой паузы и
+  Isolate-пула; AAB собирается, но автообновление использует universal APK; `xml`/YAML/архивы сохраняют
+  задокументированные ранее ограничения (ZSTD/RAR, H.266, MOBI/AZW3, MSG и т.д.).

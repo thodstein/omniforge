@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/error/app_exception.dart';
 import 'package:omniforge/core/process/cancellation.dart';
+import 'package:omniforge/core/process/process_runner.dart';
 import 'package:omniforge/engines/base_engine.dart';
 import 'package:omniforge/engines/media/ffmpeg_media_engine.dart';
 import 'package:omniforge/engines/sidecar/ffmpeg_progress.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
+import 'package:path/path.dart' as p;
 
 MediaStreamInfo _stream({
   required int index,
@@ -1597,4 +1599,288 @@ void main() {
       );
     });
   });
+
+  group('buildSpeechWavArgs', () {
+    test('строит аргументы 16 кГц mono PCM WAV', () {
+      final args = buildSpeechWavArgs(
+        source: File(r'C:\media\speech.mp3'),
+        outputPath: r'C:\work\prepared.wav',
+      );
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-i',
+          r'C:\media\speech.mp3',
+          '-map',
+          '0:a:0',
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '16000',
+          '-c:a',
+          'pcm_s16le',
+          r'C:\work\prepared.wav',
+        ]),
+      );
+      expect(args.last, r'C:\work\prepared.wav');
+    });
+
+    test('пустой путь результата отклоняется', () {
+      expect(
+        () => buildSpeechWavArgs(source: File('speech.mp3'), outputPath: '  '),
+        throwsA(isA<EngineException>()),
+      );
+    });
+  });
+
+  group('FfmpegMediaEngine.prepareSpeechWav (fake runner)', () {
+    const String probeJson =
+        '{"format":{"format_name":"mp3","duration":"1.000000"},'
+        '"streams":[{"index":0,"codec_type":"audio","codec_name":"mp3",'
+        '"sample_rate":"44100","channels":2}]}';
+
+    Future<
+      ({
+        FfmpegMediaEngine engine,
+        File source,
+        File target,
+        Directory dir,
+        List<List<String>> ffmpegCalls,
+      })
+    >
+    setup({
+      required Future<ProcessResult> Function(ProcessRequest request) onFfmpeg,
+      String probeStdout = probeJson,
+    }) async {
+      final sandbox = await Directory.systemTemp.createTemp(
+        'omniforge_ffmpeg_speech_',
+      );
+      addTearDown(() async {
+        if (await sandbox.exists()) await sandbox.delete(recursive: true);
+      });
+      final enginesDir = Directory(p.join(sandbox.path, 'engines'));
+      await enginesDir.create(recursive: true);
+      for (final name in <String>['ffmpeg.exe', 'ffprobe.exe']) {
+        await File(p.join(enginesDir.path, name)).writeAsBytes(const <int>[0]);
+      }
+      final source = File(p.join(sandbox.path, 'input.mp3'));
+      await source.writeAsBytes(const <int>[1, 2, 3, 4]);
+      final dir = Directory(p.join(sandbox.path, 'out'));
+      await dir.create(recursive: true);
+      final target = File(p.join(dir.path, 'prepared.wav'));
+      final ffmpegCalls = <List<String>>[];
+      final runner = _FakeFfmpegRunner(
+        onFfprobe: (request) async => ProcessResult(
+          exitCode: 0,
+          stdout: probeStdout,
+          stderr: '',
+          duration: const Duration(milliseconds: 5),
+        ),
+        onFfmpeg: (request) async {
+          ffmpegCalls.add(List<String>.of(request.arguments));
+          return onFfmpeg(request);
+        },
+      );
+      final engine = FfmpegMediaEngine(
+        paths: SidecarPaths(enginesDir: enginesDir, modelsDir: sandbox),
+        runner: runner,
+      );
+      return (
+        engine: engine,
+        source: source,
+        target: target,
+        dir: dir,
+        ffmpegCalls: ffmpegCalls,
+      );
+    }
+
+    test('перекодирует в WAV 16 кГц mono и чистит staging', () async {
+      final s = await setup(
+        onFfmpeg: (request) async {
+          final staged = request.arguments.last;
+          expect(p.basename(staged), startsWith('.prepared.of_part_'));
+          await File(staged).writeAsBytes(_wavBytes(bytes: 4000), flush: true);
+          return const ProcessResult(
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            duration: Duration(milliseconds: 10),
+          );
+        },
+      );
+      final progress = <(double, String?)>[];
+      final result = await s.engine.prepareSpeechWav(
+        s.source,
+        s.target,
+        onProgress: (fraction, stage) {
+          progress.add((fraction, stage));
+        },
+      );
+      expect(result.path, s.target.path);
+      expect(await s.target.exists(), isTrue);
+      expect(await s.target.length(), greaterThan(44));
+      expect(s.ffmpegCalls, hasLength(1));
+      final args = s.ffmpegCalls.single;
+      expect(args, containsAllInOrder(<String>['-i', s.source.path]));
+      expect(
+        args,
+        containsAllInOrder(<String>[
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '16000',
+          '-c:a',
+          'pcm_s16le',
+        ]),
+      );
+      expect(progress.first.$2, 'Подготовка аудио 16 кГц');
+      expect(progress.last, (1.0, 'Готово'));
+      expect(
+        s.dir.listSync().map((entity) => p.basename(entity.path)).toList(),
+        <String>['prepared.wav'],
+      );
+    });
+
+    test('ошибка FFmpeg: EngineException без временных файлов', () async {
+      final s = await setup(
+        onFfmpeg: (request) async => const ProcessResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'кодек недоступен\nподробности',
+          duration: Duration(milliseconds: 10),
+        ),
+      );
+      await expectLater(
+        s.engine.prepareSpeechWav(s.source, s.target),
+        throwsA(
+          isA<EngineException>()
+              .having((error) => error.exitCode, 'exitCode', 1)
+              .having(
+                (error) => error.message,
+                'message',
+                contains('кодек недоступен'),
+              ),
+        ),
+      );
+      expect(await s.target.exists(), isFalse);
+      expect(s.dir.listSync(), isEmpty);
+    });
+
+    test('пустой результат <= 44 Б отклоняется и удаляется', () async {
+      final s = await setup(
+        onFfmpeg: (request) async {
+          await File(request.arguments.last)
+              .writeAsBytes(List<int>.filled(10, 1), flush: true);
+          return const ProcessResult(
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            duration: Duration(milliseconds: 10),
+          );
+        },
+      );
+      await expectLater(
+        s.engine.prepareSpeechWav(s.source, s.target),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('пустой или повреждённый'),
+          ),
+        ),
+      );
+      expect(await s.target.exists(), isFalse);
+      expect(s.dir.listSync(), isEmpty);
+    });
+
+    test('файл без аудиодорожки отклоняется до запуска FFmpeg', () async {
+      final s = await setup(
+        probeStdout:
+            '{"format":{"format_name":"mp4"},"streams":['
+            '{"index":0,"codec_type":"video","codec_name":"h264"}]}',
+        onFfmpeg: (request) async => const ProcessResult(
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          duration: Duration(milliseconds: 1),
+        ),
+      );
+      await expectLater(
+        s.engine.prepareSpeechWav(s.source, s.target),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('аудиодорожки'),
+          ),
+        ),
+      );
+      expect(s.ffmpegCalls, isEmpty);
+      expect(await s.target.exists(), isFalse);
+    });
+
+    test('отменённый токен прерывает подготовку', () async {
+      final s = await setup(
+        onFfmpeg: (request) async => const ProcessResult(
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          duration: Duration(milliseconds: 1),
+        ),
+      );
+      final cancel = CancellationToken()..cancel('тест');
+      await expectLater(
+        s.engine.prepareSpeechWav(s.source, s.target, cancel: cancel),
+        throwsA(isA<CancelledException>()),
+      );
+      expect(s.ffmpegCalls, isEmpty);
+    });
+  });
+}
+
+/// WAV-заголовок (44 байта) и полезная нагрузка для тестовых файлов.
+List<int> _wavBytes({required int bytes}) {
+  final data = List<int>.filled(bytes, 0);
+  final header = List<int>.filled(44, 0);
+  header[0] = 0x52; // R
+  header[1] = 0x49; // I
+  header[2] = 0x46; // F
+  header[3] = 0x46; // F
+  return <int>[...header, ...data];
+}
+
+class _FakeFfmpegRunner extends ProcessRunner {
+  _FakeFfmpegRunner({required this.onFfprobe, required this.onFfmpeg});
+
+  final Future<ProcessResult> Function(ProcessRequest request) onFfprobe;
+  final Future<ProcessResult> Function(ProcessRequest request) onFfmpeg;
+
+  bool _isProbe(ProcessRequest request) =>
+      request.arguments.contains('-print_format');
+
+  @override
+  Future<ProcessResult> run(
+    ProcessRequest request, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    return _isProbe(request) ? onFfprobe(request) : onFfmpeg(request);
+  }
+
+  @override
+  Future<ProcessExecution> start(
+    ProcessRequest request, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final result = await run(request, cancel: cancel);
+    return ProcessExecution(
+      pid: 0,
+      progress: const Stream<double>.empty(),
+      result: Future<ProcessResult>.value(result),
+      cancel: () async {},
+    );
+  }
 }

@@ -23,7 +23,8 @@ Future<void> showLanDropDialog(
 }
 
 /// Диалог LAN Drop: готовит одноразовую ссылку/QR-код, показывает адреса и
-/// файлы; при закрытии отменяет сессию и останавливает локальный сервер.
+/// файлы; при закрытии отменяет только свою сессию, не затрагивая другие
+/// сессии общего [LanDropService] (например, выданные через API).
 class LanDropDialog extends ConsumerStatefulWidget {
   const LanDropDialog({super.key, required this.files});
 
@@ -61,17 +62,28 @@ class _LanDropDialogState extends ConsumerState<LanDropDialog> {
     final session = _session;
     _session = null;
     if (session != null) {
-      unawaited(session.cancel());
+      unawaited(_releaseSession(session, _service));
     }
-    final service = _service;
     _service = null;
-    if (service != null) {
-      unawaited(_stopServiceQuietly(service));
-    }
     super.dispose();
   }
 
-  static Future<void> _stopServiceQuietly(LanDropService service) async {
+  static Future<void> _cancelSessionQuietly(LanDropSession session) async {
+    try {
+      await session.cancel();
+    } on Object catch (error) {
+      AppLogger.debug(_logTag, 'Отмена сессии LAN Drop: ${error.runtimeType}');
+    }
+  }
+
+  /// Отменяет сессию диалога; сервер останавливается только если других
+  /// активных сессий (например, выданных через API) не осталось.
+  static Future<void> _releaseSession(
+    LanDropSession session,
+    LanDropService? service,
+  ) async {
+    await _cancelSessionQuietly(session);
+    if (service == null || service.sessions.isNotEmpty) return;
     try {
       await service.stop();
     } on Object catch (error) {
@@ -106,7 +118,13 @@ class _LanDropDialogState extends ConsumerState<LanDropDialog> {
     try {
       final service = ref.read(lanDropServiceProvider);
       _service = service;
-      final session = await service.shareFiles(widget.files);
+      // Для набора файлов landing-страница открывает отдельную ссылку на
+      // каждый файл: базовый лимит 1 скачивание не должен блокировать второй.
+      final multiFile = widget.files.length > 1;
+      final session = await service.shareFiles(
+        widget.files,
+        maxDownloads: multiFile ? widget.files.length : null,
+      );
       if (!mounted || _disposed || requestId != _requestId) {
         unawaited(session.cancel());
         return;
@@ -152,12 +170,8 @@ class _LanDropDialogState extends ConsumerState<LanDropDialog> {
     _requestId++;
     final session = _session;
     _session = null;
-    final service = _service;
     if (session != null) {
-      await session.cancel();
-    }
-    if (service != null) {
-      await _stopServiceQuietly(service);
+      await _releaseSession(session, _service);
     }
     if (!mounted) return;
     Navigator.of(context).pop();

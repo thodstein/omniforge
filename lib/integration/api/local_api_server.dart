@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show Variable;
 import 'package:path/path.dart' as p;
 
 import '../../core/crypto/cms_inspector.dart';
@@ -10,6 +11,9 @@ import '../../core/error/app_exception.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/pdf/pdf_signature_extractor.dart';
+import '../../core/pipeline/pipeline_catalog.dart';
+import '../../core/search/ocr_models.dart';
+import '../../core/search/ru_text_normalizer.dart';
 import '../../core/security/path_guard.dart';
 import '../../core/storage/app_database.dart';
 import '../../engines/base_engine.dart';
@@ -73,7 +77,8 @@ class LocalApiServer {
     List<String> allowedRoots = const <String>[],
   }) : _clock = clock ?? DateTime.now,
        _eventPollInterval = eventPollInterval,
-       _pathGuard = allowedRoots.isEmpty ? null : PathGuard(allowedRoots) {
+       _allowedRoots = List<String>.unmodifiable(allowedRoots),
+       _pathGuard = PathGuard(allowedRoots) {
     if (eventPollInterval <= Duration.zero) {
       throw ArgumentError.value(
         eventPollInterval,
@@ -92,6 +97,9 @@ class LocalApiServer {
 
   static const String _logTag = 'api';
   static const int _maxDrainBytes = 16 * 1024 * 1024;
+  static const int _maxSignatureBytes = 16 * 1024 * 1024;
+  static const int _maxMailMergeTemplateBytes = 64 * 1024 * 1024;
+  static const int _maxMailMergeDataBytes = 128 * 1024 * 1024;
 
   final AppDatabase database;
   final JobQueueService queue;
@@ -116,7 +124,12 @@ class LocalApiServer {
 
   final DateTime Function() _clock;
   final Duration _eventPollInterval;
-  final PathGuard? _pathGuard;
+  final List<String> _allowedRoots;
+  final PathGuard _pathGuard;
+
+  /// Разрешённые каталоги для файловых запросов API (пусто — все файловые
+  /// запросы отклоняются 403 `path_not_allowed`).
+  List<String> get allowedRoots => _allowedRoots;
 
   HttpServer? _server;
 
@@ -131,6 +144,7 @@ class LocalApiServer {
   final Set<WebSocket> _wsClients = <WebSocket>{};
   final Map<WebSocket, StreamSubscription<dynamic>> _wsSubscriptions =
       <WebSocket, StreamSubscription<dynamic>>{};
+  final Map<String, DateTime> _lastUnauthorizedAuditAt = <String, DateTime>{};
   Timer? _eventTimer;
   bool _queueListenerAttached = false;
   Map<String, ApiJobSnapshot>? _jobSnapshots;
@@ -217,10 +231,24 @@ class LocalApiServer {
   /// отменяет таймеры/подписки и закрывает HTTP-сервер.
   ///
   /// Идемпотентен; после остановки сервер можно снова запустить через [start].
+  /// HTTP-сервер закрывается (освобождая порт) до ожидания WebSocket-клиентов,
+  /// чтобы медленное закрытие сокетов не блокировало перезапуск.
   Future<void> stop() async {
     final server = _server;
     _server = null;
     _stopEventPolling();
+    _lastUnauthorizedAuditAt.clear();
+    Future<void>? serverCloseFuture;
+    if (server != null) {
+      try {
+        serverCloseFuture = server.close(force: false);
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Начальное закрытие HTTP-сервера: ${error.runtimeType}',
+        );
+      }
+    }
     final clients = List<WebSocket>.of(_wsClients);
     _wsClients.clear();
     final subscriptions = List<StreamSubscription<dynamic>>.of(
@@ -272,6 +300,7 @@ class LocalApiServer {
     }
     if (server != null) {
       try {
+        if (serverCloseFuture != null) await serverCloseFuture;
         await server.close(force: true);
       } on Object catch (error) {
         AppLogger.warn(
@@ -288,13 +317,99 @@ class LocalApiServer {
 
   /* ----------------------------------------------------------- HTTP-запросы */
 
+  /// Строгая каноникализация пути запроса до проверки авторизации.
+  ///
+  /// Отклоняет пустые сегменты (`//`), `.`/`..`, обратные слэши, NUL,
+  /// закодированные `%2F`/`%5C` и сегменты, декодирование которых меняет
+  /// структуру пути. Допускается только один безопасный завершающий `/`.
+  static _CanonicalRequestPath? _canonicalizeRequestPath(Uri uri) {
+    final rawPath = uri.path;
+    if (rawPath.isEmpty || !rawPath.startsWith('/')) return null;
+    if (rawPath.contains('\\') || rawPath.contains('\u0000')) return null;
+    if (RegExp(r'%(?:2f|5c|00)', caseSensitive: false).hasMatch(rawPath)) {
+      return null;
+    }
+    var trimmed = rawPath;
+    if (trimmed.length > 1 && trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    if (trimmed == '/') {
+      return const _CanonicalRequestPath('/', <String>[]);
+    }
+    if (trimmed.contains('//') || trimmed.endsWith('/')) return null;
+    final rawSegments = trimmed.substring(1).split('/');
+    if (rawSegments.isEmpty) return null;
+    final decoded = <String>[];
+    for (final segment in rawSegments) {
+      if (segment.isEmpty) return null;
+      final String value;
+      try {
+        value = Uri.decodeComponent(segment);
+      } on Object {
+        return null;
+      }
+      if (value.isEmpty || value == '.' || value == '..') return null;
+      if (value.contains('/') ||
+          value.contains('\\') ||
+          value.contains('\u0000')) {
+        return null;
+      }
+      decoded.add(value);
+    }
+    // Сверяем с декодированными сегментами Uri: они должны совпадать.
+    final uriSegments = List<String>.of(uri.pathSegments);
+    if (uriSegments.isNotEmpty && uriSegments.last.isEmpty) {
+      uriSegments.removeLast();
+    }
+    if (uriSegments.length != decoded.length) return null;
+    for (var i = 0; i < decoded.length; i++) {
+      if (uriSegments[i] != decoded[i]) return null;
+    }
+    final canonicalPath = '/${decoded.join('/')}';
+    return _CanonicalRequestPath(
+      canonicalPath,
+      List<String>.unmodifiable(decoded),
+    );
+  }
+
+  static String _safeAuditPath(String raw) {
+    var text = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
+    if (text.length > 120) text = '${text.substring(0, 120)}…';
+    return text;
+  }
+
+  static String _clientInterfaceFor(HttpRequest request) {
+    final raw = request.headers.value('x-omniforge-client')?.trim();
+    return raw != null && raw.toLowerCase() == 'cli' ? 'CLI' : 'REST';
+  }
+
   Future<void> _handleRequest(HttpRequest request) async {
     final clientIp = request.connectionInfo?.remoteAddress.address ?? 'unknown';
     final method = request.method.toUpperCase();
-    var path = request.uri.path;
-    if (path.length > 1 && path.endsWith('/')) {
-      path = path.substring(0, path.length - 1);
+    final clientInterface = _clientInterfaceFor(request);
+    final canonical = _canonicalizeRequestPath(request.uri);
+    if (canonical == null) {
+      final safePath = _safeAuditPath(request.uri.path);
+      await _recordAudit(
+        clientIp: clientIp,
+        interfaceName: clientInterface,
+        operation: '$method $safePath',
+        paths: const <String>[],
+        status: 400,
+      );
+      await _safeWriteReply(
+        request,
+        _ApiReply.error(
+          400,
+          'invalid_path',
+          'Некорректный путь запроса: не допускаются двойные слэши, «.»/«..», '
+              'обратные слэши и закодированные разделители.',
+        ),
+      );
+      return;
     }
+    final path = canonical.path;
+    final segments = canonical.segments;
 
     // Health доступен всегда (без токена) и не пишется в аудит.
     if (path == '/api/v1/health') {
@@ -315,12 +430,15 @@ class LocalApiServer {
 
     final operation = '$method $path';
     if (_requiresAuthFor(path) && !_isAuthorized(request, path)) {
-      await _recordAudit(
-        clientIp: clientIp,
-        operation: operation,
-        paths: const <String>[],
-        status: 401,
-      );
+      if (_shouldRecordUnauthorizedAudit(clientIp)) {
+        await _recordAudit(
+          clientIp: clientIp,
+          interfaceName: clientInterface,
+          operation: operation,
+          paths: const <String>[],
+          status: 401,
+        );
+      }
       await _safeWriteReply(
         request,
         _ApiReply.error(
@@ -334,14 +452,18 @@ class LocalApiServer {
     }
 
     if (path == '/api/v1/events' && method == 'GET') {
-      await _handleEventUpgrade(request, clientIp: clientIp);
+      await _handleEventUpgrade(
+        request,
+        clientIp: clientIp,
+        interfaceName: clientInterface,
+      );
       return;
     }
 
     final auditPaths = <String>[];
     _ApiReply reply;
     try {
-      reply = await _dispatch(request, method, path, auditPaths);
+      reply = await _dispatch(request, method, path, segments, auditPaths);
     } on ApiHttpException catch (error) {
       reply = _ApiReply.error(
         error.statusCode,
@@ -351,7 +473,7 @@ class LocalApiServer {
         extra: error.extra,
       );
     } on PathNotAllowedException catch (error) {
-      reply = _ApiReply.error(403, 'forbidden', error.message);
+      reply = _ApiReply.error(403, 'path_not_allowed', error.message);
     } on EngineException catch (error) {
       reply = _ApiReply.error(409, 'engine_error', error.message);
     } on AppException catch (error) {
@@ -370,6 +492,7 @@ class LocalApiServer {
     }
     await _recordAudit(
       clientIp: clientIp,
+      interfaceName: clientInterface,
       operation: operation,
       paths: auditPaths,
       status: reply.status,
@@ -381,6 +504,7 @@ class LocalApiServer {
     HttpRequest request,
     String method,
     String path,
+    List<String> segments,
     List<String> auditPaths,
   ) async {
     if (path == '/api/v1/presets') {
@@ -534,9 +658,6 @@ class LocalApiServer {
       return _handleVerifySignature(body, auditPaths);
     }
 
-    final segments = request.uri.pathSegments
-        .where((segment) => segment.isNotEmpty)
-        .toList(growable: false);
     if (segments.length == 5 &&
         segments[0] == 'api' &&
         segments[1] == 'v1' &&
@@ -591,18 +712,13 @@ class LocalApiServer {
       final list = await provider();
       final result = <String, Object?>{};
       for (final health in list) {
-        final nameRaw =
-            health.details['name'] ?? health.details['display_name'];
-        final name = nameRaw is String && nameRaw.trim().isNotEmpty
-            ? nameRaw.trim()
-            : health.engineId;
+        // Наружу не отдаём message/details/path: они могут содержать пути
+        // установки и имя пользователя.
         result[health.engineId] = <String, Object?>{
-          'name': name,
+          'name': health.engineId,
           'available': health.available,
           if (health.version != null && health.version!.trim().isNotEmpty)
             'version': health.version!.trim(),
-          if (health.message.trim().isNotEmpty)
-            'message': health.message.trim(),
         };
       }
       return result;
@@ -630,12 +746,15 @@ class LocalApiServer {
     final pipelines = await database.listPipelines();
     final list = <Map<String, Object?>>[];
     for (final pipeline in pipelines) {
+      final safeGraphJson = PipelineCatalog.redactSecretParamsInGraphJson(
+        pipeline.graphJson,
+      );
       Object? graph;
       String? graphRaw;
       try {
-        graph = jsonDecode(pipeline.graphJson);
+        graph = jsonDecode(safeGraphJson);
       } on FormatException {
-        graphRaw = pipeline.graphJson;
+        graphRaw = safeGraphJson;
       }
       list.add(<String, Object?>{
         'id': pipeline.id,
@@ -690,10 +809,39 @@ class LocalApiServer {
       }
       offset = parsed;
     }
-    final hits = await database.searchOcrDocuments(
-      query,
-      limit: limit + offset,
+    final categoryRaw = params['category']?.trim();
+    if (categoryRaw != null && categoryRaw.isNotEmpty) {
+      throw const ApiHttpException(
+        400,
+        'unsupported_filter',
+        'Фильтр «category» не поддерживается: категория документа не хранится '
+            'в индексе OCR. Доступны фильтры date_from и date_to.',
+      );
+    }
+    final fromMs = _parseSearchDate(
+      params['date_from'],
+      'date_from',
+      endOfDay: false,
     );
+    final toMs = _parseSearchDate(params['date_to'], 'date_to', endOfDay: true);
+    if (fromMs != null && toMs != null && fromMs > toMs) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Параметр «date_from» не может быть позже «date_to».',
+      );
+    }
+    final List<OcrSearchHit> hits;
+    if (fromMs == null && toMs == null) {
+      hits = await database.searchOcrDocuments(query, limit: limit + offset);
+    } else {
+      hits = await _searchOcrDocumentsFiltered(
+        query,
+        limit: limit + offset,
+        fromMs: fromMs,
+        toMs: toMs,
+      );
+    }
     final page = hits.skip(offset).take(limit).toList(growable: false);
     return _ApiReply.json(200, <String, Object?>{
       'query': query,
@@ -714,6 +862,106 @@ class LocalApiServer {
     });
   }
 
+  /// Разбирает дату фильтра поиска: ISO-8601 (`YYYY-MM-DD` / с временем) или
+  /// epoch (секунды/миллисекунды). Для `date_to` без времени берётся конец
+  /// дня UTC включительно.
+  int? _parseSearchDate(String? raw, String field, {required bool endOfDay}) {
+    if (raw == null) return null;
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final epoch = int.tryParse(text);
+    if (epoch != null) {
+      if (epoch < 0) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр «$field» должен быть неотрицательным временем epoch.',
+        );
+      }
+      // До 1e11 — секунды, иначе миллисекунды.
+      return epoch < 100000000000 ? epoch * 1000 : epoch;
+    }
+    final dateOnly = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(text);
+    if (dateOnly != null) {
+      final year = int.parse(dateOnly.group(1)!);
+      final month = int.parse(dateOnly.group(2)!);
+      final day = int.parse(dateOnly.group(3)!);
+      final date = DateTime.utc(year, month, day);
+      if (date.year != year || date.month != month || date.day != day) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр «$field» содержит некорректную дату «$text».',
+        );
+      }
+      if (endOfDay) {
+        return date
+            .add(const Duration(days: 1))
+            .subtract(const Duration(milliseconds: 1))
+            .millisecondsSinceEpoch;
+      }
+      return date.millisecondsSinceEpoch;
+    }
+    final parsed = DateTime.tryParse(text);
+    if (parsed == null) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Параметр «$field» должен быть датой ISO-8601 (например, '
+            '2026-12-27 или 2026-12-27T10:00:00Z) либо epoch.',
+      );
+    }
+    return parsed.toUtc().millisecondsSinceEpoch;
+  }
+
+  Future<List<OcrSearchHit>> _searchOcrDocumentsFiltered(
+    String query, {
+    required int limit,
+    int? fromMs,
+    int? toMs,
+  }) async {
+    final match = RuTextNormalizer.buildFtsMatchQuery(query);
+    if (match == null || limit <= 0) return const <OcrSearchHit>[];
+    final where = StringBuffer('ocr_fts MATCH ?');
+    final variables = <Variable<Object>>[Variable<String>(match)];
+    if (fromMs != null) {
+      where.write(' AND d.created_at >= ?');
+      variables.add(Variable<int>(fromMs));
+    }
+    if (toMs != null) {
+      where.write(' AND d.created_at <= ?');
+      variables.add(Variable<int>(toMs));
+    }
+    variables.add(Variable<int>(limit));
+    final rows = await database
+        .customSelect(
+          'SELECT d.id AS id, d.path AS path, d.title AS title, '
+          "snippet(ocr_fts, 0, '[', ']', '…', 12) AS snippet, "
+          'bm25(ocr_fts) AS rank '
+          'FROM ocr_fts '
+          'JOIN ocr_documents d ON d.id = ocr_fts.rowid '
+          'WHERE $where '
+          'ORDER BY rank '
+          'LIMIT ?',
+          variables: variables,
+        )
+        .get();
+    return rows
+        .map((row) {
+          final title = row.data['title'];
+          final snippet = row.data['snippet'];
+          final rank = row.data['rank'];
+          return OcrSearchHit(
+            id: row.read<int>('id'),
+            path: row.read<String>('path'),
+            title: title is String ? title : null,
+            snippet: snippet is String ? snippet : '',
+            rank: rank is num ? rank.toDouble() : 0.0,
+          );
+        })
+        .toList(growable: false);
+  }
+
   /* --------------------------------------------------------------- jobs */
 
   Future<_ApiReply> _handleOcrJob(
@@ -728,22 +976,21 @@ class LocalApiServer {
     final language = _selectOcrLanguage(body['languages']);
     final formatRaw = _asOptionalString(body['output_format'], 'output_format');
     final outputFormat = (formatRaw ?? 'text').toLowerCase();
-    final String kind;
-    if (outputFormat == 'searchable_pdf' ||
+    final bool formatIsSearchable =
+        outputFormat == 'searchable_pdf' ||
         outputFormat == 'searchable' ||
-        outputFormat == 'searchablepdf') {
-      kind = 'ocr.searchablePdf';
-    } else if (outputFormat == 'tables' ||
+        outputFormat == 'searchablepdf';
+    final bool formatIsTables =
+        outputFormat == 'tables' ||
         outputFormat == 'table' ||
-        outputFormat == 'xlsx') {
-      kind = 'ocr.tables';
-    } else if (outputFormat == 'text' ||
+        outputFormat == 'xlsx';
+    final bool formatIsText =
+        outputFormat == 'text' ||
         outputFormat == 'txt' ||
         outputFormat == 'md' ||
         outputFormat == 'markdown' ||
-        outputFormat == 'recognize') {
-      kind = 'ocr.recognize';
-    } else {
+        outputFormat == 'recognize';
+    if (!formatIsSearchable && !formatIsTables && !formatIsText) {
       throw ApiHttpException(
         400,
         'invalid_request',
@@ -760,6 +1007,31 @@ class LocalApiServer {
       auditPaths: auditPaths,
     );
     final options = _asOptionalMap(body['options'], 'options');
+    const allowedOptionKeys = <String>{
+      'max_side_len',
+      'maxSideLen',
+      'do_angle',
+      'doAngle',
+      'preprocess',
+      'dpi',
+      'index',
+      'deskew',
+      'enhance_contrast',
+      'enhanceContrast',
+      'detect_tables',
+      'detectTables',
+    };
+    for (final key in options.keys) {
+      if (!allowedOptionKeys.contains(key)) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Неизвестная опция OCR «$key» в поле «options» '
+              '(допустимо: max_side_len, do_angle, preprocess, dpi, index, '
+              'deskew, enhance_contrast, detect_tables).',
+        );
+      }
+    }
     final maxSideLen =
         _asOptionalInt(
           _firstPresent(options, const <String>['max_side_len', 'maxSideLen']),
@@ -768,18 +1040,40 @@ class LocalApiServer {
           max: 4096,
         ) ??
         2048;
-    final doAngle =
+    final deskew =
         _asOptionalBool(
-          _firstPresent(options, const <String>['do_angle', 'doAngle']),
-          'options.do_angle',
+          _firstPresent(options, const <String>['deskew']),
+          'options.deskew',
         ) ??
         false;
-    final preprocess =
+    final enhanceContrast =
         _asOptionalBool(
-          _firstPresent(options, const <String>['preprocess']),
-          'options.preprocess',
+          _firstPresent(options, const <String>[
+            'enhance_contrast',
+            'enhanceContrast',
+          ]),
+          'options.enhance_contrast',
         ) ??
         false;
+    final detectTables =
+        _asOptionalBool(
+          _firstPresent(options, const <String>[
+            'detect_tables',
+            'detectTables',
+          ]),
+          'options.detect_tables',
+        ) ??
+        false;
+    final doAngleOption = _asOptionalBool(
+      _firstPresent(options, const <String>['do_angle', 'doAngle']),
+      'options.do_angle',
+    );
+    final preprocessOption = _asOptionalBool(
+      _firstPresent(options, const <String>['preprocess']),
+      'options.preprocess',
+    );
+    final doAngle = doAngleOption ?? deskew;
+    final preprocess = preprocessOption ?? (deskew || enhanceContrast);
     final dpi =
         _asOptionalInt(
           _firstPresent(options, const <String>['dpi']),
@@ -794,6 +1088,25 @@ class LocalApiServer {
           'options.index',
         ) ??
         true;
+    final String kind;
+    if (detectTables) {
+      if (formatIsSearchable) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр options.detect_tables несовместим с '
+              'output_format searchable_pdf: укажите output_format tables '
+              'или text.',
+        );
+      }
+      kind = 'ocr.tables';
+    } else if (formatIsSearchable) {
+      kind = 'ocr.searchablePdf';
+    } else if (formatIsTables) {
+      kind = 'ocr.tables';
+    } else {
+      kind = 'ocr.recognize';
+    }
     final input = <String, Object?>{
       'source': sourcePath,
       'language': language,
@@ -876,6 +1189,36 @@ class LocalApiServer {
     return 'cyrillic';
   }
 
+  /// Разбирает уровень PDF/A (`1b`, `2b`, `2u`, `3b`, `PDF/A-2b`, ...).
+  String? _parsePdfaLevel(Object? raw, String field) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть строкой с уровнем PDF/A (1b, 2b, 2u, 3b).',
+      );
+    }
+    final text = raw.trim().toLowerCase();
+    if (text.isEmpty) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» не должно быть пустым.',
+      );
+    }
+    final match = RegExp(r'^(?:pdf/?a[-_/]?)?([123][bu])$').firstMatch(text);
+    if (match == null) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Некорректный уровень PDF/A «$raw» в поле «$field» '
+            '(допустимо: 1b, 2b, 2u, 3b или PDF/A-2b).',
+      );
+    }
+    return match.group(1);
+  }
+
   Future<_ApiReply> _handleConvertJob(
     Map<String, Object?> body,
     List<String> auditPaths,
@@ -889,21 +1232,106 @@ class LocalApiServer {
       body['target_format'],
       'target_format',
     );
-    var target = targetRaw.toLowerCase();
+    var target = targetRaw.trim().toLowerCase();
     while (target.startsWith('.')) {
       target = target.substring(1);
     }
-    if (target.isEmpty || !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(target)) {
+    final pdfaMatch = RegExp(r'^(?:pdf/?a|pdfa)(?:[-_/]?([123][bu]))?$')
+        .firstMatch(target);
+    final isPdfaTarget = pdfaMatch != null;
+    if (!isPdfaTarget &&
+        (target.isEmpty ||
+            !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(target))) {
       throw ApiHttpException(
         400,
         'invalid_request',
         'Поле «target_format» содержит недопустимый формат «$targetRaw».',
       );
     }
+    if (!isPdfaTarget && body['pdfa_level'] != null) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Параметр «pdfa_level» допустим только для target_format '
+            '«pdfa» или «pdf/a».',
+      );
+    }
+    if (body['rasterize_fallback_dpi'] != null) {
+      _requireIntValue(
+        body['rasterize_fallback_dpi'],
+        'rasterize_fallback_dpi',
+      );
+      throw const ApiHttpException(
+        400,
+        'unsupported_option',
+        'Параметр «rasterize_fallback_dpi» не поддерживается заданием '
+            'convert.file; сначала выполните конвертацию в PDF, затем '
+            'сжатие/растеризацию отдельным заданием.',
+      );
+    }
     final outputDir = _optionalOutputDir(
       body['output_dir'],
       auditPaths: auditPaths,
     );
+    final isPdfSource = p.extension(sourcePath).toLowerCase() == '.pdf';
+    if (isPdfaTarget) {
+      final targetLevel = pdfaMatch.group(1);
+      final explicitLevel = _parsePdfaLevel(body['pdfa_level'], 'pdfa_level');
+      if (targetLevel != null &&
+          explicitLevel != null &&
+          targetLevel != explicitLevel) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Уровень PDF/A в target_format ($targetLevel) не совпадает с '
+              'pdfa_level ($explicitLevel).',
+        );
+      }
+      final level = explicitLevel ?? targetLevel ?? '2b';
+      if (!isPdfSource) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Конвертация в PDF/A (pdf.toPdfA) поддерживается только для '
+              'PDF-источников. Для других форматов сначала конвертируйте '
+              'документ в PDF (target_format «pdf»), затем в PDF/A.',
+        );
+      }
+      return _enqueue(
+        kind: 'pdf.toPdfA',
+        input: <String, Object?>{
+          'source': sourcePath,
+          'conformance': level,
+          'outputDir': ?outputDir,
+        },
+      );
+    }
+    if (body['target_size_kb'] != null) {
+      final kb = _requireIntValue(body['target_size_kb'], 'target_size_kb');
+      if (kb <= 0) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «target_size_kb» должно быть больше нуля.',
+        );
+      }
+      if (!isPdfSource) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Параметр «target_size_kb» поддерживается только для PDF-файлов; '
+              'используйте /api/v1/jobs/compress для PDF.',
+        );
+      }
+      return _enqueue(
+        kind: 'pdf.compress',
+        input: <String, Object?>{
+          'source': sourcePath,
+          'targetBytes': kb * 1024,
+          'outputDir': ?outputDir,
+        },
+      );
+    }
     final sheetName = _asOptionalString(body['sheet_name'], 'sheet_name');
     final input = <String, Object?>{
       'source': sourcePath,
@@ -1174,6 +1602,7 @@ class LocalApiServer {
     );
     final fillArgb = _parseFillColor(body['fill_color']);
     final rules = _asOptionalMap(body['rules'], 'rules');
+    final customPatterns = <String>[];
     final customRegex = rules['custom_regex'];
     if (customRegex != null) {
       if (customRegex is! List) {
@@ -1183,15 +1612,49 @@ class LocalApiServer {
           'Поле «rules.custom_regex» должно быть массивом строк.',
         );
       }
-      if (customRegex.isNotEmpty) {
+      if (customRegex.length > 32) {
         throw const ApiHttpException(
           400,
-          'unsupported_rule',
-          'Произвольные регулярные выражения (rules.custom_regex) не '
-              'поддерживаются заданием pdf.redact; используйте pii_types '
-              '(email, phone, bankCard, ogrn, inn, snils, passportRf, '
-              'bankAccount) и/или manual_regions.',
+          'invalid_request',
+          'Поле «rules.custom_regex» содержит слишком много правил '
+              '(максимум 32).',
         );
+      }
+      for (var i = 0; i < customRegex.length; i++) {
+        final item = customRegex[i];
+        if (item is! String) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент rules.custom_regex[$i] должен быть строкой.',
+          );
+        }
+        final pattern = item.trim();
+        if (pattern.isEmpty) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент rules.custom_regex[$i] не должен быть пустым.',
+          );
+        }
+        if (pattern.length > 512) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Элемент rules.custom_regex[$i] длиннее 512 символов.',
+          );
+        }
+        try {
+          RegExp(pattern);
+        } on FormatException catch (error) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Некорректное регулярное выражение в rules.custom_regex[$i]: '
+                '${error.message}',
+          );
+        }
+        customPatterns.add(pattern);
       }
     }
     final piiTypes = <String>[];
@@ -1303,7 +1766,7 @@ class LocalApiServer {
       }
     }
     final autoPii = piiTypes.isNotEmpty;
-    if (!autoPii && regions.isEmpty) {
+    if (!autoPii && regions.isEmpty && customPatterns.isEmpty) {
       throw const ApiHttpException(
         400,
         'invalid_request',
@@ -1316,6 +1779,7 @@ class LocalApiServer {
         'source': sourcePath,
         'autoPii': autoPii,
         if (piiTypes.isNotEmpty) 'piiTypes': piiTypes,
+        if (customPatterns.isNotEmpty) 'customRegex': customPatterns,
         if (regions.isNotEmpty) 'regions': regions,
         'outputDir': ?outputDir,
       },
@@ -1387,13 +1851,32 @@ class LocalApiServer {
       body['output_dir'],
       auditPaths: auditPaths,
     );
-    final modelPath = _asOptionalString(body['model_path'], 'model_path');
-    if (modelPath != null) {
+    final modelRaw = _asOptionalString(body['model'], 'model');
+    final modelPathRaw = _asOptionalString(body['model_path'], 'model_path');
+    if (modelRaw != null && modelPathRaw != null) {
       throw const ApiHttpException(
         400,
-        'unsupported_option',
-        'Параметр «model_path» не поддерживается через локальный API: '
-            'модель Whisper выбирается в настройках приложения.',
+        'invalid_request',
+        'Укажите что-то одно: «model» (small/medium) или «model_path» '
+            '(путь к файлу модели).',
+      );
+    }
+    String? resolvedModelPath;
+    if (modelRaw != null) {
+      final value = modelRaw.trim().toLowerCase();
+      if (value != 'small' && value != 'medium') {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «model» должно быть small или medium (получено «$modelRaw»).',
+        );
+      }
+      resolvedModelPath = value;
+    } else if (modelPathRaw != null) {
+      resolvedModelPath = await _requireExistingFile(
+        modelPathRaw,
+        'model_path',
+        auditPaths: auditPaths,
       );
     }
     final languageRaw =
@@ -1417,68 +1900,92 @@ class LocalApiServer {
     var wantTxt = false;
     var wantSrt = false;
     var wantVtt = false;
-    void applyFormat(String raw, String field) {
+    var wantMd = false;
+    void applyFormatToken(String raw, String field) {
       final value = raw.trim().toLowerCase();
-      if (value == 'md' || value == 'markdown') {
-        throw const ApiHttpException(
-          400,
-          'unsupported_format',
-          'Формат «md» недоступен для транскрибации; используйте txt, srt или vtt.',
-        );
-      }
+      if (value.isEmpty) return;
       if (value == 'txt') {
         wantTxt = true;
       } else if (value == 'srt') {
         wantSrt = true;
       } else if (value == 'vtt') {
         wantVtt = true;
+      } else if (value == 'md' || value == 'markdown') {
+        wantMd = true;
       } else {
         throw ApiHttpException(
           400,
           'invalid_request',
           'Неизвестный формат транскрибации «$raw» в поле «$field» '
-              '(допустимо: txt, srt, vtt).',
+              '(допустимо: txt, md, srt, vtt).',
         );
       }
     }
 
-    final formatRaw = body['format'];
-    if (formatRaw == null) {
-      wantTxt = true;
-      wantSrt = true;
-    } else if (formatRaw is String) {
-      applyFormat(formatRaw, 'format');
-    } else if (formatRaw is List) {
-      if (formatRaw.isEmpty) {
-        throw const ApiHttpException(
-          400,
-          'invalid_request',
-          'Поле «format» не должно быть пустым массивом.',
-        );
-      }
-      for (var i = 0; i < formatRaw.length; i++) {
-        final item = formatRaw[i];
-        if (item is! String) {
+    void applyFormatField(Object? raw, String field) {
+      if (raw is String) {
+        final parts = raw.split(',');
+        var any = false;
+        for (final part in parts) {
+          final value = part.trim();
+          if (value.isEmpty) continue;
+          any = true;
+          applyFormatToken(value, field);
+        }
+        if (!any) {
           throw ApiHttpException(
             400,
             'invalid_request',
-            'Элемент format[$i] должен быть строкой.',
+            'Поле «$field» не должно быть пустым.',
           );
         }
-        applyFormat(item, 'format[$i]');
+      } else if (raw is List) {
+        if (raw.isEmpty) {
+          throw ApiHttpException(
+            400,
+            'invalid_request',
+            'Поле «$field» не должно быть пустым массивом.',
+          );
+        }
+        for (var i = 0; i < raw.length; i++) {
+          final item = raw[i];
+          if (item is! String) {
+            throw ApiHttpException(
+              400,
+              'invalid_request',
+              'Элемент $field[$i] должен быть строкой.',
+            );
+          }
+          for (final part in item.split(',')) {
+            final value = part.trim();
+            if (value.isEmpty) continue;
+            applyFormatToken(value, '$field[$i]');
+          }
+        }
+      } else {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «$field» должно быть строкой или массивом строк '
+              '(txt, md, srt, vtt).',
+        );
       }
-    } else {
-      throw const ApiHttpException(
-        400,
-        'invalid_request',
-        'Поле «format» должно быть строкой или массивом строк (txt, srt, vtt).',
-      );
     }
-    if (!wantTxt && !wantSrt && !wantVtt) {
+
+    final hasFormat = body['format'] != null;
+    final hasFormats = body['formats'] != null;
+    if (!hasFormat && !hasFormats) {
+      wantTxt = true;
+      wantSrt = true;
+    } else {
+      if (hasFormat) applyFormatField(body['format'], 'format');
+      if (hasFormats) applyFormatField(body['formats'], 'formats');
+    }
+    if (!wantTxt && !wantSrt && !wantVtt && !wantMd) {
       throw const ApiHttpException(
         400,
         'invalid_request',
-        'Не выбран ни один формат расшифровки (txt, srt, vtt).',
+        'Не выбран ни один формат расшифровки (txt, md, srt, vtt).',
       );
     }
     return _enqueue(
@@ -1488,9 +1995,11 @@ class LocalApiServer {
         'language': language,
         'translate': translate,
         'threads': ?threads,
+        'modelPath': ?resolvedModelPath,
         'txt': wantTxt,
         'srt': wantSrt,
         'vtt': wantVtt,
+        'md': wantMd,
         'outputDir': ?outputDir,
       },
     );
@@ -1509,6 +2018,18 @@ class LocalApiServer {
       body['data_path'],
       'data_path',
       auditPaths: auditPaths,
+    );
+    await _ensureFileSizeAtMost(
+      template,
+      _maxMailMergeTemplateBytes,
+      field: 'template_path',
+      label: 'Шаблон mail-merge',
+    );
+    await _ensureFileSizeAtMost(
+      data,
+      _maxMailMergeDataBytes,
+      field: 'data_path',
+      label: 'Таблица данных mail-merge',
     );
     final outputDir = _optionalOutputDir(
       body['output_dir'],
@@ -1624,6 +2145,12 @@ class LocalApiServer {
     final stopOnErrorRaw = body['stop_on_error'] ?? body['stopOnError'];
     final stopOnError =
         _asOptionalBool(stopOnErrorRaw, 'stop_on_error') ?? true;
+    final threads = _asOptionalInt(
+      body['threads'],
+      'threads',
+      min: 1,
+      max: 256,
+    );
     return _enqueue(
       kind: 'pipeline.run',
       pipelineId: pipeline.id,
@@ -1633,6 +2160,7 @@ class LocalApiServer {
         'outputDir': outputDir,
         'variables': variables,
         'stopOnError': stopOnError,
+        'threads': ?threads,
       },
     );
   }
@@ -1670,6 +2198,23 @@ class LocalApiServer {
         detachedRaw,
         'detached_signature_path',
         auditPaths: auditPaths,
+      );
+    }
+    if (detachedPath != null) {
+      await _ensureFileSizeAtMost(
+        detachedPath,
+        _maxSignatureBytes,
+        field: 'detached_signature_path',
+        label: 'Файл откреплённой подписи',
+      );
+    }
+    final sourceExt = p.extension(sourcePath).toLowerCase();
+    if (sourceExt == '.p7s' || sourceExt == '.sig') {
+      await _ensureFileSizeAtMost(
+        sourcePath,
+        _maxSignatureBytes,
+        field: 'source_path',
+        label: 'Файл подписи',
       );
     }
     final applyStamp =
@@ -1741,6 +2286,12 @@ class LocalApiServer {
   }) async {
     final ext = p.extension(sourceFile.path).toLowerCase();
     if (detachedPath != null) {
+      await _ensureFileSizeAtMost(
+        detachedPath,
+        _maxSignatureBytes,
+        field: 'detached_signature_path',
+        label: 'Файл откреплённой подписи',
+      );
       final Uint8List sourceBytes = await sourceFile.readAsBytes();
       final Uint8List signatureBytes = await File(detachedPath).readAsBytes();
       CmsInspectionResult inspection;
@@ -1767,6 +2318,12 @@ class LocalApiServer {
       };
     }
     if (ext == '.p7s' || ext == '.sig') {
+      await _ensureFileSizeAtMost(
+        sourceFile.path,
+        _maxSignatureBytes,
+        field: 'source_path',
+        label: 'Файл подписи',
+      );
       final signatureBytes = await sourceFile.readAsBytes();
       CmsInspectionResult inspection;
       try {
@@ -1975,11 +2532,13 @@ class LocalApiServer {
   Future<void> _handleEventUpgrade(
     HttpRequest request, {
     required String clientIp,
+    required String interfaceName,
   }) async {
     const operation = 'GET /api/v1/events';
     if (!WebSocketTransformer.isUpgradeRequest(request)) {
       await _recordAudit(
         clientIp: clientIp,
+        interfaceName: interfaceName,
         operation: operation,
         paths: const <String>[],
         status: 400,
@@ -2004,6 +2563,7 @@ class LocalApiServer {
       );
       await _recordAudit(
         clientIp: clientIp,
+        interfaceName: interfaceName,
         operation: operation,
         paths: const <String>[],
         status: 500,
@@ -2020,6 +2580,7 @@ class LocalApiServer {
     }
     await _recordAudit(
       clientIp: clientIp,
+      interfaceName: interfaceName,
       operation: operation,
       paths: const <String>[],
       status: 101,
@@ -2317,16 +2878,38 @@ class LocalApiServer {
 
   /* ------------------------------------------------------------- аудит */
 
+  /// Не более одной записи аудита о 401 на clientIp за ~5 секунд.
+  static const Duration _unauthorizedAuditThrottle = Duration(seconds: 5);
+
+  bool _shouldRecordUnauthorizedAudit(String clientIp) {
+    final now = _clock();
+    final last = _lastUnauthorizedAuditAt[clientIp];
+    if (last != null) {
+      final age = now.difference(last);
+      if (!age.isNegative && age < _unauthorizedAuditThrottle) return false;
+    }
+    _lastUnauthorizedAuditAt[clientIp] = now;
+    if (_lastUnauthorizedAuditAt.length > 128) {
+      _lastUnauthorizedAuditAt.removeWhere(
+        (_, timestamp) =>
+            now.difference(timestamp) >= const Duration(minutes: 10) ||
+            now.isBefore(timestamp),
+      );
+    }
+    return true;
+  }
+
   Future<void> _recordAudit({
     required String clientIp,
     required String operation,
     required List<String> paths,
     required int status,
+    String interfaceName = 'REST',
   }) async {
     if (operation == 'GET /api/v1/health') return;
     try {
       await database.addAuditEntry(
-        interfaceName: 'REST',
+        interfaceName: interfaceName,
         operation: operation,
         client: clientIp,
         paths: paths.isEmpty ? '' : jsonEncode(paths),
@@ -2408,15 +2991,48 @@ class LocalApiServer {
 
   /* ---------------------------------------------------- валидация полей */
 
+  Future<void> _ensureFileSizeAtMost(
+    String path,
+    int maxBytes, {
+    required String field,
+    required String label,
+  }) async {
+    final length = await File(path).length();
+    if (length > maxBytes) {
+      final limitMiB = maxBytes ~/ (1024 * 1024);
+      throw ApiHttpException(
+        413,
+        'payload_too_large',
+        '$label превышает допустимый размер $limitMiB МиБ ($field).',
+      );
+    }
+  }
+
+  String _guardAllowedPath(String normalized, String field) {
+    if (_allowedRoots.isEmpty) {
+      throw PathNotAllowedException(
+        'Файловые операции локального API запрещены: не заданы разрешённые '
+        'каталоги (api.allowedRoots) для поля «$field». Добавьте каталог в '
+        '«Настройки → Локальный API → Разрешённые каталоги».',
+      );
+    }
+    try {
+      return _pathGuard.validate(normalized);
+    } on PathNotAllowedException catch (error) {
+      throw PathNotAllowedException(
+        'Доступ к пути запрещён (вне разрешённых каталогов, $field): '
+        '${error.message}',
+      );
+    }
+  }
+
   Future<String> _requireExistingFile(
     Object? raw,
     String field, {
     required List<String> auditPaths,
   }) async {
     final normalized = _normalizePathValue(raw, field);
-    final path = _pathGuard == null
-        ? normalized
-        : _pathGuard.validate(normalized);
+    final path = _guardAllowedPath(normalized, field);
     if (!auditPaths.contains(path)) auditPaths.add(path);
     final type = await FileSystemEntity.type(path, followLinks: true);
     if (type == FileSystemEntityType.notFound) {
@@ -2487,10 +3103,10 @@ class LocalApiServer {
         'Поле «output_dir» содержит недопустимые символы.',
       );
     }
-    var normalized = p.normalize(Directory(trimmed).absolute.path);
-    if (_pathGuard != null) {
-      normalized = _pathGuard.validate(normalized);
-    }
+    final normalized = _guardAllowedPath(
+      p.normalize(Directory(trimmed).absolute.path),
+      'output_dir',
+    );
     if (!auditPaths.contains(normalized)) auditPaths.add(normalized);
     final type = FileSystemEntity.typeSync(normalized, followLinks: true);
     if (type == FileSystemEntityType.file) {
@@ -2702,6 +3318,13 @@ class LocalApiServer {
       );
     }
   }
+}
+
+class _CanonicalRequestPath {
+  const _CanonicalRequestPath(this.path, this.segments);
+
+  final String path;
+  final List<String> segments;
 }
 
 class _ApiReply {

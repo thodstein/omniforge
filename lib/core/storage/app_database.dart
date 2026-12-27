@@ -295,6 +295,10 @@ class OcrEntities extends Table {
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
+  int _jobLogWrites = 0;
+  int _hashWrites = 0;
+  int _auditWrites = 0;
+
   /// Версия схемы: 2 — добавлены таблицы OCR и внешний FTS5-индекс `ocr_fts`.
   @override
   int get schemaVersion => 2;
@@ -744,6 +748,19 @@ END
         createdAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    _jobLogWrites++;
+    if (_jobLogWrites % 200 == 0) {
+      await trimJobLogs();
+    }
+  }
+
+  /// Ограничивает таблицу журналов заданий последними [maxEntries] записями.
+  Future<void> trimJobLogs({int maxEntries = 50000}) async {
+    if (maxEntries < 1) return;
+    await customStatement(
+      'DELETE FROM job_logs WHERE id NOT IN '
+      '(SELECT id FROM job_logs ORDER BY id DESC LIMIT $maxEntries)',
+    );
   }
 
   Future<List<JobLog>> jobLogsFor(String jobId) {
@@ -914,6 +931,15 @@ END
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    _hashWrites++;
+    if (_hashWrites % 100 == 0) {
+      final rows = await customSelect('SELECT COUNT(*) AS c FROM file_hashes')
+          .getSingle();
+      final count = rows.data['c'] as int? ?? 0;
+      if (count > 5200) {
+        await pruneHashCache(maxEntries: 5000);
+      }
+    }
   }
 
   /// Ограничивает LRU-кэш хешей [maxEntries] самыми свежими записями.
@@ -1000,12 +1026,26 @@ END
         ts: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    _auditWrites++;
+    if (_auditWrites % 100 == 0) {
+      await pruneAuditLogs();
+    }
+  }
+
+  /// Ограничивает журнал аудита последними [maxEntries] записями.
+  Future<void> pruneAuditLogs({int maxEntries = 5000}) async {
+    if (maxEntries < 1) return;
+    await customStatement(
+      'DELETE FROM audit_logs WHERE id NOT IN '
+      '(SELECT id FROM audit_logs ORDER BY id DESC LIMIT $maxEntries)',
+    );
   }
 
   Future<List<AuditLog>> recentAudit({int limit = 100}) {
     return (select(auditLogs)
           ..orderBy(<OrderClauseGenerator<$AuditLogsTable>>[
             (t) => OrderingTerm.desc(t.ts),
+            (t) => OrderingTerm.desc(t.id),
           ])
           ..limit(limit))
         .get();

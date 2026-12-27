@@ -331,9 +331,44 @@ void main() {
       expect(health.available, isTrue);
       expect(health.version, '24.8.4.2');
       expect(health.path, portable.path);
-      expect(runner.lastRequest!.arguments, <String>['--version']);
+      expect(
+        runner.lastRequest!.arguments,
+        containsAll(<String>[
+          '--headless',
+          '--norestore',
+          '--nolockcheck',
+          '--nofirststartwizard',
+          '--version',
+        ]),
+      );
+      expect(
+        runner.lastRequest!.arguments.any(
+          (argument) => argument.startsWith('-env:UserInstallation=file:///'),
+        ),
+        isTrue,
+      );
+      expect(runner.lastRequest!.arguments.last, '--version');
       expect(runner.lastRequest!.executable, portable.path);
     });
+
+    test(
+      'probe предпочитает консольный soffice.com рядом с soffice.exe',
+      () async {
+        final portable = writeFakeSoffice();
+        final console = File(p.setExtension(portable.path, '.com'))
+          ..writeAsStringSync('fake-console');
+        final runner = _FakeRunner(
+          (_) async => _result(stdout: 'LibreOffice 26.8.4.1\n'),
+        );
+        final engine = makeEngine(runner: runner);
+        final health = await engine.probe();
+        expect(health.available, isTrue);
+        expect(health.version, '26.8.4.1');
+        expect(health.path, portable.path);
+        expect(runner.lastRequest!.executable, console.path);
+        expect(runner.lastRequest!.arguments, contains('--headless'));
+      },
+    );
 
     test('fallback: engines/soffice.exe, OMNIFORGE_SOFFICE и PATH', () async {
       final enginesRoot = writeFakeSoffice(relative: 'soffice.exe');

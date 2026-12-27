@@ -17,6 +17,7 @@ void main() {
       expect(PdfPrintLayout.gridFor(4), (columns: 2, rows: 2));
       expect(PdfPrintLayout.gridFor(6), (columns: 2, rows: 3));
       expect(PdfPrintLayout.gridFor(9), (columns: 3, rows: 3));
+      expect(PdfPrintLayout.gridFor(16), (columns: 4, rows: 4));
       expect(() => PdfPrintLayout.gridFor(3), throwsA(isA<ArgumentError>()));
       final portrait = PdfPrintLayout.sheetPixels(dpi: 72);
       expect(portrait.width, 595);

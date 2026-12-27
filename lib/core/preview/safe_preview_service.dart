@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart' as xml;
 
 import '../../engines/pdf/pdf_engine.dart';
 import '../../engines/pdf/windows_pdf_engine.dart';
 import '../../engines/sidecar/sidecar_paths.dart';
+import '../archive/zip_preflight.dart';
 import '../error/app_exception.dart';
 import '../logging/app_logger.dart';
 import '../mail/email_html.dart';
@@ -88,6 +88,7 @@ abstract final class SafePreviewService {
   static const int maxDocxXmlBytes = 20 * 1024 * 1024;
   static const int maxDocxRelsBytes = 1024 * 1024;
   static const int maxDocxRelsTotalBytes = 4 * 1024 * 1024;
+  static const int maxDocxUncompressedBytes = 64 * 1024 * 1024;
 
   static const Set<String> _docxSkippedElements = <String>{
     'pPr',
@@ -328,7 +329,7 @@ abstract final class SafePreviewService {
     CancellationToken? cancel,
   }) async {
     cancel?.throwIfCancelled();
-    final List<int> bytes;
+    final Uint8List bytes;
     try {
       bytes = await file.readAsBytes();
     } on FileSystemException catch (error) {
@@ -338,31 +339,29 @@ abstract final class SafePreviewService {
       );
     }
     cancel?.throwIfCancelled();
-    final Archive archive;
+    final ZipPreflightResult zip;
     try {
-      archive = ZipDecoder().decodeBytes(bytes);
-    } on Object catch (error) {
+      zip = inspectZipBytes(
+        bytes,
+        maxEntries: maxDocxEntries,
+        maxTotalUncompressedBytes: maxDocxUncompressedBytes,
+      );
+    } on ZipPreflightException catch (error) {
       throw SafePreviewException(
-        'Не удалось открыть DOCX «$sourceName» как ZIP-архив: $error',
+        'Недопустимый DOCX «$sourceName»: ${error.message}',
         cause: error,
       );
     }
-    if (archive.files.length > maxDocxEntries) {
-      throw SafePreviewException(
-        'Документ DOCX содержит слишком много частей '
-        '(лимит $maxDocxEntries).',
-      );
-    }
-    final files = <String, ArchiveFile>{};
-    for (final entry in archive.files) {
-      if (!entry.isFile) continue;
+    final files = <String, ZipEntryInfo>{};
+    for (final entry in zip.entries) {
+      if (entry.isDirectory) continue;
       files[entry.name.replaceAll('\\', '/').toLowerCase()] = entry;
     }
     final warnings = <String>[];
     if (files.keys.any((name) => name.endsWith('vbaproject.bin'))) {
       warnings.add('Документ содержит макросы — они не выполняются.');
     }
-    if (_docxHasExternalLinks(files)) {
+    if (await _docxHasExternalLinks(bytes, files, cancel)) {
       warnings.add('Документ содержит внешние ссылки — они не открываются.');
     }
     cancel?.throwIfCancelled();
@@ -373,24 +372,24 @@ abstract final class SafePreviewService {
         'В документе DOCX «$sourceName» отсутствует word/document.xml.',
       );
     }
-    if (documentEntry.size > maxDocxXmlBytes) {
+    if (documentEntry.uncompressedSize > maxDocxXmlBytes) {
       throw SafePreviewException(
         'Часть word/document.xml слишком большая для безопасного просмотра '
         '(лимит ${maxDocxXmlBytes ~/ (1024 * 1024)} МБ).',
       );
     }
-    final Uint8List? rawXml;
+    final Uint8List rawXml;
     try {
-      rawXml = documentEntry.readBytes();
-    } on Object catch (error) {
-      throw SafePreviewException(
-        'Не удалось распаковать word/document.xml: $error',
-        cause: error,
+      rawXml = await readZipEntryLimited(
+        bytes,
+        documentEntry,
+        maxBytes: maxDocxXmlBytes,
       );
-    }
-    if (rawXml == null) {
-      throw const SafePreviewException(
-        'Не удалось прочитать содержимое word/document.xml.',
+    } on ZipPreflightException catch (error) {
+      throw SafePreviewException(
+        'Не удалось безопасно распаковать word/document.xml: '
+        '${error.message}',
+        cause: error,
       );
     }
     if (rawXml.length > maxDocxXmlBytes) {
@@ -431,7 +430,11 @@ abstract final class SafePreviewService {
     );
   }
 
-  static bool _docxHasExternalLinks(Map<String, ArchiveFile> files) {
+  static Future<bool> _docxHasExternalLinks(
+    Uint8List zipBytes,
+    Map<String, ZipEntryInfo> files,
+    CancellationToken? cancel,
+  ) async {
     final externalPattern = RegExp(
       r'''TargetMode\s*=\s*["']External["']''',
       caseSensitive: false,
@@ -439,21 +442,25 @@ abstract final class SafePreviewService {
     var totalBytes = 0;
     for (final entry in files.entries) {
       if (!entry.key.endsWith('.rels')) continue;
+      cancel?.throwIfCancelled();
       final archiveFile = entry.value;
-      if (archiveFile.size > maxDocxRelsBytes) continue;
-      totalBytes += archiveFile.size;
+      if (archiveFile.uncompressedSize > maxDocxRelsBytes) continue;
+      totalBytes += archiveFile.uncompressedSize;
       if (totalBytes > maxDocxRelsTotalBytes) break;
-      final Uint8List? raw;
+      final Uint8List raw;
       try {
-        raw = archiveFile.readBytes();
-      } on Object catch (error) {
+        raw = await readZipEntryLimited(
+          zipBytes,
+          archiveFile,
+          maxBytes: maxDocxRelsBytes,
+        );
+      } on ZipPreflightException catch (error) {
         AppLogger.debug(
           _logTag,
           'Не удалось прочитать связи DOCX: ${error.runtimeType}',
         );
         continue;
       }
-      if (raw == null || raw.length > maxDocxRelsBytes) continue;
       if (externalPattern.hasMatch(utf8.decode(raw, allowMalformed: true))) {
         return true;
       }

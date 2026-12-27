@@ -197,12 +197,12 @@ class _ProfileSectionState extends ConsumerState<ProfileSection> {
         throw ProfileCodecException(l10n.tr('settings.profile.fileTooLarge'));
       }
       final result = await ProfileCodec.importProfileFile(database, file);
-      if (mounted) {
-        ref.invalidate(settingsProvider);
-        ref.invalidate(apiServerControllerProvider);
-      }
+      if (!mounted) return;
+      ref.invalidate(settingsProvider);
+      ref.invalidate(apiServerControllerProvider);
       if (result.watchFoldersImported > 0) {
         try {
+          if (!mounted) return;
           final service = await ref.read(watchFolderServiceProvider.future);
           await service.reload();
         } on Object catch (error) {
@@ -222,6 +222,11 @@ class _ProfileSectionState extends ConsumerState<ProfileSection> {
       _showSnack(message);
     } on Object catch (error) {
       if (!mounted) return;
+      // Транзакция откатила БД, но на всякий случай сбрасываем кэш
+      // провайдеров настроек/API, если ошибка произошла после частичного
+      // обновления состояния.
+      ref.invalidate(settingsProvider);
+      ref.invalidate(apiServerControllerProvider);
       final message = l10n.tr(
         'settings.profile.importFailed',
         params: {'error': _describeError(error)},

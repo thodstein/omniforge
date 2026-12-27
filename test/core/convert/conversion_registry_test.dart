@@ -120,6 +120,27 @@ void main() {
     expect(ConversionRegistry.isCompositeTarget('mp4'), isFalse);
   });
 
+  test('PDF: PDF → TXT/MD/HTML через pdf-text', () {
+    final targets = ConversionRegistry.targetsFor('pdf');
+    expect(targets, containsAll(<String>['txt', 'md', 'html']));
+    expect(targets, hasLength(3));
+    for (final target in <String>['txt', 'md', 'html']) {
+      final routes = ConversionRegistry.routesFor('pdf', target);
+      expect(routes, hasLength(1), reason: 'pdf→$target');
+      expect(routes.single.converterId, ConverterIds.pdfText);
+      expect(routes.single.category, ConversionCategory.document);
+      expect(routes.single.priority, 5);
+    }
+    expect(ConversionRegistry.inputExtensions, contains('pdf'));
+    expect(
+      ConversionRegistry.categoryFor('pdf', 'md'),
+      ConversionCategory.document,
+    );
+    expect(ConversionRegistry.routesFor('pdf', 'docx'), isEmpty);
+    expect(ConversionRegistry.categoryFor('docx', 'zip'), isNull);
+    expect(ConversionRegistry.targetsFor('unknown'), isEmpty);
+  });
+
   test('данные, почта, контакты и календари', () {
     for (final from in <String>['json', 'yaml', 'xml', 'csv', 'tsv', 'xlsx']) {
       final targets = ConversionRegistry.targetsFor(from);

@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,7 +12,10 @@ import '../../integration/api/api_providers.dart';
 /// Секция настроек «Локальный API»: состояние сервера, порт, LAN-режим,
 /// токен доступа и управление жизненным циклом [ApiServerController].
 class ApiSection extends ConsumerStatefulWidget {
-  const ApiSection({super.key});
+  const ApiSection({super.key, this.pickDirectory});
+
+  /// Точка подмены системного диалога выбора каталога в тестах.
+  final Future<Uri?> Function()? pickDirectory;
 
   @override
   ConsumerState<ApiSection> createState() => _ApiSectionState();
@@ -20,9 +24,11 @@ class ApiSection extends ConsumerStatefulWidget {
 class _ApiSectionState extends ConsumerState<ApiSection> {
   final TextEditingController _portController = TextEditingController();
   bool _portInitialized = false;
+  bool _rootsInitialized = false;
   bool _applying = false;
   String? _portError;
   String? _actionError;
+  List<String> _roots = <String>[];
 
   @override
   void dispose() {
@@ -153,6 +159,95 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
     }
   }
 
+  Future<void> _addAllowedRoot() async {
+    if (_applying) return;
+    final l10n = AppLocalizations.of(context);
+    try {
+      final uri = widget.pickDirectory != null
+          ? await widget.pickDirectory!()
+          : await FilePicker.pickDirectory(
+              dialogTitle: l10n.tr('settings.api.allowedPickTitle'),
+            );
+      if (!mounted || uri == null) return;
+      if (uri.scheme != 'file') {
+        final message = l10n.tr('settings.api.allowedSchemeError');
+        setState(() => _actionError = message);
+        _showSnack(message);
+        return;
+      }
+      final path = uri.toFilePath().trim();
+      if (path.isEmpty) return;
+      if (_roots.contains(path)) {
+        _showSnack(l10n.tr('settings.api.allowedDuplicate'));
+        return;
+      }
+      setState(() {
+        _roots = <String>[..._roots, path];
+        _actionError = null;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = l10n.tr(
+        'settings.api.allowedPickError',
+        params: <String, String>{'error': '$error'},
+      );
+      setState(() => _actionError = message);
+      _showSnack(message);
+    }
+  }
+
+  void _removeAllowedRoot(String path) {
+    if (_applying) return;
+    setState(() {
+      _roots = _roots.where((item) => item != path).toList(growable: false);
+      _actionError = null;
+    });
+  }
+
+  Future<void> _saveAllowedRoots() async {
+    if (_applying) return;
+    final l10n = AppLocalizations.of(context);
+    setState(() {
+      _applying = true;
+      _actionError = null;
+    });
+    try {
+      await ref
+          .read(apiServerControllerProvider.notifier)
+          .setAllowedRoots(_roots);
+      if (!mounted) return;
+      final updated = ref.read(apiServerControllerProvider).asData?.value;
+      setState(() {
+        _applying = false;
+        _roots = List<String>.of(updated?.allowedRoots ?? _roots);
+      });
+      final startError = updated?.error;
+      if (startError != null && startError.isNotEmpty) {
+        _showSnack(
+          l10n.tr(
+            'settings.api.actionError',
+            params: <String, String>{'error': startError},
+          ),
+        );
+      } else {
+        _showSnack(l10n.tr('settings.api.allowedSaved'));
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = _describeError(error, l10n);
+      setState(() {
+        _applying = false;
+        _actionError = message;
+      });
+      _showSnack(
+        l10n.tr(
+          'settings.api.actionError',
+          params: <String, String>{'error': message},
+        ),
+      );
+    }
+  }
+
   Future<void> _confirmRegenerate() async {
     if (_applying) return;
     final l10n = AppLocalizations.of(context);
@@ -213,6 +308,15 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
         if (_portController.text.isEmpty) {
           _portController.text = '${state.port}';
         }
+      });
+    }
+    if (state != null && !_rootsInitialized) {
+      _rootsInitialized = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _roots = List<String>.of(state.allowedRoots);
+        });
       });
     }
     final busy = _applying || (state?.busy ?? false);
@@ -454,6 +558,124 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
             ),
           ),
         ],
+        const SizedBox(height: 16),
+        const Divider(),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Icon(
+              Icons.folder_outlined,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.tr('settings.api.allowedTitle'),
+                style: theme.textTheme.titleSmall,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.tr('settings.api.allowedHint'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (_roots.isEmpty)
+          Container(
+            key: const ValueKey<String>('api-allowed-empty-warning'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.warning_amber_rounded,
+                  color: theme.colorScheme.onErrorContainer,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.tr('settings.api.allowedEmptyWarning'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          for (var i = 0; i < _roots.length; i++)
+            Row(
+              key: ValueKey<String>('api-allowed-item-$i'),
+              children: <Widget>[
+                Icon(
+                  Icons.folder_open_outlined,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _roots[i],
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey<String>('api-allowed-remove-$i'),
+                  tooltip: l10n.tr('settings.api.allowedRemove'),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: busy ? null : () => _removeAllowedRoot(_roots[i]),
+                  icon: const Icon(Icons.remove_circle_outline),
+                ),
+              ],
+            ),
+        if (_roots.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              l10n.tr('settings.api.allowedEmpty'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: <Widget>[
+            OutlinedButton.icon(
+              key: const ValueKey<String>('api-allowed-add-button'),
+              onPressed: busy ? null : _addAllowedRoot,
+              icon: const Icon(Icons.create_new_folder_outlined),
+              label: Text(l10n.tr('settings.api.allowedAdd')),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+            ),
+            FilledButton.icon(
+              key: const ValueKey<String>('api-allowed-save-button'),
+              onPressed: busy ? null : _saveAllowedRoots,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(l10n.tr('settings.api.allowedSave')),
+              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            ),
+          ],
+        ),
         const SizedBox(height: 16),
         Wrap(
           spacing: 12,

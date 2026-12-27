@@ -337,5 +337,54 @@ void main() {
       expect(await database.jobById('cancel1'), isNull);
       expect((await database.jobById('wait'))!.status, JobStatus.queued);
     });
+
+    test('отмена во время затирания temp не даёт статус done', () async {
+      final slowManager = _SlowWipeTempManager(
+        Directory(p.join(sandbox.path, 'slow_temp')),
+      );
+      final queue = JobQueueService(
+        database: database,
+        tempFileManager: slowManager,
+        maxConcurrent: 1,
+      );
+      addTearDown(queue.dispose);
+      queue.registerHandler(
+        'test.instant',
+        (context) async => const JobOutcome(outputs: <String>[]),
+      );
+      await queue.enqueue(
+        const JobRequest(
+          kind: 'test.instant',
+          input: <String, Object?>{},
+          id: 'tail-cancel',
+        ),
+      );
+      await _waitFor(
+        () => slowManager.wipeStarted.isCompleted,
+        reason: 'Затирание temp не началось',
+      );
+      await queue.cancel('tail-cancel');
+      slowManager.releaseWipe.complete();
+      await _waitFor(
+        () => !queue.isBusy,
+        reason: 'Задание не завершилось после отмены',
+      );
+      final job = await database.jobById('tail-cancel');
+      expect(job!.status, JobStatus.cancelled);
+    });
   });
+}
+
+class _SlowWipeTempManager extends TempFileManager {
+  _SlowWipeTempManager(super.rootDir);
+
+  final Completer<void> wipeStarted = Completer<void>();
+  final Completer<void> releaseWipe = Completer<void>();
+
+  @override
+  Future<void> wipeJob(JobWorkspace workspace) async {
+    if (!wipeStarted.isCompleted) wipeStarted.complete();
+    await releaseWipe.future;
+    await super.wipeJob(workspace);
+  }
 }

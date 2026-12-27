@@ -290,15 +290,25 @@ class AndroidExternalIntents {
 
   /// Забирает локально буферизованные и нативные ожидающие Intent.
   ///
+  /// Сначала запрашивается нативная очередь; локальный буфер очищается только
+  /// после успешного ответа, поэтому при ошибке канала (`PlatformException`)
+  /// ранее полученные события не теряются. События, пришедшие во время ожидания
+  /// без активного слушателя, попадают в локальный буфер и возвращаются один раз.
+  ///
   /// Невалидные элементы ответа `takePending` игнорируются с предупреждением
   /// в лог. При ошибке канала (`PlatformException`) бросает
   /// [AndroidExternalIntentsException]; отсутствие канала
   /// (`MissingPluginException`) даёт пустой список.
   Future<List<ExternalIntent>> takePending() async {
     if (!_isAndroid) return const <ExternalIntent>[];
+    if (_disposed) return const <ExternalIntent>[];
+    final native = await _fetchNativePending();
+    if (_disposed) {
+      _pendingLocal.clear();
+      return const <ExternalIntent>[];
+    }
     final local = List<ExternalIntent>.of(_pendingLocal);
     _pendingLocal.clear();
-    final native = await _fetchNativePending();
     return <ExternalIntent>[...local, ...native];
   }
 
@@ -342,6 +352,11 @@ class AndroidExternalIntents {
       AppLogger.warn(
         'external',
         'Не удалось забрать ожидающие внешние Intent: ${error.message}',
+      );
+    } on Object catch (error) {
+      AppLogger.warn(
+        'external',
+        'Не удалось забрать ожидающие внешние Intent: ${error.runtimeType}',
       );
     }
   }

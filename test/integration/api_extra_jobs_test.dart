@@ -87,6 +87,7 @@ void main() {
       queue: queue,
       config: ApiConfig(port: 0, token: token),
       eventPollInterval: const Duration(milliseconds: 100),
+      allowedRoots: <String>[sandbox.path],
     );
     await server.start();
     client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
@@ -210,6 +211,19 @@ void main() {
       }))['status'],
       400,
     );
+    final outsideOut = await post('/api/v1/jobs/compress', <String, Object?>{
+      'source_path': a,
+      'output_dir': p.join(Directory.current.path, 'build', 'outside_api_out'),
+    });
+    expect(outsideOut['status'], 403);
+    expect((outsideOut['body']! as Map)['error'], 'path_not_allowed');
+    final outsideSource = await post('/api/v1/jobs/merge', <String, Object?>{
+      'source_paths': <String>[
+        a,
+        p.join('test', 'fixtures', 'signature', 'signed.pdf'),
+      ],
+    });
+    expect(outsideSource['status'], 403);
     expect(
       (await post('/api/v1/jobs/compress', <String, Object?>{
         'source_path': a,

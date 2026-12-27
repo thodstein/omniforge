@@ -97,6 +97,7 @@ class CliApiClient {
           .openUrl(method, uri)
           .timeout(requestTimeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set('X-OmniForge-Client', 'cli');
       final bearer = token;
       if (bearer != null && bearer.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');

@@ -7,11 +7,13 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
+import '../../core/data/rename_template.dart';
 import '../../core/error/app_exception.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/pdf/image_diff.dart';
+import '../../core/pdf/pdf_extraction.dart';
 import '../../core/pdf/pdf_overlay_builder.dart';
 import '../../core/pdf/pdf_print_layout.dart';
 import '../../core/pdf/pdf_redaction_planner.dart';
@@ -22,6 +24,7 @@ import '../../core/pdf/text_diff.dart';
 import '../../core/qr/qr_codec.dart';
 import '../../core/security/secure_cards_service.dart';
 import '../../engines/pdf/pdf_engine.dart';
+import '../../engines/pdf/pdf_extraction_service.dart';
 import 'pdf_plan_codec.dart';
 
 /// Регистрирует обработчики заданий PDF-студии в общей очереди.
@@ -33,6 +36,7 @@ void registerPdfJobHandlers(
   JobQueueService queue,
   PdfEngine engine, {
   SecureCardsService? secureCards,
+  PdfExtractionService? extractionService,
 }) {
   queue.registerHandler('pdf.merge', (c) => _merge(c, engine));
   queue.registerHandler('pdf.split', (c) => _split(c, engine));
@@ -64,6 +68,10 @@ void registerPdfJobHandlers(
   queue.registerHandler('pdf.qrSheets', (c) => _qrSheets(c));
   queue.registerHandler('pdf.repair', (c) => _repair(c, engine));
   queue.registerHandler('pdf.linearize', (c) => _linearize(c, engine));
+  queue.registerHandler(
+    'pdf.extract',
+    (c) => _extractPdf(c, engine, extractionService),
+  );
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -875,13 +883,51 @@ Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
   final regions = <PdfRedactionRegion>[];
   final countsByType = <String, int>{};
   var matchedPii = 0;
+  var customMatches = 0;
+  final customPatterns = <RegExp>[];
+  final customRaw = context.input['customRegex'];
+  if (customRaw != null) {
+    if (customRaw is! List) {
+      throw const EngineException(
+        'Поле customRegex должно быть массивом строк.',
+      );
+    }
+    if (customRaw.length > 32) {
+      throw const EngineException(
+        'Слишком много правил customRegex (максимум 32).',
+      );
+    }
+    for (final raw in customRaw) {
+      if (raw is! String || raw.trim().isEmpty) {
+        throw const EngineException(
+          'Правило customRegex должно быть непустой строкой.',
+        );
+      }
+      if (raw.length > 512) {
+        throw const EngineException(
+          'Правило customRegex длиннее 512 символов.',
+        );
+      }
+      try {
+        customPatterns.add(RegExp(raw));
+      } on FormatException catch (error) {
+        throw EngineException(
+          'Некорректное регулярное выражение customRegex: ${error.message}',
+          cause: error,
+        );
+      }
+    }
+  }
 
-  if (autoPii) {
-    final structured = await engine.extractStructured(
+  PdfStructuredText? structured;
+  if (autoPii || customPatterns.isNotEmpty) {
+    structured = await engine.extractStructured(
       source,
       password: password,
       cancel: context.cancel,
     );
+  }
+  if (autoPii && structured != null) {
     final plan = PdfRedactionPlanner.fromPii(
       structured,
       types: _parsePiiTypes(context),
@@ -897,6 +943,22 @@ Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
           ? 'Автопоиск PII: совпадений не найдено'
           : 'Автопоиск PII: ${plan.count} област(ей) — '
                 '${plan.countsByType.entries.map((e) => '${e.key.name}: ${e.value}').join(', ')}',
+    );
+  }
+  if (customPatterns.isNotEmpty && structured != null) {
+    final customPlan = PdfRedactionPlanner.fromCustomPatterns(
+      structured,
+      customPatterns,
+    );
+    regions.addAll(customPlan.regions);
+    customMatches = customPlan.count;
+    countsByType['custom'] = customMatches;
+    context.log(
+      'info',
+      customMatches == 0
+          ? 'Автопоиск по custom_regex: совпадений не найдено'
+          : 'Автопоиск по custom_regex: областей $customMatches '
+                '(правил ${customPatterns.length})',
     );
   }
 
@@ -980,6 +1042,7 @@ Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
       'regions_count': regions.length,
       'auto_pii': autoPii,
       'pii_matches': matchedPii,
+      'custom_regex_matches': customMatches,
       'pii_counts': countsByType,
     },
   );
@@ -2472,5 +2535,443 @@ Future<JobOutcome> _linearize(JobRunContext context, PdfEngine engine) async {
     bytesIn: await source.length(),
     bytesOut: await File(committed).length(),
     metrics: <String, Object?>{'linearized': true},
+  );
+}
+
+/* ------------------------------------------- массовая экстракция из PDF */
+
+const List<String> _pdfExtractAllParts = <String>[
+  'text',
+  'tables',
+  'images',
+  'attachments',
+];
+
+/// Разбирает список частей извлечения (`parts`) с проверкой допустимых значений.
+List<String> _parsePdfExtractParts(JobRunContext context) {
+  final raw = context.input['parts'];
+  if (raw == null) return _pdfExtractAllParts;
+  if (raw is! List) {
+    throw const EngineException(
+      'Список частей извлечения (parts) должен быть массивом.',
+    );
+  }
+  final parts = <String>[];
+  for (final item in raw) {
+    final value = '${item ?? ''}'.trim().toLowerCase();
+    if (value.isEmpty) continue;
+    if (!_pdfExtractAllParts.contains(value)) {
+      throw EngineException(
+        'Неизвестная часть извлечения «$value» '
+        '(допустимо: ${_pdfExtractAllParts.join(', ')}).',
+      );
+    }
+    if (!parts.contains(value)) parts.add(value);
+  }
+  if (parts.isEmpty) {
+    throw const EngineException('Не заданы части извлечения PDF (parts).');
+  }
+  return parts;
+}
+
+String _safeFileStem(
+  String raw, {
+  String fallback = 'document',
+  int maxLength = 80,
+}) {
+  var stem = RenameTemplate.sanitizeFileName(raw.trim(), fallback: fallback);
+  if (stem.length > maxLength) stem = stem.substring(0, maxLength);
+  while (stem.endsWith('.') || stem.endsWith(' ')) {
+    stem = stem.substring(0, stem.length - 1);
+  }
+  return stem.isEmpty ? fallback : stem;
+}
+
+String _truncateFileName(String name, {int maxLength = 100}) {
+  if (name.length <= maxLength) return name;
+  final extension = p.extension(name);
+  final stem = p.basenameWithoutExtension(name);
+  final keep = maxLength - extension.length;
+  if (keep <= 0) return name.substring(0, maxLength);
+  return '${stem.substring(0, math.min(stem.length, keep))}$extension';
+}
+
+/// Подбирает свободное имя файла в [directory], не перезаписывая существующие
+/// файлы и не повторяя уже зарезервированные в текущем задании имена.
+String _uniqueExtractPath(
+  String directory,
+  String fileName,
+  Set<String> reserved,
+) {
+  final dir = Directory(directory).absolute.path;
+  final safeName = RenameTemplate.sanitizeFileName(
+    p.basename(fileName),
+    fallback: 'file',
+  );
+  final extension = p.extension(safeName);
+  final stem = extension.isEmpty
+      ? safeName
+      : safeName.substring(0, safeName.length - extension.length);
+  String keyOf(String path) =>
+      Platform.isWindows ? p.normalize(path).toLowerCase() : p.normalize(path);
+  String candidate = p.join(dir, safeName);
+  if (!File(candidate).existsSync() && reserved.add(keyOf(candidate))) {
+    return candidate;
+  }
+  for (var counter = 2; counter <= 9999; counter++) {
+    candidate = p.join(dir, '${stem}_$counter$extension');
+    if (File(candidate).existsSync()) continue;
+    if (reserved.add(keyOf(candidate))) return candidate;
+  }
+  throw EngineException(
+    'Не удалось подобрать свободное имя файла в каталоге «$dir».',
+  );
+}
+
+/// `pdf.extract`: массовое извлечение текста (TXT/MD), таблиц (CSV),
+/// внедрённых изображений и вложений PDF.
+///
+/// Вход: `source` (PDF), `outputDir` (обязательный каталог результатов),
+/// `parts` (список из `text`, `tables`, `images`, `attachments`; по умолчанию
+/// все), `password` (опционально).
+///
+/// Выходы (уникальные имена, существующие файлы не перезаписываются):
+/// * текст — `<base>_extract.txt` и `<base>_extract.md` (только при наличии
+///   текстового слоя);
+/// * таблицы — `<base>_tables.csv` (RFC 4180, UTF-8 BOM; только если найдены
+///   строки с ≥2 колонками);
+/// * изображения — `<base>_image_0001.<ext>`, … (Windows, `mutool extract`);
+/// * вложения — `<base>_attachment_<safe_name>` (Windows, `qpdf`).
+///
+/// Если запрошены только `text`/`tables` и ничего не извлечено — ошибка
+/// [EngineException]. Если дополнительно запрошены `images`/`attachments`,
+/// пустые/недоступные части пропускаются с предупреждением в лог; ошибка
+/// возникает только если в итоге не извлечено ничего.
+Future<JobOutcome> _extractPdf(
+  JobRunContext context,
+  PdfEngine engine,
+  PdfExtractionService? extractionService,
+) async {
+  context.cancel.throwIfCancelled();
+  final source = await _requireSource(context);
+  final outputDirRaw = context.stringOption('outputDir');
+  if (outputDirRaw == null) {
+    throw const EngineException('Не указан каталог результатов (outputDir).');
+  }
+  if (FileSystemEntity.isFileSync(outputDirRaw)) {
+    throw EngineException(
+      'Каталог результатов указывает на файл: $outputDirRaw',
+    );
+  }
+  final outputDir = Directory(outputDirRaw).absolute.path;
+  final parts = _parsePdfExtractParts(context);
+  final password = _password(context);
+  final bytesIn = await source.length();
+  final rawBaseName = p.basenameWithoutExtension(source.path).trim();
+  final safeBase = _safeFileStem(rawBaseName);
+  final title = rawBaseName.isEmpty ? 'Документ' : rawBaseName;
+  final reserved = <String>{};
+  final outputs = <String>[];
+  final metrics = <String, Object?>{'parts': parts};
+  PdfExtractionService? service;
+  PdfExtractionService serviceInstance() =>
+      service ??= extractionService ?? PdfExtractionService();
+
+  final textRequested = parts.contains('text');
+  final tablesRequested = parts.contains('tables');
+  final imagesRequested = parts.contains('images');
+  final attachmentsRequested = parts.contains('attachments');
+  var textFound = false;
+
+  context.log(
+    'info',
+    'Извлечение из PDF ${p.basename(source.path)}: части ${parts.join(', ')}',
+  );
+
+  if (textRequested) {
+    context.progress(0.08, stage: 'Извлечение текста PDF');
+    final rawText = await engine.extractText(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    context.cancel.throwIfCancelled();
+    if (PdfTextExport.hasText(rawText)) {
+      textFound = true;
+      final pages = PdfTextExport.pagesOf(rawText);
+      final plain = PdfTextExport.toPlainText(rawText);
+      final markdown = PdfTextExport.toMarkdown(rawText, title: title);
+      final txtStaged = _stageFile(context, 'extract.txt');
+      await txtStaged.writeAsString(plain, encoding: utf8, flush: true);
+      final txtTarget = planOutputPath(
+        sourcePath: source.path,
+        outputDir: outputDir,
+        extension: '.txt',
+        suffix: '_extract',
+      );
+      final txtCommitted = await _commitResult(
+        context,
+        staged: txtStaged,
+        targetPath: txtTarget,
+      );
+      outputs.add(txtCommitted);
+      try {
+        final txtFile = File(txtCommitted);
+        final sha = await context.tempFileManager.sha256OfFile(txtFile);
+        final docId = await context.database.upsertOcrDocument(
+          path: txtCommitted,
+          text: plain,
+          sha256: sha,
+          title: p.basename(txtCommitted),
+          engine: 'pdf.extract',
+          pageCount: pages.length,
+        );
+        metrics['indexed_doc_id'] = docId;
+      } on Object catch (error) {
+        context.log('warn', 'Не удалось проиндексировать текст PDF: $error');
+      }
+      context.progress(0.2, stage: 'Markdown текста PDF');
+      final mdStaged = _stageFile(context, 'extract.md');
+      await mdStaged.writeAsString(markdown, encoding: utf8, flush: true);
+      final mdTarget = planOutputPath(
+        sourcePath: source.path,
+        outputDir: outputDir,
+        extension: '.md',
+        suffix: '_extract',
+      );
+      outputs.add(
+        await _commitResult(context, staged: mdStaged, targetPath: mdTarget),
+      );
+      metrics['text_chars'] = plain.length;
+      metrics['text_pages'] = pages.length;
+      metrics['text_files'] = 2;
+      context.log(
+        'info',
+        'Текст PDF: страниц ${pages.length}, символов ${plain.length} → '
+            '${p.basename(txtTarget)}, ${p.basename(mdTarget)}',
+      );
+    } else {
+      metrics['text_chars'] = 0;
+      context.log('warn', 'В PDF не найден текстовый слой.');
+    }
+  }
+
+  if (tablesRequested) {
+    context.progress(0.3, stage: 'Извлечение таблиц PDF');
+    final structured = await engine.extractStructured(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    context.cancel.throwIfCancelled();
+    final tables = PdfTableExtractor.extract(structured);
+    if (tables.hasTables) {
+      final staged = _stageFile(context, 'tables.csv');
+      await staged.writeAsBytes(tables.toCsvBytes(), flush: true);
+      final target = planOutputPath(
+        sourcePath: source.path,
+        outputDir: outputDir,
+        extension: '.csv',
+        suffix: '_tables',
+      );
+      outputs.add(
+        await _commitResult(context, staged: staged, targetPath: target),
+      );
+      metrics['tables'] = tables.tableCount;
+      metrics['table_rows'] = tables.rowCount;
+      metrics['table_columns'] = tables.columnCount;
+      context.log(
+        'info',
+        'Таблицы PDF: страниц с таблицами ${tables.tableCount}, '
+            'строк ${tables.rowCount}, колонок ${tables.columnCount} → '
+            '${p.basename(target)}',
+      );
+    } else {
+      metrics['tables'] = 0;
+      metrics['table_rows'] = 0;
+      metrics['table_columns'] = 0;
+      context.log(
+        'warn',
+        'В PDF не найдено таблиц (строки с двумя и более колонками).',
+      );
+    }
+  }
+
+  if (imagesRequested) {
+    final svc = serviceInstance();
+    if (!svc.imagesAvailable) {
+      final reason = svc.imagesUnavailableReason;
+      if (parts.length == 1) {
+        throw EngineException(reason);
+      }
+      metrics['images'] = 0;
+      metrics['images_skipped'] = true;
+      context.log('warn', '$reason Часть «images» пропущена.');
+    } else {
+      context.progress(0.45, stage: 'Извлечение изображений PDF');
+      final work = Directory(
+        context.workspace.resolveInside(
+          context.workspace.workDir,
+          'extract_images_${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      await work.create(recursive: true);
+      final images = await svc.extractImages(
+        source,
+        workDir: work,
+        password: password,
+        cancel: context.cancel,
+      );
+      if (images.isEmpty) {
+        metrics['images'] = 0;
+        context.log('warn', 'В PDF не найдено внедрённых изображений.');
+      } else {
+        final saved = <String>[];
+        for (var i = 0; i < images.length; i++) {
+          context.cancel.throwIfCancelled();
+          final image = images[i];
+          final extension = image.extension.isEmpty ? '.bin' : image.extension;
+          final candidate =
+              '${safeBase}_image_${(i + 1).toString().padLeft(4, '0')}'
+              '$extension';
+          final target = _uniqueExtractPath(outputDir, candidate, reserved);
+          outputs.add(
+            await _commitResult(
+              context,
+              staged: image.file,
+              targetPath: target,
+            ),
+          );
+          saved.add(p.basename(target));
+          context.progress(
+            0.45 + 0.2 * (i + 1) / images.length,
+            stage: 'Сохранение изображения ${i + 1}/${images.length}',
+          );
+        }
+        metrics['images'] = saved.length;
+        metrics['image_names'] = saved;
+        context.log('info', 'Извлечено изображений: ${saved.length}');
+      }
+    }
+  }
+
+  if (attachmentsRequested) {
+    final svc = serviceInstance();
+    if (!svc.attachmentsAvailable) {
+      final reason = svc.attachmentsUnavailableReason;
+      if (parts.length == 1) {
+        throw EngineException(reason);
+      }
+      metrics['attachments'] = 0;
+      metrics['attachments_skipped'] = true;
+      context.log('warn', '$reason Часть «attachments» пропущена.');
+    } else {
+      context.progress(0.68, stage: 'Поиск вложений PDF');
+      final entries = await svc.listAttachments(
+        source,
+        password: password,
+        cancel: context.cancel,
+      );
+      context.cancel.throwIfCancelled();
+      if (entries.isEmpty) {
+        metrics['attachments'] = 0;
+        context.log('warn', 'В PDF не найдено вложений.');
+      } else {
+        final work = Directory(
+          context.workspace.resolveInside(
+            context.workspace.workDir,
+            'extract_attachments_${DateTime.now().microsecondsSinceEpoch}',
+          ),
+        );
+        await work.create(recursive: true);
+        final saved = <String>[];
+        for (var i = 0; i < entries.length; i++) {
+          context.cancel.throwIfCancelled();
+          final entry = entries[i];
+          context.progress(
+            0.68 + 0.25 * i / entries.length,
+            stage: 'Извлечение вложения ${i + 1}/${entries.length}',
+          );
+          final staged = File(p.join(work.path, 'attachment_${i + 1}.bin'));
+          final bytes = await svc.extractAttachment(
+            source,
+            entry.key,
+            staged,
+            password: password,
+            cancel: context.cancel,
+          );
+          final rawName = p.basename(entry.key.replaceAll('\\', '/')).trim();
+          final safeName = _truncateFileName(
+            RenameTemplate.sanitizeFileName(
+              rawName,
+              fallback: 'attachment_${i + 1}',
+            ),
+          );
+          final candidate = '${safeBase}_attachment_$safeName';
+          final target = _uniqueExtractPath(outputDir, candidate, reserved);
+          outputs.add(
+            await _commitResult(context, staged: staged, targetPath: target),
+          );
+          saved.add(p.basename(target));
+          context.log(
+            'info',
+            'Вложение извлечено: ${p.basename(target)} ($bytes Б)',
+          );
+        }
+        metrics['attachments'] = saved.length;
+        metrics['attachment_names'] = saved;
+        context.log('info', 'Извлечено вложений: ${saved.length}');
+      }
+    }
+  }
+
+  if (outputs.isEmpty) {
+    final onlyTextAndTables = parts.every(
+      (part) => part == 'text' || part == 'tables',
+    );
+    if (onlyTextAndTables) {
+      if (textRequested && tablesRequested) {
+        throw const EngineException(
+          'В PDF не найден текстовый слой и таблицы; '
+          'используйте OCR (Searchable PDF).',
+        );
+      }
+      if (tablesRequested) {
+        throw const EngineException(
+          'В PDF не найдено таблиц (строки с двумя и более колонками).',
+        );
+      }
+      throw const EngineException(PdfTextExport.noTextLayerMessage);
+    }
+    final reasons = <String>[
+      if (textRequested && !textFound) 'текстовый слой не найден',
+      if (tablesRequested) 'таблицы не найдены',
+      if (imagesRequested) 'изображения не найдены или извлечение недоступно',
+      if (attachmentsRequested) 'вложения не найдены или извлечение недоступно',
+    ];
+    throw EngineException(
+      'Не удалось извлечь ни одной части из PDF'
+      '${reasons.isEmpty ? '' : ': ${reasons.join('; ')}'}.',
+    );
+  }
+
+  var bytesOut = 0;
+  for (final path in outputs) {
+    final file = File(path);
+    if (await file.exists()) bytesOut += await file.length();
+  }
+  metrics['bytes_in'] = bytesIn;
+  metrics['bytes_out'] = bytesOut;
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Экстракция PDF завершена: файлов ${outputs.length} '
+        '(${_fmtBytes(bytesOut)}), части: ${parts.join(', ')}',
+  );
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: metrics,
   );
 }

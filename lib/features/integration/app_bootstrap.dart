@@ -154,12 +154,53 @@ Future<String> dispatchStartupPipeline({
   );
 }
 
-/// Обрабатывает внешний Android Intent (`RUN_PIPELINE`/`CONVERT`/`OCR`):
-/// ставит соответствующие задания в очередь и возвращает их идентификаторы.
+/// Обрабатывает внешний Android Intent (`RUN_PIPELINE`/`CONVERT`/`OCR` или
+/// Deep Link `omniforge://pipeline/...`): ставит соответствующие задания в
+/// очередь и возвращает их идентификаторы.
+///
+/// Успех и ошибка фиксируются в аудите (`interfaceName: 'INTENT'`,
+/// `operation: 'intent.<тип>'`, `paths` — только basenames без каталогов,
+/// без токенов и содержимого файлов). Ошибка записи аудита не подменяет
+/// исходное исключение.
 ///
 /// Бросает [FormatException] при невалидном намерении (не найден пайплайн,
 /// нет входных файлов, некорректный целевой формат, неизвестный тип).
 Future<List<String>> dispatchExternalIntent({
+  required ExternalIntent intent,
+  required AppDatabase database,
+  required JobQueueService queue,
+  required Directory defaultOutputDir,
+}) async {
+  final operation = 'intent.${intent.type.wireName}';
+  final auditPaths = _auditBasenames(intent.paths);
+  try {
+    final ids = await _dispatchExternalIntent(
+      intent: intent,
+      database: database,
+      queue: queue,
+      defaultOutputDir: defaultOutputDir,
+    );
+    await _writeAudit(
+      database: database,
+      interfaceName: 'INTENT',
+      operation: operation,
+      paths: auditPaths,
+      status: 'accepted',
+    );
+    return ids;
+  } on Object {
+    await _writeAudit(
+      database: database,
+      interfaceName: 'INTENT',
+      operation: operation,
+      paths: auditPaths,
+      status: 'error',
+    );
+    rethrow;
+  }
+}
+
+Future<List<String>> _dispatchExternalIntent({
   required ExternalIntent intent,
   required AppDatabase database,
   required JobQueueService queue,
@@ -246,6 +287,12 @@ Future<List<String>> dispatchExternalIntent({
 
 /// Строит JSON-конверт `{"rows":[...]}` для Android ContentProvider
 /// (`ProviderCursorMapper.kt`): `health`, `jobs`, `job`, `presets`, `search`.
+///
+/// Запрос (успех/ошибка) фиксируется в аудите (`interfaceName: 'PROVIDER'`,
+/// `operation: 'provider.<путь>'`) без параметров поиска и содержимого;
+/// ошибка записи аудита не влияет на ответ. Для `presets` секретные параметры
+/// графа (`userPassword`/`ownerPassword`/`password`/`secret`) маскируются
+/// пустой строкой.
 Future<Map<String, Object?>> buildProviderRows({
   required Map<String, Object?> args,
   required AppDatabase database,
@@ -253,73 +300,101 @@ Future<Map<String, Object?>> buildProviderRows({
 }) async {
   final rawPath = args['path'];
   final path = rawPath is String ? rawPath.trim().toLowerCase() : '';
+  final operation = 'provider.${_auditProviderPath(path)}';
   try {
-    switch (path) {
-      case 'health':
-        return <String, Object?>{
-          'rows': <Map<String, Object?>>[
-            <String, Object?>{'status': 'ok', 'version': version},
-          ],
-        };
-      case 'jobs':
-        final jobs = await database.recentJobs(limit: 500);
-        return <String, Object?>{
-          'rows': jobs.map(_jobProviderRow).toList(growable: false),
-        };
-      case 'job':
-        final rawId = args['id'];
-        final id = rawId is String ? rawId.trim() : '';
-        if (id.isEmpty) {
-          return const <String, Object?>{'rows': <Object?>[]};
-        }
-        final job = await database.jobById(id);
-        return <String, Object?>{
-          'rows': job == null
-              ? const <Object?>[]
-              : <Map<String, Object?>>[_jobProviderRow(job)],
-        };
-      case 'presets':
-        final pipelines = await database.listPipelines();
-        return <String, Object?>{
-          'rows': <Map<String, Object?>>[
-            for (final pipeline in pipelines)
-              <String, Object?>{
-                '_id': pipeline.id,
-                'name': pipeline.name,
-                'description': pipeline.description,
-                'is_favorite': pipeline.isFavorite,
-                'graph_json': pipeline.graphJson,
-              },
-          ],
-        };
-      case 'search':
-        final rawQuery = args['q'];
-        final query = rawQuery is String ? rawQuery.trim() : '';
-        if (query.isEmpty) {
-          return const <String, Object?>{'rows': <Object?>[]};
-        }
-        final hits = await database.searchOcrDocuments(query, limit: 20);
-        return <String, Object?>{
-          'rows': <Map<String, Object?>>[
-            for (final hit in hits)
-              <String, Object?>{
-                '_id': hit.id,
-                'path': hit.path,
-                'title': hit.title,
-                'snippet': hit.snippet,
-                'rank': hit.rank,
-              },
-          ],
-        };
-      default:
-        return const <String, Object?>{'rows': <Object?>[]};
-    }
+    final envelope = await _buildProviderRows(
+      args: args,
+      database: database,
+      version: version,
+      path: path,
+    );
+    await _writeAudit(
+      database: database,
+      interfaceName: 'PROVIDER',
+      operation: operation,
+      status: 'accepted',
+    );
+    return envelope;
   } on Object catch (error) {
     AppLogger.warn(
       'bootstrap',
       'Запрос ContentProvider «$path»: ${error.runtimeType}',
     );
+    await _writeAudit(
+      database: database,
+      interfaceName: 'PROVIDER',
+      operation: operation,
+      status: 'error',
+    );
     return const <String, Object?>{'rows': <Object?>[]};
+  }
+}
+
+Future<Map<String, Object?>> _buildProviderRows({
+  required Map<String, Object?> args,
+  required AppDatabase database,
+  required String version,
+  required String path,
+}) async {
+  switch (path) {
+    case 'health':
+      return <String, Object?>{
+        'rows': <Map<String, Object?>>[
+          <String, Object?>{'status': 'ok', 'version': version},
+        ],
+      };
+    case 'jobs':
+      final jobs = await database.recentJobs(limit: 500);
+      return <String, Object?>{
+        'rows': jobs.map(_jobProviderRow).toList(growable: false),
+      };
+    case 'job':
+      final rawId = args['id'];
+      final id = rawId is String ? rawId.trim() : '';
+      if (id.isEmpty) {
+        return const <String, Object?>{'rows': <Object?>[]};
+      }
+      final job = await database.jobById(id);
+      return <String, Object?>{
+        'rows': job == null
+            ? const <Object?>[]
+            : <Map<String, Object?>>[_jobProviderRow(job)],
+      };
+    case 'presets':
+      final pipelines = await database.listPipelines();
+      return <String, Object?>{
+        'rows': <Map<String, Object?>>[
+          for (final pipeline in pipelines)
+            <String, Object?>{
+              '_id': pipeline.id,
+              'name': pipeline.name,
+              'description': pipeline.description,
+              'is_favorite': pipeline.isFavorite,
+              'graph_json': _maskPipelineGraphJson(pipeline.graphJson),
+            },
+        ],
+      };
+    case 'search':
+      final rawQuery = args['q'];
+      final query = rawQuery is String ? rawQuery.trim() : '';
+      if (query.isEmpty) {
+        return const <String, Object?>{'rows': <Object?>[]};
+      }
+      final hits = await database.searchOcrDocuments(query, limit: 20);
+      return <String, Object?>{
+        'rows': <Map<String, Object?>>[
+          for (final hit in hits)
+            <String, Object?>{
+              '_id': hit.id,
+              'path': hit.path,
+              'title': hit.title,
+              'snippet': hit.snippet,
+              'rank': hit.rank,
+            },
+        ],
+      };
+    default:
+      return const <String, Object?>{'rows': <Object?>[]};
   }
 }
 
@@ -336,6 +411,113 @@ Future<String> handleContentProviderQuery(
     version: version,
   );
   return jsonEncode(envelope);
+}
+
+Future<void> _writeAudit({
+  required AppDatabase database,
+  required String interfaceName,
+  required String operation,
+  required String status,
+  String client = '',
+  String paths = '',
+}) async {
+  try {
+    await database.addAuditEntry(
+      interfaceName: interfaceName,
+      operation: operation,
+      client: client,
+      paths: paths,
+      status: status,
+    );
+  } on Object catch (error) {
+    AppLogger.warn(
+      'bootstrap',
+      'Не удалось записать аудит $interfaceName/$operation: '
+          '${error.runtimeType}',
+    );
+  }
+}
+
+String _auditBasenames(List<String> paths) {
+  final names = <String>[];
+  for (final raw in paths) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final parts = trimmed.split(RegExp(r'[\\/]'));
+    final name = parts.isEmpty ? trimmed : parts.last.trim();
+    if (name.isEmpty || names.contains(name)) continue;
+    names.add(name);
+    if (names.length >= 5) break;
+  }
+  final joined = names.join(', ');
+  return joined.length <= 200 ? joined : joined.substring(0, 200);
+}
+
+String _auditProviderPath(String path) {
+  if (path.isEmpty) return 'unknown';
+  final sanitized = path.replaceAll(RegExp(r'[^a-z0-9_-]'), '_');
+  if (sanitized.isEmpty) return 'unknown';
+  return sanitized.length <= 32 ? sanitized : sanitized.substring(0, 32);
+}
+
+String _maskPipelineGraphJson(String raw) {
+  if (raw.trim().isEmpty) return raw;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return '{}';
+    if (_maskGraphSecrets(decoded)) {
+      return jsonEncode(decoded);
+    }
+    return raw;
+  } on FormatException catch (error) {
+    AppLogger.warn(
+      'bootstrap',
+      'Некорректный graph_json пайплайна: ${error.message}',
+    );
+    return '{}';
+  } on Object catch (error) {
+    AppLogger.warn(
+      'bootstrap',
+      'Некорректный graph_json пайплайна: ${error.runtimeType}',
+    );
+    return '{}';
+  }
+}
+
+bool _maskGraphSecrets(Object? value) {
+  var changed = false;
+  if (value is Map) {
+    for (final entry in value.entries.toList(growable: false)) {
+      final key = entry.key;
+      final entryValue = entry.value;
+      if (key == 'nodes' && entryValue is List) {
+        for (final node in entryValue) {
+          if (node is! Map) continue;
+          final params = node['params'];
+          if (params is! Map) continue;
+          for (final paramKey in params.keys.toList(growable: false)) {
+            if (paramKey is! String || !_isSecretParamKey(paramKey)) continue;
+            if (params[paramKey] != '') {
+              params[paramKey] = '';
+              changed = true;
+            }
+          }
+        }
+      } else if (_maskGraphSecrets(entryValue)) {
+        changed = true;
+      }
+    }
+  } else if (value is List) {
+    for (final item in value) {
+      if (_maskGraphSecrets(item)) changed = true;
+    }
+  }
+  return changed;
+}
+
+bool _isSecretParamKey(String key) {
+  final normalized = key.toLowerCase().replaceAll(RegExp(r'[_\-\s]'), '');
+  return normalized.contains('password') || normalized.contains('secret');
 }
 
 Map<String, Object?> _jobProviderRow(Job job) {
@@ -400,6 +582,7 @@ String _ocrKindFor(String? raw) {
   if (format == 'tables' || format == 'table' || format == 'xlsx') {
     return 'ocr.tables';
   }
+  // text/txt/md/markdown и неизвестные значения — базовое распознавание (TXT + Markdown).
   return 'ocr.recognize';
 }
 
@@ -424,13 +607,17 @@ String _ocrLanguageFor(List<String> languages) {
           token == 'russian' ||
           token == 'cyrillic' ||
           token == 'русский' ||
-          token == 'кириллица') {
+          token == 'кириллица' ||
+          token.startsWith('ru-') ||
+          token.startsWith('ru_')) {
         hasRu = true;
       } else if (token == 'en' ||
           token == 'eng' ||
           token == 'english' ||
           token == 'lat' ||
-          token == 'latin') {
+          token == 'latin' ||
+          token.startsWith('en-') ||
+          token.startsWith('en_')) {
         hasEn = true;
       }
     }
@@ -493,7 +680,12 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
   // ignore: cancel_subscriptions
   StreamSubscription<ExternalIntent>? _intentEvents;
   bool _foregroundStarted = false;
+  bool _foregroundBusy = false;
+  int _foregroundRunning = 0;
+  int _foregroundPending = 0;
   String? _foregroundSignature;
+  String? _foregroundAppliedSignature;
+  Future<void> _foregroundChain = Future<void>.value();
   bool _started = false;
   bool _disposed = false;
 
@@ -516,9 +708,18 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     }
     final foregroundService = _foregroundService;
     _foregroundService = null;
-    if (foregroundService != null && _foregroundStarted) {
-      _foregroundStarted = false;
-      unawaited(_stopForegroundQuietly(foregroundService));
+    if (foregroundService != null) {
+      // Остановка ставится в очередь после текущего применения состояния:
+      // если start/update уже выполняется, дождёмся его и затем корректно остановим.
+      _foregroundChain = _foregroundChain.then<void>((_) async {
+        if (!_foregroundStarted) return;
+        _foregroundStarted = false;
+        try {
+          await foregroundService.stop();
+        } on Object catch (error) {
+          AppLogger.debug(_logTag, 'Остановка FGS: ${error.runtimeType}');
+        }
+      });
     }
     final bridge = _contentProviderBridge;
     _contentProviderBridge = null;
@@ -671,6 +872,10 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     _queue = queue;
     _foregroundService = foregroundService;
     _foregroundSignature = null;
+    _foregroundAppliedSignature = null;
+    _foregroundBusy = false;
+    _foregroundRunning = 0;
+    _foregroundPending = 0;
     queue.addListener(_syncForeground);
     _syncForeground();
     _foregroundEvents = foregroundService.events.listen(_handleForegroundEvent);
@@ -717,37 +922,51 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     final signature = '$busy:$running:$pending';
     if (signature == _foregroundSignature) return;
     _foregroundSignature = signature;
-    unawaited(
-      _applyForeground(
-        foregroundService,
-        busy: busy,
-        running: running,
-        pending: pending,
-      ),
-    );
+    _foregroundBusy = busy;
+    _foregroundRunning = running;
+    _foregroundPending = pending;
+    _foregroundChain = _foregroundChain.then<void>((_) async {
+      try {
+        await _applyForeground(foregroundService);
+      } on Object catch (error) {
+        AppLogger.warn(_logTag, 'Фоновый сервис Android: ${error.runtimeType}');
+      }
+    });
   }
 
-  Future<void> _applyForeground(
-    AndroidForegroundService service, {
-    required bool busy,
-    required int running,
-    required int pending,
-  }) async {
-    final text = 'Выполняется задач: $running, в очереди: $pending';
-    try {
+  /// Последовательно применяет желаемое состояние очереди к FGS.
+  ///
+  /// Вызовы start/update/stop идут строго по одному (через [_foregroundChain]);
+  /// изменения очереди во время `await` обновляют желаемые поля, и цикл
+  /// применяет последнее состояние. После `dispose` новые start не выполняются,
+  /// а остановка ставится в цепочку отдельной задачей в [dispose].
+  Future<void> _applyForeground(AndroidForegroundService service) async {
+    while (!_disposed) {
+      final busy = _foregroundBusy;
+      final running = _foregroundRunning;
+      final pending = _foregroundPending;
+      final signature = '$busy:$running:$pending';
+      final text = 'Выполняется задач: $running, в очереди: $pending';
       if (busy) {
         if (_foregroundStarted) {
+          if (_foregroundAppliedSignature == signature) return;
           await service.update(title: 'OmniForge', text: text);
+          _foregroundStarted = true;
+          _foregroundAppliedSignature = signature;
         } else {
           await service.start(title: 'OmniForge', text: text);
           _foregroundStarted = true;
+          _foregroundAppliedSignature = signature;
         }
-      } else if (_foregroundStarted) {
-        await service.stop();
-        _foregroundStarted = false;
+      } else {
+        _foregroundAppliedSignature = signature;
+        if (_foregroundStarted) {
+          await service.stop();
+          _foregroundStarted = false;
+        }
       }
-    } on Object catch (error) {
-      AppLogger.warn(_logTag, 'Фоновый сервис Android: ${error.runtimeType}');
+      if (_disposed) return;
+      if (_foregroundSignature == signature) return;
     }
   }
 
@@ -783,14 +1002,6 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
         _logTag,
         'Внешний Intent не обработан: ${_describe(error)}',
       );
-    }
-  }
-
-  Future<void> _stopForegroundQuietly(AndroidForegroundService service) async {
-    try {
-      await service.stop();
-    } on Object catch (error) {
-      AppLogger.debug(_logTag, 'Остановка FGS: ${error.runtimeType}');
     }
   }
 

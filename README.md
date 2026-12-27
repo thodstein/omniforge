@@ -12,36 +12,46 @@
 
 ## Возможности (по этапам ТЗ)
 
-| Этап | Содержание                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке                                                                                                                                                                                                                                                                                                              |
-| 2    | ✅ Изображения (ImageMagick + нативные кодеки Android), сжатие до целевого веса, EXIF/GPS (чтение/редактирование/удаление/JSON), мобильный сканер CameraX (границы, перспектива, фильтры, PDF)                                                                                                                                                                                                                                                                       |
-| 3    | ✅ PDF-студия: MuPDF + QPDF (Windows) / PDFBox-Android + PdfRenderer (Android): merge/split (диапазоны, шаг, закладки, белые листы, размер), визуальный редактор страниц, N-up/буклет/развороты, сжатие до веса, AES-256 и права, True Redaction + PII, водяные знаки/номера/Бейтс/штампы ЭП и факсимиле, Diff, структурный PDF/A + проверка, AcroForm + зашифрованные карточки, инспектор `.sig`/`.p7s`/PDF-подписей, QR-разделители, восстановление и линеаризация |
-| 4    | ✅ Офлайн OCR: RapidOCR-json v1.1.0 (Windows) / ONNX Runtime Android, нормализатор омоглифов и CER-фикстуры, TXT/Markdown/таблицы XLSX+CSV, Searchable PDF (невидимый слой), реквизиты `.omniforge.json`, FTS5-поиск, dHash-дубликаты, быстрый захват экрана/буфера Windows (сборки/тесты; smoke на Android и интерактивный захват — `BLOCKED`)                                                                                                                      |
-| 5    | ✅ Документы, медиа и архивы: реестр конвертаций (LibreOffice/Pandoc/DjVuLibre, книги EPUB/FB2→MD/TXT/PDF), JSON↔YAML↔XML↔CSV↔TSV↔XLSX, кодировки CP1251/CP866/KOI8-R/ISO-8859-5, шаблонное переименование, EML/MSG→PDF+вложения, VCF/ICS→таблицы, FFmpeg (перекодирование, stream-copy trim, EBU R128, 2-pass до веса, кадры/обложки), 7-Zip (ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256, тома), whisper.cpp, XLSX Diff/Merge, Mail Merge DOCX                                   |
-| 6    | ✅ Пайплайны (визуальный конструктор графа, 5 шаблонов, `pipeline.run`), статистика задач, горячие папки (debounce, `.omniforge.json`), перенос профиля `.omniforge-config.json`, контекстное меню Windows `HKCU` (топ-5 избранных) и трей, Android Foreground Service + плитка Quick Settings (runtime smoke — `BLOCKED`)                                                                                                                                           |
-| 7    | ✅ Локальный REST + WebSocket API (loopback/LAN-токен, аудит), CLI `omniforge-cli` (`--json`, 13 команд, AOT exe), Android Custom Intents + read-only ContentProvider, Instant LAN Drop (QR/TTL), Safe Preview, стресс-тесты (10 000 файлов; PDF 1200 стр.), Zero Telemetry аудит, Windows ZIP + установщик Inno Setup, Android APK universal + `arm64-v8a`/`armeabi-v7a`/`x86_64` (Android runtime smoke — `BLOCKED`)                                               |
+| Этап | Содержание                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Каркас Win + Android, Riverpod, Drift/SQLCipher, `ProcessingEngineAdapter`, ProcessRunner, TempFileManager, биометрия/PIN, MD3 UI, обновления по кнопке                                                                                                                                                                                                                                                                                                                                                                    |
+| 2    | ✅ Изображения (ImageMagick + нативные кодеки Android), сжатие до целевого веса, EXIF/GPS (чтение/редактирование/удаление/JSON), мобильный сканер CameraX (границы, перспектива, фильтры, PDF)                                                                                                                                                                                                                                                                                                                             |
+| 3    | ✅ PDF-студия: MuPDF + QPDF (Windows) / PDFBox-Android + PdfRenderer (Android): merge/split (диапазоны, шаг, закладки, белые листы, размер), визуальный редактор страниц, N-up/буклет/развороты, сжатие до веса, AES-256 и права, True Redaction + PII, водяные знаки/номера/Бейтс/штампы ЭП и факсимиле, Diff, структурный PDF/A + проверка, AcroForm + зашифрованные карточки, инспектор `.sig`/`.p7s`/PDF-подписей, QR-разделители, восстановление и линеаризация                                                       |
+| 4    | ✅ Офлайн OCR: RapidOCR-json v1.1.0 (Windows) / ONNX Runtime Android, нормализатор омоглифов и CER-фикстуры, TXT/Markdown/таблицы XLSX+CSV, Searchable PDF (невидимый слой), реквизиты `.omniforge.json`, FTS5-поиск, dHash-дубликаты, быстрый захват экрана/буфера Windows (сборки/тесты; smoke на Android и интерактивный захват — `BLOCKED`)                                                                                                                                                                            |
+| 5    | ✅ Документы, медиа и архивы: реестр конвертаций (LibreOffice 26.8.4 Headless/Pandoc/DjVuLibre, книги EPUB/FB2→MD/TXT/PDF, PDF→TXT/MD/HTML), JSON↔YAML↔XML↔CSV↔TSV↔XLSX, кодировки CP1251/CP866/KOI8-R/ISO-8859-5, шаблонное переименование, EML/MSG→PDF+вложения, VCF/ICS→таблицы, FFmpeg (перекодирование, stream-copy trim, EBU R128, 2-pass до веса, кадры/обложки), 7-Zip (ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256, тома), whisper.cpp (авто-16 кГц WAV через FFmpeg, TXT/SRT/VTT/MD), XLSX/CSV/TSV Diff/Merge, Mail Merge DOCX |
+| 6    | ✅ Пайплайны (визуальный конструктор графа, 5 шаблонов, `pipeline.run`), статистика задач, горячие папки (debounce, `.omniforge.json`), перенос профиля `.omniforge-config.json` (транзакционный импорт, секреты исключены), контекстное меню Windows `HKCU` (топ-5 избранных) и трей, Android Foreground Service + плитка Quick Settings (OCR/Intent/FGS/ContentProvider проверены на эмуляторе; интерактив Windows-трея/меню — `BLOCKED`)                                                                                |
+| 7    | ✅ Локальный REST + WebSocket API (loopback/LAN-токен, allowlist каталогов, анти-обход путей, кэш `/health`, аудит с троттлингом), CLI `omniforge-cli` (`--json`, 13 команд, AOT exe), Android Custom Intents + deep links + read-only ContentProvider (`signature`), Instant LAN Drop (QR/TTL), Safe Preview, PDF-массовая экстракция, стресс-тесты (10 000 файлов; PDF 1200 стр.), Zero Telemetry аудит, Windows ZIP + установщик Inno Setup, Android APK universal + `arm64-v8a`/`armeabi-v7a`/`x86_64` + AAB           |
 
 ### Документы, медиа и архивы (Этап 5)
 
 - **Документы и данные** («Инструменты → Документы и данные»): универсальная конвертация по курируемому реестру
   (LibreOffice Headless при наличии `soffice.exe`, Pandoc, DjVuLibre, книги EPUB/FB2 → Markdown/TXT/HTML/PDF,
-  JSON↔YAML↔XML↔CSV↔TSV↔XLSX), EML/MSG → PDF с шапкой и вложениями (или HTML/TXT), VCF/ICS → CSV/XLSX,
-  перекодировка текста (UTF-8/UTF-8 BOM/UTF-16/Windows-1251/CP866/KOI8-R/ISO-8859-5) с LF/CRLF, переименование по
-  шаблону (`{date}`, `{counter:03d}`, `{orig_name}`, regex, транслитерация ГОСТ 7.79-2000) с предпросмотром и
-  подтверждением, Mail Merge DOCX по таблице XLSX, сравнение и объединение книг XLSX.
+  **PDF → TXT/MD/HTML** через PDF-движок, PDF-массовая экстракция в PDF-студии: текст TXT+MD, таблицы CSV,
+  изображения (`mutool extract`) и вложения (`qpdf`), JSON↔YAML↔XML↔CSV↔TSV↔XLSX), EML/MSG → PDF с шапкой и
+  вложениями (или HTML/TXT), VCF/ICS → CSV/XLSX, перекодировка текста (UTF-8/UTF-8 BOM/UTF-16/Windows-1251/CP866/
+  KOI8-R/ISO-8859-5) с LF/CRLF, переименование по шаблону (`{date}`, `{counter:03d}`, `{orig_name}`, regex,
+  транслитерация ГОСТ 7.79-2000) с предпросмотром и подтверждением, Mail Merge DOCX по таблице XLSX, сравнение и
+  объединение таблиц **XLSX/CSV/TSV**. Текстовые результаты конвертаций и извлечённый текст PDF автоматически
+  индексируются в FTS5.
 - **Медиа** («Инструменты → Медиа»): FFmpeg/FFprobe — перекодирование аудио/видео (включая H.264/H.265/AV1 и
   пресет 3CX `3cx.wav`), извлечение аудио и обложек, stream-copy обрезка без пережатия, нормализация громкости
   EBU R128, 2-pass сжатие видео/аудио до целевого размера, извлечение кадров; транскрибация whisper.cpp
-  (`models/whisper/ggml-small-q5_1.bin`) в TXT/SRT/VTT.
+  (`models/whisper/ggml-small-q5_1.bin`): автоматическая подготовка 16 кГц mono PCM WAV через FFmpeg, выбор модели
+  (`--model small|medium` / `--model-path`), форматы TXT/SRT/VTT/Markdown.
+- **PDF-студия:** добавлены извлечение данных (`pdf.extract`), N-up до 16 страниц на листе (4×4), QPDF-проверка
+  структуры и прежние инструменты merge/split/compress/encrypt/decrypt/editor/redaction/PDF/A/формы/подписи/
+  сравнение/печать/QR/восстановление.
 - **Архивы** («Инструменты → Архивы»): 7-Zip CLI — создание/распаковка/просмотр ZIP, 7Z, TAR, GZ, BZ2, XZ,
   AES-256 для ZIP/7Z, шифрование заголовков 7z (`-mhe=on`), многотомные архивы заданного размера, безопасная
   проверка путей. ZSTD и RAR установленным `7za 9.20` не поддерживаются (честное ограничение).
 - **Движки:** `ffmpeg.exe`, `ffprobe.exe`, `7za.exe`, `pandoc.exe`, `ddjvu.exe`, `whisper-cli.exe` и модель
-  Whisper скачиваются `scripts/fetch_engines.ps1`. LibreOffice Headless опционален: положите портативный
-  `soffice.exe` в `engines/LibreOfficePortable/program/` (или задайте `OMNIFORGE_SOFFICE`/PATH). На Android
-  работают чистый Dart (данные, кодировки, книги EPUB/FB2, почта, VCF/ICS, XLSX/Mail Merge, переименование),
-  а sidecar-инструменты (LibreOffice/Pandoc/FFmpeg/7-Zip/Whisper) доступны только в Windows-версии.
+  Whisper скачиваются `scripts/fetch_engines.ps1`. LibreOffice 26.8.4 ставится скриптом
+  `powershell -ExecutionPolicy Bypass -File scripts/install_libreoffice.ps1` (проверка SHA-256 MSI, распаковка
+  административным `msiexec /a` в `engines/LibreOfficePortable/program/soffice.exe` без прав администратора; также
+  поддерживаются `OMNIFORGE_SOFFICE`/PATH). На Android работают чистый Dart (данные, кодировки, книги EPUB/FB2,
+  почта, VCF/ICS, XLSX/Mail Merge, переименование, OCR ONNX, PDFBox/PDF), а sidecar-инструменты
+  (LibreOffice/Pandoc/FFmpeg/7-Zip/Whisper) доступны только в Windows-версии; в `pdf.extract` на Android доступны
+  text/tables, images/attachments — только Windows.
 
 ### Пайплайны, горячие папки и профиль (Этап 6)
 
@@ -64,30 +74,51 @@
 
 - **Локальный API** («Настройки → Локальный API»): REST + WebSocket на `127.0.0.1:48920` (настраиваемый порт),
   опциональный LAN-режим только с токеном, `Authorization: Bearer`/`X-API-Token`, журнал запросов в `audit_logs`.
-  Эндпоинты: `health`, `presets`, `search`, `jobs/{ocr,convert,pipeline,diff,redact,transcribe,mail-merge,
-verify-signature,merge,compress}`, `jobs/{id}`, `lan-drop/share`, `WS /api/v1/events`. Токен хранится в
-  защищённом хранилище (KeyStore) и не логируется.
+  **Allowlist каталогов** (`api.allowedRoots`): файловые эндпоинты и `output_dir` разрешены только внутри выбранных
+  в настройках каталогов (пустой список → 403 `path_not_allowed`); путь канонизируется, двойные слэши/`..`/
+  закодированные разделители отклоняются до проверки токена. `/health` не раскрывает пути и кэширует probe
+  движков; аудит различает `REST`/`CLI`/`INTENT`/`PROVIDER` и ограничивает размер/частоту записей. Эндпоинты:
+  `health`, `presets`, `search` (`date_from`/`date_to`), `jobs/{ocr,convert,pipeline,diff,redact,transcribe,
+mail-merge,verify-signature,merge,compress}`, `jobs/{id}`, `lan-drop/share`, `WS /api/v1/events`. Поддержаны
+  `options.deskew`/`enhance_contrast`/`detect_tables`, `pdfa_level`/`target_size_kb`, `model`/`model_path` и
+  `format(s)` включая `md`, а также `rules.custom_regex` (до 32 регулярных выражений ≤512 символов). Токен хранится
+  в защищённом хранилище (KeyStore), не логируется и не экспортируется профилем.
 - **CLI** `omniforge-cli.exe` (входит в Windows ZIP и установщик): `health`, `search`, `ocr`, `convert`,
   `compress`, `merge`, `pipeline`, `transcribe`, `diff`, `redact`, `mail-merge`, `verify-signature`; `--json`,
-  `--api-url`, `--token` (или `OMNIFORGE_API_URL`/`OMNIFORGE_API_TOKEN`), `--async`, `--timeout`. Коды выхода:
-  `0` успех, `1` сеть/IO, `2` ошибка задания, `3` таймаут, `4` аргументы/HTTP 4xx. Примеры:
+  `--api-url`, `--token` (или `OMNIFORGE_API_URL`/`OMNIFORGE_API_TOKEN`), `--async`, `--timeout`, `--out` (алиас
+  `--out-dir`), `--stamp-out`, `--model`/`--model-path`, `--threads`, `--pdfa-level` (`--to pdfa|pdf/a`). Пути
+  нормализуются в абсолютные до проверки/отправки; заголовок `X-OmniForge-Client: cli` отличает CLI в аудите. Коды
+  выхода: `0` успех, `1` сеть/IO, `2` ошибка задания, `3` таймаут, `4` аргументы/HTTP 4xx. Примеры:
 
   ```powershell
   .\omniforge-cli.exe health --json
   .\omniforge-cli.exe ocr --input scan.pdf --lang ru,en --searchable-pdf --out-dir out --json
+  .\omniforge-cli.exe convert --input scan.pdf --to pdfa --pdfa-level 2b --out-dir out --json
   .\omniforge-cli.exe compress --input doc.pdf --max-size 5MB --out-dir out --json
   .\omniforge-cli.exe pipeline --preset ocr-searchable-pdf --input scan.pdf --out-dir out --json
   ```
 
+  Перед файловыми командами добавьте нужные каталоги в «Настройки → Локальный API → Разрешённые каталоги».
+
 - **Android:** Custom Intents `com.thodstein.omniforge.action.RUN_PIPELINE`/`.CONVERT`/`.OCR` (`pipeline_id`/
-  `pipeline_name`, `input_paths`/`EXTRA_STREAM`, `target_format`, `output_format`, `output_dir`, `languages`),
-  read-only ContentProvider `com.thodstein.omniforge.provider` (permission `READ_RESULTS`: `health`, `jobs`,
-  `jobs/<id>`, `presets`, `search`), разбор через Dart-мост и `JobQueueService`.
+  `pipeline_name`, `input_paths`/`EXTRA_STREAM`, `target_format`, `output_format`, `output_dir`, `languages` —
+  строка `ru,en` или массив), legacy-действия `com.omniforge.action.OCR|RUN_PIPELINE|SCAN_DOCUMENT` и legacy-extras
+  (`extra_preset_id`, `extra_stream_list`, `extra_lang`, `extra_output_mode`, `extra_return_text`), deep links
+  `omniforge://pipeline/<id|name>?input=...&output=...`, `ACTION_VIEW` файлов; read-only ContentProvider
+  `com.thodstein.omniforge.provider` (permission `READ_RESULTS` с `protectionLevel="signature"`: `health`, `jobs`,
+  `jobs/<id>`, `presets`, `search`), разбор через Dart-мост и `JobQueueService`. Внешние Intent ограничены белым
+  списком extras, лимитами 256 МиБ/100 файлов и фоновым копированием; `allowBackup=false`; `POST_NOTIFICATIONS`;
+  FGS `dataSync` + плитка Quick Settings; аудит `INTENT`/`PROVIDER`. Runtime-smoke на эмуляторе android-36 x86_64:
+  OCR (ONNX, `languages=ru,en`), CONVERT CSV→XLSX, legacy Intents, deep link, `SCAN_DOCUMENT`, FGS start/stop,
+  ContentProvider с подписанным helper-приложением — PASS.
 - **Instant LAN Drop** («Задачи» → кнопка QR у завершённой задачи): одноразовая ссылка + QR для передачи файлов
   на телефон/ПК по локальной сети (TTL, лимит скачиваний, без интернета и облаков; TLS не используется — только
   доверенная сеть).
 - **Safe Preview** («Инструменты → Безопасный просмотр»): просмотр PDF/DOCX/EML/MSG без выполнения макросов,
-  скриптов, ссылок и сети; предупреждения и список вложений без открытия.
+  скриптов, ссылок и сети; предупреждения и список вложений без открытия. DOCX читается через безопасный
+  ZIP-preflight (центральный каталог, запрет symlink/ZIP64/шифрования, потоковый лимит распаковки).
+- **Гигиена данных и следов:** `AppLogger` пишет `logs/app.log` с ротацией 5×10 МиБ; `job_logs`/`audit_logs`/
+  `file_hashes` ограничены (50 000/5000/5000) и чистятся при старте; плановый выход вызывает `sweepStale()`.
 - **Надёжность:** стресс-тесты `test/stress/stress_test.dart` (10 000 файлов; PDF 1200 страниц, 300/600 DPI) и
   аудит Zero Telemetry `test/security/offline_zero_telemetry_audit_test.dart`.
 
@@ -95,8 +126,9 @@ verify-signature,merge,compress}`, `jobs/{id}`, `lan-drop/share`, `WS /api/v1/ev
 
 - Кнопка **Run workflow** в GitHub Actions (`Build & Release`) собирает Windows x64 (portable ZIP +
   установщик Inno Setup `OmniForge-setup-<version>.exe`) и Android APK (universal + split
-  `arm64-v8a`/`armeabi-v7a`/`x86_64`), встраивает `omniforge-cli.exe` и публикует rolling-prerelease
-  **`auto-latest`** с манифестом `omniforge_update.json` и `SHA256SUMS.txt` (включая установщик и x86_64 APK).
+  `arm64-v8a`/`armeabi-v7a`/`x86_64`) + **AAB** (`OmniForge-android-universal.aab`), встраивает
+  `omniforge-cli.exe` и публикует rolling-prerelease **`auto-latest`** с манифестом `omniforge_update.json` и
+  `SHA256SUMS.txt` (включая установщик, x86_64 APK и AAB; автообновление использует universal APK).
 - Push тега `vX.Y.Z` создаёт стабильный GitHub Release.
 - Манифест обновлений дублируется в ветки `updates` и `dist` (raw.githack + raw.githubusercontent — свежий контент сразу;
   jsDelivr — дополнительное CDN с возможной задержкой branch-кэша, устаревшее отсеивается по SHA-256); большие APK —
@@ -126,8 +158,12 @@ Android-тесты нативного слоя (сканер, геометрия
 
 Установщик Windows (`installer/omniforge.iss`, Inno Setup 6): собрать `flutter build windows --release`, сложить
 `build\windows\x64\runner\Release\*` и `build\omniforge-cli.exe` в `build\windows\package\OmniForge`, затем
-`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=14 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
+`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=15 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
 (в CI шаги `Build omniforge-cli.exe`, `Ensure Inno Setup`, `Build Windows installer` выполняются автоматически).
+
+LibreOffice 26.8.4 для реальной конвертации офисных форматов:
+`powershell -ExecutionPolicy Bypass -File scripts/install_libreoffice.ps1` (скачивает MSI с проверкой SHA-256 и
+распаковывает в `engines/LibreOfficePortable` без прав администратора).
 
 Движки и модели (Windows): `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`.
 Модели для Android APK (ONNX PP-OCRv4 в `android/app/src/main/assets/models`, каталог git-ignored):

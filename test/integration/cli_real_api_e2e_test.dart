@@ -113,6 +113,7 @@ void main() {
       config: ApiConfig(port: 0, token: token),
       appVersion: '0.1.0-e2e',
       eventPollInterval: const Duration(milliseconds: 100),
+      allowedRoots: <String>[sandbox.path],
     );
     await server.start();
   });
@@ -175,6 +176,13 @@ void main() {
     expect(ok.exitCode, 0, reason: ok.stderr);
     expect(ok.stderr, isEmpty);
     expect(ok.stdout, isNot(contains(token)));
+
+    final audits = await db.recentAudit(limit: 50);
+    final cliAudit = audits.firstWhere(
+      (entry) =>
+          entry.operation == 'GET /api/v1/search' && entry.status == '200',
+    );
+    expect(cliAudit.interfaceName, 'CLI');
   });
 
   test('OCR, compress и convert через реальную очередь заданий', () async {

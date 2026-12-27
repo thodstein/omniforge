@@ -15,21 +15,27 @@
     <!-- Foreground Service длительных задач (тип dataSync, API 34+). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Уведомление FGS на Android 13+ (запрашивается в рантайме при запуске задач, не блокируя UI). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Камера не обязательна: на устройствах без неё доступны остальные модули. -->
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
 
-    <!-- Разрешение на чтение статусов задач/пресетов/поиска через read-only ContentProvider. -->
+    <!-- Разрешение на чтение статусов задач/пресетов/поиска через read-only ContentProvider.
+         signature: доступ только приложениям, подписанным тем же ключом, что и OmniForge. -->
     <permission
         android:name="com.thodstein.omniforge.permission.READ_RESULTS"
-        android:protectionLevel="normal" />
+        android:protectionLevel="signature" />
 
     <application
         android:label="OmniForge"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <!-- Убираем ContentProvider инициализации телеметрии ONNX Runtime (TelemetryInitializer)
              из библиотечного манифеста: сетевые отправки и фоновые ресиверы не создаются. -->
         <provider
@@ -68,11 +74,47 @@
                 <action android:name="com.thodstein.omniforge.action.RUN_PIPELINE"/>
                 <action android:name="com.thodstein.omniforge.action.CONVERT"/>
                 <action android:name="com.thodstein.omniforge.action.OCR"/>
+                <!-- Легаси-aliases из INTEGRATION_API §2.3. -->
+                <action android:name="com.omniforge.action.RUN_PIPELINE"/>
+                <action android:name="com.omniforge.action.CONVERT"/>
+                <action android:name="com.omniforge.action.OCR"/>
                 <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <!-- Запуск мобильного сканера документов из внешних приложений. -->
+            <intent-filter>
+                <action android:name="com.thodstein.omniforge.action.SCAN_DOCUMENT"/>
+                <action android:name="com.omniforge.action.SCAN_DOCUMENT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <!-- Deep Link: omniforge://pipeline/<id|name>?uri=...&output=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="omniforge"
+                    android:host="pipeline"/>
+            </intent-filter>
+            <!-- Открытие документов/изображений через ACTION_VIEW (content:// и file://). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/pdf"/>
+                <data android:mimeType="application/msword"/>
+                <data android:mimeType="application/vnd.ms-excel"/>
+                <data android:mimeType="application/vnd.ms-powerpoint"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation"/>
+                <data android:mimeType="text/*"/>
+                <data android:mimeType="image/*"/>
             </intent-filter>
         </activity>
 
-        <!-- Фоновый сервис длительных задач с неотклоняемым уведомлением. -->
+        <!-- Фоновый сервис длительных задач с неотклоняемым уведомлением (dataSync).
+             onTaskRemoved останавливает сервис и убирает уведомление при свайпе задачи. -->
         <service
             android:name=".ForegroundService"
             android:exported="false"
