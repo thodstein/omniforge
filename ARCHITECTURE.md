@@ -1113,6 +1113,11 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   Warning `ForegroundServiceTypeLoggerModule` на `startService`/`stopService` остаётся шумом фреймворка Android 16
   (в `dumpsys` тип `dataSync` установлен). ActivityResult-возврат `extra_return_text` не реализован архитектурно:
   результат доступен через очередь/ContentProvider.
+- **CI/релиз:** push `ee84d91` → run
+  [52072705254](https://github.com/thodstein/omniforge/actions/runs/52072705254) — success (guards 31 с, Flutter
+  3m48s: 1192 passed / 93 skipped, Windows 4m15s, Android 11m41s с AAB, publish 2m10s) → `auto-latest` **build 15**:
+  universal APK 239 683 969 Б, arm64 103 924 710 Б, armeabi-v7a 92 012 124 Б, x86_64 115 049 435 Б, AAB
+  212 536 775 Б, Windows ZIP 22 561 005 Б, установщик 17 694 172 Б, `SHA256SUMS.txt` 673 Б.
 - **Обновлённые ограничения (честно).** Интерактивная работа контекстного меню/трея Windows мышью не проверялась
   (только сборка/юнит-тесты/запуск); Android-эмулятор проверен, но не физическое устройство; LAN API/Drop без TLS;
   `images`/`attachments` в `pdf.extract` только Windows (на Android — text/tables); универсальное слияние
