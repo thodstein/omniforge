@@ -877,8 +877,9 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
 - `ProfileCodec` (`lib/core/config/profile_codec.dart`): экспорт/импорт `format: omniforge-profile`, `version: 1`
   (настройки, пайплайны, профили сжатия, горячие папки) с атомарной записью `writeProfileFile`. Ключи настроек с
   `secret`/`token`/`password`/`passwd`/`pin`/`key`/`biometric`/`credential`/`salt`/`hash` и значения `ENC:`
-  исключаются при экспорте и пропускаются с предупреждениями при импорте; защищённые карточки и журналы не
-  переносятся. Импорт возвращает `ProfileImportResult` (счётчики + предупреждения), `overwriteExisting` управляет
+  исключаются при экспорте и пропускаются с предупреждениями при импорте; префиксы `api.*`/`integration.*`/
+  `security.*`/`update.*` (включая `api.webhooks`) не экспортируются и не импортируются даже по whitelist; защищённые
+  карточки и журналы не переносятся. Импорт возвращает `ProfileImportResult` (счётчики + предупреждения), `overwriteExisting` управляет
   заменой записей с совпадающими id; `watch_folder` с несуществующим `pipeline_id` пропускается без FK-ошибки.
 - `ProfileSection` (`lib/features/settings/profile_section.dart`) в настройках: экспорт через
   `ProfileCodec.encodeProfile` + `FilePicker.saveFile` (имя `omniforge-<timestamp>.omniforge-config.json`), импорт
@@ -1120,8 +1121,60 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   212 536 775 Б, Windows ZIP 22 561 005 Б, установщик 17 694 172 Б, `SHA256SUMS.txt` 673 Б.
 - **Обновлённые ограничения (честно).** Интерактивная работа контекстного меню/трея Windows мышью не проверялась
   (только сборка/юнит-тесты/запуск); Android-эмулятор проверен, но не физическое устройство; LAN API/Drop без TLS;
-  `images`/`attachments` в `pdf.extract` только Windows (на Android — text/tables); универсальное слияние
-  не-PDF (DOCX/XLSX/PPTX/изображения) в один PDF не реализовано (только PDF и отдельные конвертации); scopes-токены
-  и webhooks из `INTEGRATION_API.md` не реализованы (один общий Bearer-токен, аудит локальный); кастомные
-  ONNX-модели OCR языков сверх cyrillic/en/mixed не подключаются через UI; очередь без пошаговой паузы и
-  Isolate-пула; AAB собирается, но автообновление по-прежнему использует universal APK.
+  `images`/`attachments` в `pdf.extract` только Windows (на Android — text/tables); кастомные ONNX-модели OCR языков
+  сверх cyrillic/en/mixed не подключаются через UI; очередь без пошаговой паузы и Isolate-пула; AAB собирается, но
+  автообновление по-прежнему использует universal APK. (Универсальное слияние в PDF, scopes-токены и webhooks
+  закрыты в проходе 2026-12-28 — см. §14.9.)
+
+### 14.9. Второй проход /max (2026-12-28): локализация, универсальный PDF, scoped-токены и webhooks
+
+- **Язык интерфейса.** `AppSettings.languageCode` (`ui.locale`, `ru`/`en`, нормализация неизвестных значений к
+  `ru`) в `settings_controller.dart`; `MaterialApp` получает `Locale(settings.languageCode)`. В
+  `SettingsScreen` («Оформление») — `SegmentedButton` с ключом `settings-language`; UI-строки синхронны в
+  `strings_ru.dart`/`strings_en.dart` (контроль `test/core/l10n_test.dart`), `app.startupError` локализован.
+- **Изображение → PDF.** `lib/core/image/image_pdf.dart` (`ImagePdfWriter.imageBytesToPdf`): декодирование `image`,
+  JPEG/PNG встраиваются как есть, остальные форматы перекодируются в PNG, одностраничный A4 с сохранением
+  пропорций; ошибки пустого/битого файла → `ImagePdfException`. Зарегистрирован маршрут
+  `ConverterIds.imagePdf = 'image-pdf'` (jpg/png/webp/bmp/tiff/gif → pdf, чистый Dart, доступен на Android и
+  Windows), диспетчеризация в `convert_jobs.dart`, UI-список и подпись в `document_tools_screen.dart`.
+- **Универсальное объединение в PDF.** `pdf.merge` (`pdf_jobs.dart`) принимает PDF и любые форматы, для которых
+  реестр конвертаций имеет маршрут → `pdf`: не-PDF конвертируются inline через `queue.runInline('convert.file', ...)`
+  во временный каталог `_merge_converted` внутри workspace задания, затем склеиваются движком; в метриках
+  `inputs`/`converted`/`pages`, исходники не изменяются. `PdfToolsScreen` в режиме merge разрешает выбор PDF,
+  офисных документов, книг, DjVu и изображений; тексты обновлены (`pdf.action.merge` = «Объединить в PDF»).
+- **Scope-based токены API.** `lib/integration/api/api_tokens.dart`: `ApiScopes` (`read:presets`, `jobs:ocr`,
+  `jobs:redact`, `jobs:all`), `ApiScopedToken` (id, label, token ≥ 32 байт, нормализованные scopes, createdAt),
+  JSON-сериализация с отбрасыванием битых записей/дублей, лимит 32 токена. `ApiConfig.scopedTokens` валидирует
+  уникальность id/секретов и длину; `resolveScopes` сравнивает все токены за постоянное время (основной токен —
+  `jobs:all`). `LocalApiServer` до диспетчеризации проверяет требуемую область (`_requiredScopeFor`): presets →
+  `read:presets`, OCR → `jobs:ocr`, redact → `jobs:redact`, остальные файловые/админ-эндпоинты → `jobs:all`; статус
+  задания и WS-события доступны любому валидному токену; нехватка прав → `403 insufficient_scope` с записью в
+  `audit_logs`. `ApiServerController` хранит scoped-токены в KeyStore (`omniforge.api.scopedTokens`) и
+  перезапускает сервер при создании/отзыве. `ApiSection` — список токенов, диалог создания с чекбоксами scope,
+  отзыв с подтверждением и QR-диалог (`QrCodec.encodePng`, JSON `{url, token}`) для основного и дополнительных
+  токенов (ключами `api-scoped-*` покрыт widget-тест).
+- **Локальные webhooks.** `lib/integration/api/webhooks.dart`: `WebhookSubscription` + `validateWebhookUrl`
+  (только `http`/`https` на `127.0.0.1`/`::1`/`localhost` с явным портом, без userinfo/фрагмента; редиректы
+  запрещены), настройка `api.webhooks` (JSON до 16 подписок, секрет ≥ 8 символов) в SQLCipher-БД; подпись
+  `X-OmniForge-Signature: sha256=<HMAC-SHA256(secret, body)>`, событие `X-OmniForge-Event: job.<status>`,
+  таймаут 5 с, последовательная доставка, ошибки только логируются. `JobQueueService.terminalJobs` — broadcast-поток
+  завершённых заданий (`done`/`failed`/`cancelled`), `WebhookDispatcher` подписан на него и отправляет
+  JSON-метаданные (`$schema`, `schema_version 1.0`, `job_id`, `processed_at`, `pipeline_used`, `status`, `kind`,
+  `source` только имя/размер, `output`/`outputs`, `metrics`, `bytes_in/out`, без входных секретов). Диспетчер
+  стартует в `IntegrationBootstrap` только при наличии сохранённых подписок и при первом сохранении в UI
+  `WebhooksSection` (`lib/features/settings/webhooks_section.dart`), чтобы не инициализировать очередь зря.
+- **Оценка времени (`estimated_duration_sec`).** Ответы постановки заданий API (`_enqueue` и штамп ЭП)
+  возвращают консервативную оценку по типу задания и размеру первого входного файла (`0.5…600` с, шаг 0.1).
+- **Профиль.** `ProfileCodec.exportProfile` теперь исключает и заблокированные для импорта префиксы
+  `api.*`/`integration.*`/`security.*`/`update.*` (включая секреты webhooks) даже при `extraSettingsWhitelist`.
+- **Тесты.** `test/features/settings/settings_controller_test.dart`, `test/features/convert/image_pdf_convert_test.dart`,
+  `test/features/pdf_tools/pdf_jobs_test.dart` (не-PDF merge), `test/integration/api_scoped_tokens_test.dart`
+  (модель, 401/403/200, аудит), `test/integration/api_controller_test.dart` (создание/отзыв/перезапуск),
+  `test/integration/webhooks_test.dart` (валидация, HMAC, реальная доставка, недоступный хост), widget-тесты
+  `api_settings_test.dart` (scoped UI + QR + webhooks UI), `profile_codec_test.dart` (запрет экспорта api.*),
+  `test/security/offline_zero_telemetry_audit_test.dart` (webhooks в allowlist сетевых клиентов с обоснованием).
+- **Оставшиеся ограничения.** LAN API/Drop без TLS; кастомные ONNX-модели OCR сверх cyrillic/en/mixed через UI;
+  очередь без пошаговой паузы и Isolate-пула; `pdf.extract` images/attachments только Windows; AAB не используется
+  автообновлением; физическое Android-устройство и интерактивный Windows-трей/меню недоступны для проверки;
+  `bundle_engines=true` в CI не запускался (скрипт и ветка workflow проверены статически; локальные движки
+  собираются стандартным путём).

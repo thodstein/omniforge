@@ -12,6 +12,7 @@ import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/watch/watch_folder_providers.dart';
 import '../../integration/api/api_providers.dart';
+import '../../integration/api/webhooks.dart';
 import '../../platform/android_content_provider.dart';
 import '../../platform/android_external_intents.dart';
 import '../../platform/android_foreground_service.dart';
@@ -765,6 +766,8 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     if (_disposed) return;
     await _runStep('локальный API', () => _autoStartApi(database));
     if (_disposed) return;
+    await _runStep('локальные webhooks', () => _initWebhooks(database));
+    if (_disposed) return;
     await _runStep('фоновый сервис Android', _initForegroundService);
     if (_disposed) return;
     await _runStep(
@@ -862,6 +865,12 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
         (await database.getSetting(ApiSettingKeys.enabled)) == 'true';
     if (!enabled) return;
     await ref.read(apiServerControllerProvider.future);
+  }
+
+  Future<void> _initWebhooks(AppDatabase database) async {
+    final raw = await database.getSetting(WebhookSettingKeys.subscriptions);
+    if (parseWebhookSubscriptions(raw).isEmpty) return;
+    await ref.read(webhookDispatcherProvider.future);
   }
 
   Future<void> _initForegroundService() async {

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../../core/security/pbkdf2.dart';
+import 'api_tokens.dart';
 
 /// Ошибка конфигурации локального REST/WebSocket API OmniForge.
 class ApiConfigException implements Exception {
@@ -65,6 +66,7 @@ class ApiConfig {
     int port = 48920,
     String? token,
     bool requireAuth = true,
+    List<ApiScopedToken> scopedTokens = const <ApiScopedToken>[],
   }) {
     if (port < 0 || port > 65535) {
       throw ApiConfigException(
@@ -90,12 +92,14 @@ class ApiConfig {
     final address =
         bindAddress ??
         (allowLan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4);
+    final validScoped = _validateScopedTokens(scopedTokens, effectiveToken);
     return ApiConfig._(
       bindAddress: address,
       allowLan: allowLan,
       port: port,
       token: effectiveToken,
       requireAuth: requireAuth,
+      scopedTokens: validScoped,
     );
   }
 
@@ -105,7 +109,63 @@ class ApiConfig {
     required this.port,
     required this.token,
     required this.requireAuth,
+    required this.scopedTokens,
   });
+
+  static List<ApiScopedToken> _validateScopedTokens(
+    List<ApiScopedToken> tokens,
+    String? mainToken,
+  ) {
+    if (tokens.isEmpty) return const <ApiScopedToken>[];
+    if (tokens.length > kMaxApiScopedTokens) {
+      throw const ApiConfigException(
+        'Слишком много дополнительных токенов API '
+        '(максимум $kMaxApiScopedTokens).',
+      );
+    }
+    final ids = <String>{};
+    final secrets = <String>{};
+    if (mainToken != null) secrets.add(mainToken);
+    final result = <ApiScopedToken>[];
+    for (final token in tokens) {
+      if (token.id.trim().isEmpty || token.label.trim().isEmpty) {
+        throw const ApiConfigException(
+          'Токен API должен иметь непустые id и имя.',
+        );
+      }
+      if (token.token.trim().length < 16) {
+        throw const ApiConfigException(
+          'Секрет дополнительного токена API слишком короткий.',
+        );
+      }
+      final scopes = normalizeScopes(token.scopes);
+      if (scopes.isEmpty) {
+        throw const ApiConfigException(
+          'Дополнительный токен API не имеет ни одной области доступа.',
+        );
+      }
+      if (!ids.add(token.id)) {
+        throw ApiConfigException(
+          'Дублирующийся идентификатор токена API: ${token.id}.',
+        );
+      }
+      if (!secrets.add(token.token)) {
+        throw const ApiConfigException(
+          'Секреты токенов API должны быть уникальными.',
+        );
+      }
+      result.add(
+        ApiScopedToken(
+          id: token.id,
+          label: token.label,
+          token: token.token,
+          scopes: scopes,
+          createdAt: token.createdAt,
+        ),
+      );
+    }
+    return List<ApiScopedToken>.unmodifiable(result);
+  }
 
   /// Адрес прослушивания: `127.0.0.1` (loopback) или `0.0.0.0`/адрес интерфейса (LAN).
   final InternetAddress bindAddress;
@@ -122,14 +182,44 @@ class ApiConfig {
   /// Требовать ли токен в loopback-режиме, если он задан.
   final bool requireAuth;
 
-  /// Задан ли непустой токен.
+  /// Дополнительные токены с ограниченными правами (scope-based access).
+  final List<ApiScopedToken> scopedTokens;
+
+  /// Задан ли непустой основной токен.
   bool get hasToken => token != null && token!.isNotEmpty;
+
+  /// Заданы ли какие-либо токены (основной или дополнительные).
+  bool get hasAnyToken => hasToken || scopedTokens.isNotEmpty;
+
+  /// Находит области доступа для предъявленного токена [provided].
+  ///
+  /// Возвращает `null`, если токен не совпадает ни с основным, ни с одним из
+  /// дополнительных. Основной токен всегда имеет полный доступ (`jobs:all`).
+  /// Сравнение выполняется за постоянное время для каждого кандидата без
+  /// раннего выхода по совпадению.
+  Set<String>? resolveScopes(String provided) {
+    if (provided.isEmpty) return null;
+    final primary = token;
+    var isPrimary = false;
+    if (primary != null && primary.isNotEmpty) {
+      isPrimary = constantTimeTokenEquals(primary, provided);
+    }
+    Set<String>? matched;
+    for (final scoped in scopedTokens) {
+      final equal = constantTimeTokenEquals(scoped.token, provided);
+      if (equal && !isPrimary) {
+        matched = scoped.scopes.toSet();
+      }
+    }
+    if (isPrimary) return ApiScopes.all.toSet();
+    return matched;
+  }
 
   /// Будет ли сервер требовать токен для не-health эндпоинтов.
   ///
   /// В LAN-режиме авторизация обязательна всегда; в loopback — только при
   /// заданном токене и `requireAuth == true`.
-  bool get authRequired => allowLan || (requireAuth && hasToken);
+  bool get authRequired => allowLan || (requireAuth && hasAnyToken);
 
   /// Копия конфигурации с переопределёнными полями.
   ///
@@ -142,6 +232,7 @@ class ApiConfig {
     String? token,
     bool clearToken = false,
     bool? requireAuth,
+    List<ApiScopedToken>? scopedTokens,
   }) {
     return ApiConfig(
       bindAddress: bindAddress ?? this.bindAddress,
@@ -149,13 +240,17 @@ class ApiConfig {
       port: port ?? this.port,
       token: clearToken ? null : (token ?? this.token),
       requireAuth: requireAuth ?? this.requireAuth,
+      scopedTokens: scopedTokens ?? this.scopedTokens,
     );
   }
 
   @override
   String toString() {
     final tokenState = hasToken ? 'token=<скрыт>' : 'token=нет';
+    final scopedState = scopedTokens.isEmpty
+        ? ''
+        : ', scopedTokens=${scopedTokens.length}';
     return 'ApiConfig(bind=${bindAddress.address}, allowLan=$allowLan, '
-        'port=$port, requireAuth=$requireAuth, $tokenState)';
+        'port=$port, requireAuth=$requireAuth, $tokenState$scopedState)';
   }
 }

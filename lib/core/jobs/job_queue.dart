@@ -157,6 +157,8 @@ class JobQueueService extends ChangeNotifier {
   bool _paused = false;
   bool _disposed = false;
   int _sequence = 0;
+  final StreamController<Job> _terminalController =
+      StreamController<Job>.broadcast();
 
   bool get isPaused => _paused;
   int get pendingCount => _pending.length;
@@ -165,6 +167,27 @@ class JobQueueService extends ChangeNotifier {
   Set<String> get runningJobIds => Set<String>.unmodifiable(_running.keys);
   List<String> get pendingJobIds =>
       _pending.map((job) => job.id).toList(growable: false);
+
+  /// Поток заданий, достигших терминального статуса (`done`/`failed`/
+  /// `cancelled`). Используется локальными webhooks и интеграциями.
+  Stream<Job> get terminalJobs => _terminalController.stream;
+
+  void _emitTerminal(String jobId) {
+    if (_disposed || _terminalController.isClosed) return;
+    unawaited(() async {
+      try {
+        final job = await database.jobById(jobId);
+        if (job == null || _disposed || _terminalController.isClosed) return;
+        _terminalController.add(job);
+      } on Object catch (error) {
+        AppLogger.debug(
+          'jobs',
+          'Не удалось прочитать завершённое задание $jobId: '
+              '${error.runtimeType}',
+        );
+      }
+    }());
+  }
 
   void registerHandler(String kind, JobHandler handler) {
     _handlers[kind] = handler;
@@ -306,6 +329,7 @@ class JobQueueService extends ChangeNotifier {
       _pending.removeAt(queuedIndex);
       try {
         await database.cancelJob(jobId, reason: 'Отменено до запуска');
+        _emitTerminal(jobId);
       } on Object catch (error) {
         AppLogger.warn('jobs', 'Не удалось отметить отмену $jobId: $error');
       }
@@ -447,6 +471,7 @@ class JobQueueService extends ChangeNotifier {
           ),
           'Не удалось отметить отмену',
         );
+        _emitTerminal(job.id);
         return;
       }
       await wipeWorkspace();
@@ -460,6 +485,7 @@ class JobQueueService extends ChangeNotifier {
           ),
           'Не удалось отметить отмену',
         );
+        _emitTerminal(job.id);
         return;
       }
       final outputJson =
@@ -488,12 +514,14 @@ class JobQueueService extends ChangeNotifier {
       } on Object catch (error) {
         AppLogger.debug('jobs', 'log: $error');
       }
+      _emitTerminal(job.id);
     } on CancelledException catch (error) {
       await wipeWorkspace();
       await finalize(
         () => database.cancelJob(job.id, reason: token.reason ?? error.message),
         'Не удалось отметить отмену',
       );
+      _emitTerminal(job.id);
     } on Object catch (error) {
       AppLogger.error(
         'jobs',
@@ -511,12 +539,14 @@ class JobQueueService extends ChangeNotifier {
             : database.failJob(job.id, message),
         'Не удалось записать ошибку задания',
       );
-      if (token.isCancelled) return;
-      try {
-        await database.addJobLog(job.id, 'error', message);
-      } on Object catch (logError) {
-        AppLogger.debug('jobs', 'log: $logError');
+      if (!token.isCancelled) {
+        try {
+          await database.addJobLog(job.id, 'error', message);
+        } on Object catch (logError) {
+          AppLogger.debug('jobs', 'log: $logError');
+        }
       }
+      _emitTerminal(job.id);
     } finally {
       await wipeWorkspace();
       _running.remove(job.id);
@@ -534,6 +564,7 @@ class JobQueueService extends ChangeNotifier {
       running.token.cancel('Приложение закрывается');
     }
     _pending.clear();
+    unawaited(_terminalController.close());
     super.dispose();
   }
 }

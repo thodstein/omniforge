@@ -79,7 +79,7 @@ class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: settings.themeMode,
-      locale: AppLocalizations.russian,
+      locale: Locale(settings.languageCode),
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: <LocalizationsDelegate<dynamic>>[
         ...GlobalMaterialLocalizations.delegates,
@@ -118,9 +118,10 @@ class _StartupError extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
       body: ErrorState(
-        message:
-            'Не удалось запустить OmniForge: $error\n'
-            'Проверьте целостность установки и повторите попытку.',
+        message: context.tr(
+          'app.startupError',
+          params: <String, String>{'error': '$error'},
+        ),
         onRetry: () => ref.invalidate(appLockProvider),
       ),
     );

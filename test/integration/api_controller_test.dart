@@ -14,6 +14,7 @@ import 'package:omniforge/engines/base_engine.dart';
 import 'package:omniforge/engines/engine_registry.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/integration/api/api_providers.dart';
+import 'package:omniforge/integration/api/api_tokens.dart';
 import 'package:path/path.dart' as p;
 
 class _CountingRegistry extends EngineRegistry {
@@ -390,6 +391,93 @@ void main() {
           client.close(force: true);
         }
       } finally {
+        container.dispose();
+        await _waitPortFree(h.port);
+        await h.dispose();
+      }
+    },
+  );
+
+  test(
+    'createScopedToken / revokeScopedToken: KeyStore, перезапуск и scope',
+    () async {
+      final h = await _createHarness();
+      final container = h.createContainer();
+      var client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+      try {
+        final state0 = await container.read(apiServerControllerProvider.future);
+        expect(state0.running, isTrue, reason: state0.error);
+        expect(state0.scopedTokens, isEmpty);
+
+        final controller = container.read(apiServerControllerProvider.notifier);
+        final created = await controller.createScopedToken(
+          label: 'Телефон',
+          scopes: <String>[ApiScopes.readPresets, ApiScopes.jobsOcr],
+        );
+        expect(created.label, 'Телефон');
+        expect(created.scopes, <String>['read:presets', 'jobs:ocr']);
+        expect(created.token.length, 64);
+        final state1 = container
+            .read(apiServerControllerProvider)
+            .asData
+            ?.value;
+        expect(state1?.scopedTokens.map((token) => token.id), <String>[
+          created.id,
+        ]);
+        expect(state1?.running, isTrue, reason: state1?.error);
+        expect(
+          parseApiScopedTokens(
+            await h.keyStore.read(ApiSettingKeys.scopedTokens),
+          ).single.token,
+          created.token,
+        );
+        // Сервер перезапущен на том же порту — новое соединение клиента.
+        client.close(force: true);
+        client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+
+        // Сервер после перезапуска принимает scoped-токен в пределах его прав.
+        final presets = await _getJson(
+          client,
+          'http://127.0.0.1:${h.port}/api/v1/presets',
+          token: created.token,
+        );
+        expect(presets.statusCode, 200);
+        final search = await _getJson(
+          client,
+          'http://127.0.0.1:${h.port}/api/v1/search?q=x',
+          token: created.token,
+        );
+        expect(search.statusCode, 403);
+        expect(search.json['error'], 'insufficient_scope');
+        // Основной токен по-прежнему имеет полный доступ.
+        final mainSearch = await _getJson(
+          client,
+          'http://127.0.0.1:${h.port}/api/v1/search?q=x',
+          token: h.token,
+        );
+        expect(mainSearch.statusCode, 200);
+
+        await controller.revokeScopedToken(created.id);
+        final state2 = container
+            .read(apiServerControllerProvider)
+            .asData
+            ?.value;
+        expect(state2?.scopedTokens, isEmpty);
+        expect(state2?.running, isTrue, reason: state2?.error);
+        expect(
+          await h.keyStore.read(ApiSettingKeys.scopedTokens),
+          isNot(contains(created.token)),
+        );
+        client.close(force: true);
+        client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+        final revoked = await _getJson(
+          client,
+          'http://127.0.0.1:${h.port}/api/v1/presets',
+          token: created.token,
+        );
+        expect(revoked.statusCode, 401);
+      } finally {
+        client.close(force: true);
         container.dispose();
         await _waitPortFree(h.port);
         await h.dispose();

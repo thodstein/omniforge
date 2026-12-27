@@ -1198,3 +1198,64 @@ format 2, ветки `updates`/`dist`). Артефакты `auto-latest` build 1
 - Кастомные ONNX-модели OCR сверх cyrillic/en/mixed через UI не подключаются; очередь без пошаговой паузы и
   Isolate-пула; AAB собирается, но автообновление использует universal APK; `xml`/YAML/архивы сохраняют
   задокументированные ранее ограничения (ZSTD/RAR, H.266, MOBI/AZW3, MSG и т.д.).
+
+## Второй проход /max (2026-12-28)
+
+**Что сделано**
+
+- **Язык интерфейса (ru/en).** `AppSettings.languageCode` (`ui.locale`, нормализация к `ru` при неизвестном
+  значении), `SettingsController.setLanguage`, `MaterialApp(locale: Locale(settings.languageCode))`, переключатель
+  «Русский/English» в «Настройки → Оформление» (`settings-language`), локализованный `app.startupError`; словари
+  `strings_ru.dart`/`strings_en.dart` синхронны (`test/core/l10n_test.dart`), контроллер покрыт тестами.
+- **Изображения → PDF.** `ImagePdfWriter.imageBytesToPdf` (`lib/core/image/image_pdf.dart`) и конвертер
+  `ConverterIds.imagePdf = 'image-pdf'` (JPEG/PNG/WebP/BMP/TIFF/GIF → одностраничный PDF A4, чистый Dart, работает
+  на Windows и Android); UI-подпись и список чистых конвертеров обновлены; тесты `image_pdf_convert_test.dart`.
+- **Универсальное объединение в PDF.** `pdf.merge` принимает PDF и не-PDF (DOCX/XLSX/PPTX/ODT/EPUB/FB2/DjVu/
+  изображения и др.): не-PDF конвертируются inline через `convert.file` в `_merge_converted` внутри workspace,
+  затем склеиваются движком; метрики `inputs`/`converted`/`pages`; `PdfToolsScreen` разрешает выбор этих типов
+  в режиме объединения; тексты `pdf.action.merge`/`pdf.tool.merge.desc` обновлены; тест `pdf.merge` с изображением.
+- **Scope-based токены API (`INTEGRATION_API.md` § scopes).** `api_tokens.dart` (`ApiScopes`, `ApiScopedToken`,
+  нормализация/JSON/лимит 32), `ApiConfig.scopedTokens` + `resolveScopes` (constant-time, основной токен = `jobs:all`),
+  проверка области в `LocalApiServer` до диспетчеризации (`403 insufficient_scope`, аудит), статус задания и
+  WebSocket доступны любому валидному токену; KeyStore-ключ `omniforge.api.scopedTokens`; создание/отзыв в
+  `ApiServerController` с перезапуском; UI в `ApiSection` (список, диалог создания со scope-чекбоксами, отзыв,
+  QR-диалог через `QrCodec` для основного и дополнительных токенов).
+- **Локальные webhooks (`INTEGRATION_API.md` §2.5).** `webhooks.dart`: `WebhookSubscription`, строгая проверка URL
+  (только loopback `127.0.0.1`/`::1`/`localhost` + порт, без userinfo/фрагмента), JSON-настройка `api.webhooks`
+  (до 16, секрет ≥ 8 символов), HMAC-SHA256 `X-OmniForge-Signature: sha256=…`, `X-OmniForge-Event`,
+  `followRedirects=false`; `JobQueueService.terminalJobs` (broadcast) + `WebhookDispatcher` с последовательной
+  доставкой/таймаутом/логированием ошибок без влияния на очередь; JSON-метаданные без входных секретов; старт
+  диспетчера в `IntegrationBootstrap` только при наличии подписок и при первом сохранении из UI
+  `WebhooksSection` (секция «Настройки → Локальные webhooks»).
+- **Оценка времени API.** `estimated_duration_sec` в ответах постановки заданий (`_enqueue`, штамп ЭП) по типу
+  задания и размеру первого файла (0.5–600 с).
+- **Профиль.** `ProfileCodec.exportProfile` исключает `api.*`/`integration.*`/`security.*`/`update.*` (включая
+  секреты webhooks) даже при `extraSettingsWhitelist`; тест на отсутствие `api.webhooks` и секрета в экспорте.
+- **Аудит Zero Telemetry.** Разрешённый список HTTP-клиентов Dart дополнен `lib/integration/api/webhooks.dart`
+  с обоснованием (только loopback, без редиректов) и тестами валидации.
+
+**Проверки (локально, 2026-12-28)**
+
+| Проверка                      | Команда/охват                                                                       | Результат                                                                                                                                                               |
+| ----------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                                  | PASS: 334 файла, 0 изменений; **No issues found**                                                                                                                       |
+| Core + security               | `flutter test --no-pub -j 1 test/core test/security`                                | PASS: core зелёный; security 5/5 после добавления webhooks в обоснованный allowlist HTTP-клиентов                                                                       |
+| Engines                       | `flutter test --no-pub -j 1 test/engines`                                           | PASS: 267 тестов (реальные Windows-движки)                                                                                                                              |
+| Features + integration        | `flutter test --no-pub -j 1 test/features`; `test/integration`                      | PASS: 164 + 119 тестов (включая settings, image→PDF, universal merge, scoped tokens, webhooks, controller restart)                                                      |
+| Platform + widget             | `flutter test --no-pub -j 1 test/platform`; `test/widget/*` по файлам (малые батчи) | PASS: 90 + 79 тестов (api_settings с QR/webhooks, app, document/pdf/media/image/archive/ocr/pipelines/profile/safe_preview/settings_integration/watch_folders/lan_drop) |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub -j 1 test/stress/stress_test.dart`                           | PASS: 2/2 (10 000 файлов; PDF 1200 стр., RSS пик ~220 МБ)                                                                                                               |
+| Kotlin JVM / release-Kotlin   | `gradlew :app:testDebugUnitTest :app:compileReleaseKotlin --max-workers=1`          | PASS: `BUILD SUCCESSFUL in 6m 2s`                                                                                                                                       |
+| Windows release + CLI         | `flutter build windows --release`; `dart compile exe tool/omniforge_cli_entry.dart` | PASS: exe 222 208 Б, 22 файла/46 392 108 Б; `omniforge-cli.exe` 7 100 928 Б; `--version` → `omniforge-cli 0.1.0`                                                        |
+| Установщик Inno Setup         | `ISCC.exe /DAppBuild=16`; `/VERYSILENT` install → проверка файлов/CLI → uninstall   | PASS: `OmniForge-setup-0.1.0.exe` 17 730 462 Б; install/uninstall exit 0, каталог удалён                                                                                |
+| Android x64 APK               | `flutter build apk --release --no-pub --target-platform android-x64`                | PASS: `app-release.apk` 177 850 711 Б (169.6 МБ)                                                                                                                        |
+
+**Ограничения после второго прохода (честно)**
+
+- Интерактивные контекстное меню/трей Windows и физическое Android-устройство недоступны для проверки (эмулятор и
+  юнит/сборки — PASS); LAN API/Drop без TLS (доверенная сеть/VPN).
+- Кастомные ONNX-модели OCR сверх cyrillic/en/mixed не подключаются через UI; очередь без пошаговой паузы и
+  Isolate-пула; `images`/`attachments` в `pdf.extract` только Windows; AAB не используется автообновлением.
+- `bundle_engines=true` в CI не запускался (ветка workflow и скрипт проверены статически); `extra_return_text`
+  остаётся без ActivityResult (результат через очередь/ContentProvider).
+- Унаследованные ограничения движков: ZSTD/RAR в 7za 9.20, H.266, MOBI/AZW3/KF8, MSG без вложений-конвертеров и
+  прочие задокументированные ранее пункты.

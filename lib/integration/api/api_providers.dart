@@ -13,7 +13,9 @@ import '../../engines/base_engine.dart';
 import '../lan_drop/lan_drop_service.dart';
 import 'api_config.dart';
 import 'api_models.dart';
+import 'api_tokens.dart';
 import 'local_api_server.dart';
+import 'webhooks.dart';
 
 /// Ключи настроек локального API в `app_settings` и защищённом хранилище.
 abstract final class ApiSettingKeys {
@@ -26,6 +28,9 @@ abstract final class ApiSettingKeys {
 
   /// Ключ токена в `KeyStore` (`KeyStore.read/write`, не в БД).
   static const String token = 'omniforge.api.token';
+
+  /// Ключ JSON-списка дополнительных токенов с ограниченными правами.
+  static const String scopedTokens = 'omniforge.api.scopedTokens';
 
   static const int defaultPort = 48920;
   static const int minPort = 1024;
@@ -115,6 +120,7 @@ class ApiServerState {
     required this.port,
     required this.token,
     this.allowedRoots = const <String>[],
+    this.scopedTokens = const <ApiScopedToken>[],
     this.loopbackUrl,
     this.lanUrls = const <String>[],
     this.error,
@@ -139,6 +145,9 @@ class ApiServerState {
   /// Разрешённые каталоги для файловых запросов API (пусто — запрещено всё).
   final List<String> allowedRoots;
 
+  /// Дополнительные токены с ограниченными правами (scope-based access).
+  final List<ApiScopedToken> scopedTokens;
+
   /// Адрес `http://127.0.0.1:<port>`, пока сервер запущен.
   final String? loopbackUrl;
 
@@ -158,6 +167,7 @@ class ApiServerState {
     int? port,
     String? token,
     List<String>? allowedRoots,
+    List<ApiScopedToken>? scopedTokens,
     String? loopbackUrl,
     bool clearLoopbackUrl = false,
     List<String>? lanUrls,
@@ -172,6 +182,7 @@ class ApiServerState {
       port: port ?? this.port,
       token: token ?? this.token,
       allowedRoots: allowedRoots ?? this.allowedRoots,
+      scopedTokens: scopedTokens ?? this.scopedTokens,
       loopbackUrl: clearLoopbackUrl ? null : (loopbackUrl ?? this.loopbackUrl),
       lanUrls: lanUrls ?? this.lanUrls,
       error: clearError ? null : (error ?? this.error),
@@ -268,6 +279,8 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return;
       final token = await _ensureToken();
       if (!_active) return;
+      final scopedTokens = await _loadScopedTokens();
+      if (!_active) return;
       final base = ApiServerState(
         enabled: enabled,
         running: false,
@@ -275,6 +288,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         port: port,
         token: token,
         allowedRoots: parseAllowedRootsSetting(allowedRootsRaw),
+        scopedTokens: scopedTokens,
         busy: true,
       );
       _setState(base);
@@ -342,6 +356,8 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return;
       final token = await _ensureToken();
       if (!_active) return;
+      final scopedTokens = await _loadScopedTokens();
+      if (!_active) return;
       final base = ApiServerState(
         enabled: current.enabled,
         running: false,
@@ -349,6 +365,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         port: current.port,
         token: token,
         allowedRoots: normalized,
+        scopedTokens: scopedTokens,
         busy: true,
       );
       _setState(base);
@@ -369,6 +386,8 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       final token = generateApiToken();
       await ref.read(keyStoreProvider).write(ApiSettingKeys.token, token);
       if (!_active) return;
+      final scopedTokens = await _loadScopedTokens();
+      if (!_active) return;
       final base = ApiServerState(
         enabled: current.enabled,
         running: false,
@@ -376,6 +395,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         port: current.port,
         token: token,
         allowedRoots: current.allowedRoots,
+        scopedTokens: scopedTokens,
         busy: true,
       );
       _setState(base);
@@ -513,10 +533,113 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     return token;
   }
 
+  Future<List<ApiScopedToken>> _loadScopedTokens() async {
+    final keyStore = ref.read(keyStoreProvider);
+    return parseApiScopedTokens(
+      await keyStore.read(ApiSettingKeys.scopedTokens),
+    );
+  }
+
+  /// Создаёт дополнительный токен с ограниченными правами, сохраняет его в
+  /// защищённом хранилище и перезапускает работающий сервер.
+  Future<ApiScopedToken> createScopedToken({
+    required String label,
+    required List<String> scopes,
+  }) {
+    return _locked<ApiScopedToken>(() async {
+      final database = await _databaseOrNull();
+      if (database == null) {
+        throw const ApiServerException('Локальный API недоступен.');
+      }
+      final current = await _readSettings(database);
+      if (!_active) {
+        throw const ApiServerException('Локальный API недоступен.');
+      }
+      final existing = await _loadScopedTokens();
+      if (existing.length >= kMaxApiScopedTokens) {
+        throw ArgumentError(
+          'Достигнут предел количества дополнительных токенов API '
+          '($kMaxApiScopedTokens).',
+        );
+      }
+      var created = ApiScopedToken.generate(label: label, scopes: scopes);
+      final usedSecrets = <String>{
+        await _ensureToken(),
+        for (final token in existing) token.token,
+      };
+      var attempts = 0;
+      while (usedSecrets.contains(created.token) && attempts < 4) {
+        created = ApiScopedToken.generate(
+          label: label,
+          scopes: scopes,
+          id: created.id,
+        );
+        attempts++;
+      }
+      final updated = <ApiScopedToken>[...existing, created];
+      await ref
+          .read(keyStoreProvider)
+          .write(ApiSettingKeys.scopedTokens, encodeApiScopedTokens(updated));
+      if (!_active) return created;
+      final token = await _ensureToken();
+      if (!_active) return created;
+      final base = ApiServerState(
+        enabled: current.enabled,
+        running: false,
+        allowLan: current.allowLan,
+        port: current.port,
+        token: token,
+        allowedRoots: current.allowedRoots,
+        scopedTokens: updated,
+        busy: true,
+      );
+      _setState(base);
+      final result = await _finishApply(database, base);
+      if (_active) _setState(result);
+      return created;
+    });
+  }
+
+  /// Отзывает дополнительный токен по [id]; работающий сервер перезапускается.
+  Future<void> revokeScopedToken(String id) {
+    return _locked<void>(() async {
+      final database = await _databaseOrNull();
+      if (database == null) return;
+      final current = await _readSettings(database);
+      if (!_active) return;
+      final existing = await _loadScopedTokens();
+      final updated = existing
+          .where((token) => token.id != id)
+          .toList(growable: false);
+      if (updated.length == existing.length) return;
+      await ref
+          .read(keyStoreProvider)
+          .write(ApiSettingKeys.scopedTokens, encodeApiScopedTokens(updated));
+      if (!_active) return;
+      final token = await _ensureToken();
+      if (!_active) return;
+      final base = ApiServerState(
+        enabled: current.enabled,
+        running: false,
+        allowLan: current.allowLan,
+        port: current.port,
+        token: token,
+        allowedRoots: current.allowedRoots,
+        scopedTokens: updated,
+        busy: true,
+      );
+      _setState(base);
+      final result = await _finishApply(database, base);
+      if (_active) _setState(result);
+    });
+  }
+
   Future<ApiServerState> _buildFromSettings(AppDatabase database) async {
     final settings = await _readSettings(database);
     if (!_active) return _defaultState();
     final token = await _ensureToken();
+    if (!_active) return _defaultState();
+    final scopedTokens = await _loadScopedTokens();
     if (!_active) return _defaultState();
     final base = ApiServerState(
       enabled: settings.enabled,
@@ -525,6 +648,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       port: settings.port,
       token: token,
       allowedRoots: settings.allowedRoots,
+      scopedTokens: scopedTokens,
     );
     if (!settings.enabled) {
       await _stopCurrentServer();
@@ -570,6 +694,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         allowLan: base.allowLan,
         port: base.port,
         token: base.token,
+        scopedTokens: base.scopedTokens,
       );
     } on ApiConfigException catch (error) {
       return base.copyWith(
@@ -885,3 +1010,17 @@ final apiServerControllerProvider =
     AsyncNotifierProvider<ApiServerController, ApiServerState>(
       () => ApiServerController(),
     );
+
+/// Провайдер диспетчера локальных webhooks (слушает завершения заданий).
+final webhookDispatcherProvider = FutureProvider<WebhookDispatcher>((
+  ref,
+) async {
+  final database = await ref.watch(databaseProvider.future);
+  final queue = await ref.watch(jobQueueProvider.future);
+  final dispatcher = WebhookDispatcher(database: database, queue: queue);
+  ref.onDispose(() {
+    unawaited(dispatcher.dispose());
+  });
+  dispatcher.start();
+  return dispatcher;
+});

@@ -11,6 +11,7 @@ import '../../core/data/structured_data.dart';
 import '../../core/data/text_encoding.dart';
 import '../../core/error/app_exception.dart';
 import '../../core/io/output_planner.dart';
+import '../../core/image/image_pdf.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/mail/email_html.dart';
 import '../../core/mail/email_pdf_builder.dart';
@@ -405,7 +406,8 @@ Future<JobOutcome> _convertFile(
         converter == ConverterIds.data ||
         converter == ConverterIds.email ||
         converter == ConverterIds.vcard ||
-        converter == ConverterIds.ics) {
+        converter == ConverterIds.ics ||
+        converter == ConverterIds.imagePdf) {
       // Чистый Dart-конвертер: доступен всегда.
     } else {
       unavailable.add('Конвертер «$converter» недоступен');
@@ -675,6 +677,21 @@ Future<JobOutcome> _convertFile(
       );
       emailPlan = _EmailAttachmentPlan(files: saved, targetDir: attachmentsDir);
     }
+  } else if (converterId == ConverterIds.imagePdf) {
+    context.progress(0.2, stage: 'Чтение изображения');
+    final inputBytes = await _readBytes(source, 'исходный файл');
+    context.cancel.throwIfCancelled();
+    context.progress(0.55, stage: 'Формирование PDF');
+    final Uint8List pdfBytes;
+    try {
+      pdfBytes = await ImagePdfWriter.imageBytesToPdf(
+        inputBytes,
+        title: p.basename(source.path),
+      );
+    } on ImagePdfException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    await staged.writeAsBytes(pdfBytes, flush: true);
   } else if (converterId == ConverterIds.vcard ||
       converterId == ConverterIds.ics) {
     context.progress(0.2, stage: 'Разбор ${inputExt.toUpperCase()}');

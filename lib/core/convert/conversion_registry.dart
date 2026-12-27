@@ -40,6 +40,7 @@ abstract final class ConverterIds {
   static const String vcard = 'vcard';
   static const String ics = 'ics';
   static const String pdfText = 'pdf-text';
+  static const String imagePdf = 'image-pdf';
 }
 
 /// Маршрут конвертации: входное расширение → целевое расширение.
@@ -394,6 +395,15 @@ abstract final class ConversionRegistry {
       const <String>['pdf'],
       const <String>['txt', 'md', 'html'],
       ConverterIds.pdfText,
+      ConversionCategory.document,
+      5,
+    );
+
+    // Изображения → одностраничный PDF (чистый Dart).
+    add(
+      const <String>['jpg', 'png', 'webp', 'bmp', 'tiff', 'gif'],
+      const <String>['pdf'],
+      ConverterIds.imagePdf,
       ConversionCategory.document,
       5,
     );

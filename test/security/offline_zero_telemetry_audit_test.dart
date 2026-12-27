@@ -106,7 +106,11 @@ void main() {
         'lib/features/updates/update_service.dart',
       });
       expect(rawHttpClients, <String>{
+        // CLI — HTTP-клиент к локальному API.
         'lib/integration/cli/omniforge_cli.dart',
+        // Локальные webhooks — POST только на loopback (validateWebhookUrl),
+        // редиректы запрещены (followRedirects = false).
+        'lib/integration/api/webhooks.dart',
       });
       expect(socketClients, isEmpty);
       expect(serverBinders, <String>{

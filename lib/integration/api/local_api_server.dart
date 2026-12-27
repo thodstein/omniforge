@@ -19,6 +19,7 @@ import '../../core/storage/app_database.dart';
 import '../../engines/base_engine.dart';
 import 'api_config.dart';
 import 'api_models.dart';
+import 'api_tokens.dart';
 
 /// Обработчик создания сессии Instant LAN Drop (`POST /api/v1/lan-drop/share`).
 ///
@@ -429,26 +430,53 @@ class LocalApiServer {
     }
 
     final operation = '$method $path';
-    if (_requiresAuthFor(path) && !_isAuthorized(request, path)) {
-      if (_shouldRecordUnauthorizedAudit(clientIp)) {
+    if (_requiresAuthFor(path)) {
+      final scopes = _resolveRequestScopes(request, path);
+      if (scopes == null) {
+        if (_shouldRecordUnauthorizedAudit(clientIp)) {
+          await _recordAudit(
+            clientIp: clientIp,
+            interfaceName: clientInterface,
+            operation: operation,
+            paths: const <String>[],
+            status: 401,
+          );
+        }
+        await _safeWriteReply(
+          request,
+          _ApiReply.error(
+            401,
+            'unauthorized',
+            'Требуется авторизация: заголовок Authorization: Bearer <token> '
+                'или X-API-Token.',
+          ),
+        );
+        return;
+      }
+      final requiredScope = _requiredScopeFor(method, path, segments);
+      final scopeAllowed =
+          requiredScope == null ||
+          scopes.contains(ApiScopes.jobsAll) ||
+          scopes.contains(requiredScope);
+      if (!scopeAllowed) {
         await _recordAudit(
           clientIp: clientIp,
           interfaceName: clientInterface,
           operation: operation,
           paths: const <String>[],
-          status: 401,
+          status: 403,
         );
+        await _safeWriteReply(
+          request,
+          _ApiReply.error(
+            403,
+            'insufficient_scope',
+            'Недостаточно прав токена: требуется область '
+                '«$requiredScope».',
+          ),
+        );
+        return;
       }
-      await _safeWriteReply(
-        request,
-        _ApiReply.error(
-          401,
-          'unauthorized',
-          'Требуется авторизация: заголовок Authorization: Bearer <token> '
-              'или X-API-Token.',
-        ),
-      );
-      return;
     }
 
     if (path == '/api/v1/events' && method == 'GET') {
@@ -2269,6 +2297,10 @@ class LocalApiServer {
         'job_id': jobId,
         'status': JobStatus.queued,
         'created_at': _isoNow(),
+        'estimated_duration_sec': await _estimateDurationSeconds(
+          'pdf.signatureStamp',
+          <String, Object?>{'source': sourcePath},
+        ),
       });
     } on EngineException catch (error) {
       throw ApiHttpException(
@@ -2839,18 +2871,42 @@ class LocalApiServer {
     if (path == '/api/v1/health') return false;
     if (config.allowLan) return true;
     if (!config.requireAuth) return false;
-    return config.hasToken;
+    return config.hasAnyToken;
   }
 
-  bool _isAuthorized(HttpRequest request, String path) {
-    final expected = config.token;
-    if (expected == null || expected.isEmpty) return false;
+  /// Определяет область доступа (scope), необходимую для запроса.
+  ///
+  /// `null` означает, что достаточно любого валидного токена: так устроены
+  /// опрос статуса задания и подписка на события WebSocket (клиенту с
+  /// `jobs:ocr` нужно видеть прогресс запущенной им задачи). Для остальных
+  /// эндпоинтов требуется соответствующая область, а `jobs:all` покрывает все.
+  String? _requiredScopeFor(String method, String path, List<String> segments) {
+    if (path == '/api/v1/presets') return ApiScopes.readPresets;
+    if (method == 'POST' && path == '/api/v1/jobs/ocr') {
+      return ApiScopes.jobsOcr;
+    }
+    if (method == 'POST' && path == '/api/v1/jobs/redact') {
+      return ApiScopes.jobsRedact;
+    }
+    if (path == '/api/v1/events') return null;
+    if (method == 'GET' &&
+        segments.length == 4 &&
+        segments[0] == 'api' &&
+        segments[1] == 'v1' &&
+        segments[2] == 'jobs') {
+      return null;
+    }
+    return ApiScopes.jobsAll;
+  }
+
+  Set<String>? _resolveRequestScopes(HttpRequest request, String path) {
+    if (!config.hasAnyToken) return null;
     final provided = _extractToken(
       request,
       allowQuery: path == '/api/v1/events',
     );
-    if (provided == null) return false;
-    return constantTimeTokenEquals(expected, provided);
+    if (provided == null) return null;
+    return config.resolveScopes(provided);
   }
 
   String? _extractToken(HttpRequest request, {required bool allowQuery}) {
@@ -3256,7 +3312,66 @@ class LocalApiServer {
       'job_id': jobId,
       'status': JobStatus.queued,
       'created_at': _isoNow(),
+      'estimated_duration_sec': await _estimateDurationSeconds(kind, input),
     });
+  }
+
+  /// Оценка времени выполнения задания (секунды, `estimated_duration_sec`).
+  ///
+  /// Консервативная эвристика по типу задания и размеру первого входного
+  /// файла; не является гарантией и не блокирует ответ.
+  Future<double> _estimateDurationSeconds(
+    String kind,
+    Map<String, Object?> input,
+  ) async {
+    const base = <String, double>{
+      'ocr.recognize': 6.0,
+      'ocr.searchablePdf': 8.0,
+      'ocr.tables': 7.0,
+      'ocr.requisites': 5.0,
+      'pdf.merge': 2.0,
+      'pdf.split': 1.5,
+      'pdf.compress': 5.0,
+      'pdf.diff': 4.0,
+      'pdf.redact': 4.0,
+      'pdf.extract': 3.0,
+      'pdf.toPdfA': 4.0,
+      'pdf.signatureStamp': 2.0,
+      'convert.file': 3.0,
+      'media.transcode': 8.0,
+      'speech.transcribe': 30.0,
+      'pipeline.run': 10.0,
+    };
+    var estimate = base[kind] ?? 2.0;
+    String? sourcePath;
+    final source = input['source'];
+    if (source is String && source.trim().isNotEmpty) {
+      sourcePath = source.trim();
+    } else {
+      final sources = input['sources'];
+      if (sources is List) {
+        for (final item in sources) {
+          if (item is String && item.trim().isNotEmpty) {
+            sourcePath = item.trim();
+            break;
+          }
+        }
+      }
+    }
+    if (sourcePath != null) {
+      try {
+        final file = File(sourcePath);
+        if (await file.exists()) {
+          final mb = (await file.length()) / (1024 * 1024);
+          final factor = kind.startsWith('speech.') ? 0.5 : 0.15;
+          estimate += mb.clamp(0.0, 4096.0) * factor;
+        }
+      } on FileSystemException {
+        // Оценка не должна мешать постановке задания.
+      }
+    }
+    final clamped = estimate.clamp(0.5, 600.0);
+    return (clamped * 10).round() / 10;
   }
 
   String _isoNow() => _clock().toUtc().toIso8601String();

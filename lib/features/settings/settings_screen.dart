@@ -6,6 +6,7 @@ import '../../core/providers.dart';
 import '../../core/widgets/status_views.dart';
 import '../updates/update_section.dart';
 import 'api_section.dart';
+import 'webhooks_section.dart';
 import 'engines_section.dart';
 import 'integration_section.dart';
 import 'profile_section.dart';
@@ -40,6 +41,7 @@ class SettingsScreen extends ConsumerWidget {
     final l10n = context;
     final settingsAsync = ref.watch(settingsProvider);
     final themeMode = settingsAsync.asData?.value.themeMode ?? ThemeMode.system;
+    final languageCode = settingsAsync.asData?.value.languageCode ?? 'ru';
     final version = ref.watch(currentVersionProvider);
 
     return SingleChildScrollView(
@@ -98,6 +100,33 @@ class SettingsScreen extends ConsumerWidget {
                               .setThemeMode(selection.first);
                         },
                       ),
+                      const SizedBox(height: 20),
+                      Text(
+                        l10n.tr('settings.appearance.language'),
+                        style: theme.textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      SegmentedButton<String>(
+                        key: const ValueKey<String>('settings-language'),
+                        showSelectedIcon: false,
+                        segments: <ButtonSegment<String>>[
+                          ButtonSegment<String>(
+                            value: 'ru',
+                            label: Text(l10n.tr('settings.language.ru')),
+                          ),
+                          ButtonSegment<String>(
+                            value: 'en',
+                            label: Text(l10n.tr('settings.language.en')),
+                          ),
+                        ],
+                        selected: <String>{languageCode},
+                        onSelectionChanged: (selection) {
+                          if (selection.isEmpty) return;
+                          ref
+                              .read(settingsProvider.notifier)
+                              .setLanguage(selection.first);
+                        },
+                      ),
                     ],
                   ),
                 ),
@@ -112,6 +141,8 @@ class SettingsScreen extends ConsumerWidget {
               const IntegrationSection(),
               const SizedBox(height: 16),
               const ApiSection(),
+              const SizedBox(height: 16),
+              const WebhooksSection(),
               const SizedBox(height: 16),
               const ProfileSection(),
               const SizedBox(height: 16),

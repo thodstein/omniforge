@@ -12,7 +12,10 @@ import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/core/storage/app_paths.dart';
 import 'package:omniforge/core/storage/key_store.dart';
 import 'package:omniforge/features/settings/api_section.dart';
+import 'package:omniforge/features/settings/webhooks_section.dart';
 import 'package:omniforge/integration/api/api_providers.dart';
+import 'package:omniforge/integration/api/api_tokens.dart';
+import 'package:omniforge/integration/api/webhooks.dart';
 import 'package:path/path.dart' as p;
 
 class _FakeBiometrics implements BiometricAuthenticator {
@@ -635,6 +638,259 @@ void main() {
         }
       }
       expect(freed, isTrue, reason: 'порт не освободился после закрытия');
+    },
+  );
+
+  testWidgets('Локальный API: scoped-токены — создание, QR, отзыв', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(430, 3600));
+    final h = (await tester.runAsync(_ApiHarness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+    final port = (await tester.runAsync(_freePort))!;
+    await tester.runAsync(() async {
+      await h.db.setSetting(ApiSettingKeys.port, '$port');
+      await h.db.setSetting(ApiSettingKeys.enabled, 'true');
+    });
+    await tester.pumpWidget(h.app());
+    await _waitForState(
+      tester,
+      h,
+      (state) => state.running,
+      reason: 'API не запустился',
+    );
+    await _waitFor(
+      tester,
+      () => find
+          .byKey(const ValueKey<String>('api-qr-token-button'))
+          .evaluate()
+          .isNotEmpty,
+      reason: 'секция API не отрисована',
+    );
+
+    // QR основного токена.
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-qr-token-button')),
+    );
+    await _waitFor(
+      tester,
+      () => find
+          .byKey(const ValueKey<String>('api-token-qr-image'))
+          .evaluate()
+          .isNotEmpty,
+      reason: 'QR-код токена не показан',
+    );
+    await _tapAsync(tester, find.text('Закрыть'));
+    await _dismissSnackBar(tester);
+
+    // Создание scoped-токена.
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-scoped-create-button')),
+    );
+    await _waitFor(
+      tester,
+      () => find.text('Новый токен API').evaluate().isNotEmpty,
+      reason: 'диалог создания токена не открылся',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('api-scoped-label')),
+      'Телефон',
+    );
+    await tester.pump();
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-scoped-scope-jobs:ocr')),
+    );
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-scoped-create-confirm')),
+    );
+    await _waitForState(
+      tester,
+      h,
+      (state) => state.scopedTokens.length == 1 && state.running,
+      reason: 'scoped-токен не создан',
+    );
+    final createdState = await _awaitState(tester, h);
+    final created = createdState.scopedTokens.single;
+    expect(created.label, 'Телефон');
+    expect(created.scopes, <String>['read:presets', 'jobs:ocr']);
+    expect(created.token.length, 64);
+    await _waitFor(
+      tester,
+      () => _hasSelectable(created.token),
+      reason: 'новый токен не показан в QR-диалоге',
+    );
+    expect(
+      find.byKey(const ValueKey<String>('api-token-qr-image')),
+      findsOneWidget,
+    );
+    await _tapAsync(tester, find.text('Закрыть'));
+    await _dismissSnackBar(tester);
+
+    final stored = await tester.runAsync(
+      () => h.keyStore.read(ApiSettingKeys.scopedTokens),
+    );
+    expect(parseApiScopedTokens(stored).single.token, created.token);
+    expect(
+      find.byKey(ValueKey<String>('api-scoped-token-${created.id}')),
+      findsOneWidget,
+    );
+
+    // Отзыв токена.
+    await _tapAsync(
+      tester,
+      find.byKey(ValueKey<String>('api-scoped-revoke-${created.id}')),
+    );
+    await _waitFor(
+      tester,
+      () => find.text('Отозвать токен?').evaluate().isNotEmpty,
+      reason: 'диалог отзыва не открылся',
+    );
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-scoped-revoke-confirm')),
+    );
+    await _waitForState(
+      tester,
+      h,
+      (state) => state.scopedTokens.isEmpty && state.running,
+      reason: 'scoped-токен не отозван',
+    );
+    final afterRevoke = await tester.runAsync(
+      () => h.keyStore.read(ApiSettingKeys.scopedTokens),
+    );
+    expect(parseApiScopedTokens(afterRevoke), isEmpty);
+    await tester.pump(const Duration(milliseconds: 50));
+    await _dismissSnackBar(tester);
+    await h.dispose(tester);
+  });
+
+  testWidgets(
+    'Webhooks: валидация loopback, добавление, переключение и удаление',
+    (tester) async {
+      _setSurface(tester, const Size(430, 2200));
+      final h = (await tester.runAsync(_ApiHarness.create))!;
+      addTearDown(() async {
+        await h.dispose(tester);
+      });
+      await tester.pumpWidget(h.app(section: const WebhooksSection()));
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const ValueKey<String>('webhook-add-button'))
+            .evaluate()
+            .isNotEmpty,
+        reason: 'секция webhooks не загрузилась',
+      );
+      expect(find.text('Webhooks не настроены'), findsOneWidget);
+
+      // Внешний адрес отклоняется валидацией.
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('webhook-url-field')),
+        'http://10.0.0.5:8080/hook',
+      );
+      await tester.pump();
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('webhook-add-button')),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .textContaining('Webhook разрешён только на локальный')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'ошибка внешнего URL не показана',
+      );
+      await _dismissSnackBar(tester);
+
+      final port = (await tester.runAsync(_freePort))!;
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('webhook-url-field')),
+        'http://127.0.0.1:$port/hook',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('webhook-secret-field')),
+        'secret-1234',
+      );
+      await tester.pump();
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('webhook-add-button')),
+      );
+      await _waitFor(
+        tester,
+        () => find
+            .textContaining('http://127.0.0.1:$port/hook')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'webhook не добавлен',
+      );
+      final raw = await tester.runAsync(
+        () => h.db.getSetting(WebhookSettingKeys.subscriptions),
+      );
+      final saved = parseWebhookSubscriptions(raw);
+      expect(saved, hasLength(1));
+      expect(saved.single.url, 'http://127.0.0.1:$port/hook');
+      expect(saved.single.secret, 'secret-1234');
+      expect(saved.single.enabled, isTrue);
+      final id = saved.single.id;
+      await _dismissSnackBar(tester);
+
+      // Переключение активности.
+      await _tapAsync(
+        tester,
+        find.byKey(ValueKey<String>('webhook-enabled-$id')),
+      );
+      List<WebhookSubscription> toggled = <WebhookSubscription>[];
+      for (var i = 0; i < 100 && toggled.isEmpty; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 10));
+        final parsed = parseWebhookSubscriptions(
+          await tester.runAsync<String?>(
+            () => h.db.getSetting(WebhookSettingKeys.subscriptions),
+          ),
+        );
+        if (parsed.isNotEmpty && !parsed.single.enabled) {
+          toggled = parsed;
+        }
+      }
+      expect(toggled, hasLength(1));
+      expect(toggled.single.enabled, isFalse);
+
+      // Удаление.
+      await _tapAsync(
+        tester,
+        find.byKey(ValueKey<String>('webhook-remove-$id')),
+      );
+      var removed = false;
+      for (var i = 0; i < 100 && !removed; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 10));
+        final parsed = parseWebhookSubscriptions(
+          await tester.runAsync<String?>(
+            () => h.db.getSetting(WebhookSettingKeys.subscriptions),
+          ),
+        );
+        removed = parsed.isEmpty;
+      }
+      expect(removed, isTrue, reason: 'webhook не удалён');
+      await _waitFor(
+        tester,
+        () => find.text('Webhooks не настроены').evaluate().isNotEmpty,
+        reason: 'пустое состояние не показано',
+      );
+      await _dismissSnackBar(tester);
+      await h.dispose(tester);
     },
   );
 }

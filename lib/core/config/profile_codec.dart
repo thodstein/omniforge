@@ -168,7 +168,9 @@ abstract final class ProfileCodec {
   ///
   /// [extraSettingsWhitelist] позволяет явно включить в экспорт отдельные
   /// ключи настроек, отсеянные эвристикой секретов (значения `ENC:` всё равно
-  /// не экспортируются).
+  /// не экспортируются). Настройки безопасности/сети (`api.*`, `integration.*`,
+  /// `security.*`, `update.*`) не экспортируются и не импортируются, поэтому
+  /// секреты webhooks и прочие сетевые параметры не попадают в файл профиля.
   static Future<Map<String, Object?>> exportProfile(
     AppDatabase database, {
     String? appVersion,
@@ -181,6 +183,7 @@ abstract final class ProfileCodec {
     for (final key in sortedKeys) {
       final value = allSettings[key] ?? '';
       if (_isEncryptedSettingValue(value)) continue;
+      if (isBlockedImportSettingKey(key)) continue;
       if (!whitelist.contains(key) && isSensitiveSettingKey(key)) continue;
       safeSettings[key] = value;
     }

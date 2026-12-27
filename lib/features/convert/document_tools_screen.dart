@@ -351,7 +351,8 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         converterId == ConverterIds.data ||
         converterId == ConverterIds.email ||
         converterId == ConverterIds.vcard ||
-        converterId == ConverterIds.ics) {
+        converterId == ConverterIds.ics ||
+        converterId == ConverterIds.imagePdf) {
       return true;
     }
     return false;
@@ -385,6 +386,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       ConverterIds.vcard,
       ConverterIds.ics,
       ConverterIds.pdfText,
+      ConverterIds.imagePdf,
     };
     if (!known.contains(converterId)) {
       return l10n.tr('convert.converter.unknown');

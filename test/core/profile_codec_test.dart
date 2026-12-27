@@ -174,6 +174,33 @@ void main() {
     });
 
     test(
+      'api.* и webhooks с секретами не экспортируются даже по whitelist',
+      () async {
+        await database.setSetting(
+          'api.webhooks',
+          '[{"id":"wh","url":"http://127.0.0.1:8080/hook",'
+              '"secret":"hook-secret-123","enabled":true}]',
+        );
+        await database.setSetting('api.port', '48920');
+        await database.setSetting('security.requirePinOnStart', 'true');
+        await database.setSetting('ui.themeMode', 'dark');
+        final map = await ProfileCodec.exportProfile(
+          database,
+          extraSettingsWhitelist: const <String>{
+            'api.webhooks',
+            'security.requirePinOnStart',
+          },
+        );
+        final settings = settingsOf(map);
+        expect(settings.containsKey('api.webhooks'), isFalse);
+        expect(settings.containsKey('api.port'), isFalse);
+        expect(settings.containsKey('security.requirePinOnStart'), isFalse);
+        expect(settings['ui.themeMode'], 'dark');
+        expect(jsonEncode(map), isNot(contains('hook-secret-123')));
+      },
+    );
+
+    test(
       'encodeProfile и writeProfileFile: UTF-8 без BOM, без .tmp остатков',
       () async {
         await seed(database);

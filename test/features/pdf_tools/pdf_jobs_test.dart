@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:omniforge/core/image/image_pdf.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
 import 'package:omniforge/core/pdf/pdf_overlay_builder.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
@@ -1062,4 +1063,44 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     },
     skip: skipReason,
   );
+
+  test('pdf.merge: не-PDF источник (изображение) конвертируется через convert.file', () async {
+    final imageFile = File(p.join(inputDir.path, 'picture.png'));
+    await imageFile.writeAsBytes(
+      img.encodePng(img.Image(width: 32, height: 24)),
+      flush: true,
+    );
+    final pdfFixture = await copyFixture(
+      'test/fixtures/signature/signed.pdf',
+      name: 'doc.pdf',
+    );
+    queue.registerHandler('convert.file', (context) async {
+      final source = File(context.input['source']! as String);
+      final outDir = Directory(context.input['outputDir']! as String);
+      await outDir.create(recursive: true);
+      final bytes = await ImagePdfWriter.imageBytesToPdf(
+        await source.readAsBytes(),
+      );
+      final target = File(
+        p.join(outDir.path, '${p.basenameWithoutExtension(source.path)}.pdf'),
+      );
+      await target.writeAsBytes(bytes, flush: true);
+      return JobOutcome(
+        outputs: <String>[target.path],
+        bytesIn: await source.length(),
+        bytesOut: bytes.length,
+      );
+    });
+    final job = await runJob('pdf.merge', <String, Object?>{
+      'sources': <String>[imageFile.path, pdfFixture.path],
+      'outputDir': outputDir.path,
+    });
+    final merged = File(_outputs(job).single);
+    expect(await merged.exists(), isTrue);
+    expect(_metrics(job)['converted'], 1);
+    expect(_metrics(job)['inputs'], 2);
+    expect(_metrics(job)['pages'], greaterThanOrEqualTo(2));
+    final info = await engine.info(merged);
+    expect(info.pageCount, greaterThanOrEqualTo(2));
+  }, skip: skipReason);
 }

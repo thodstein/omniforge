@@ -20,7 +20,12 @@ class SettingsController extends AsyncNotifier<AppSettings> {
       orElse: () => ThemeMode.system,
     );
     final requirePin = values[SettingsKeys.requirePinOnStart] == 'true';
-    return AppSettings(themeMode: theme, requirePinOnStart: requirePin);
+    final languageCode = values[SettingsKeys.locale] == 'en' ? 'en' : 'ru';
+    return AppSettings(
+      themeMode: theme,
+      requirePinOnStart: requirePin,
+      languageCode: languageCode,
+    );
   }
 
   AppSettings get _current => state.asData?.value ?? AppSettings.defaults;
@@ -40,6 +45,14 @@ class SettingsController extends AsyncNotifier<AppSettings> {
       value ? 'true' : 'false',
     );
     state = AsyncData(_current.copyWith(requirePinOnStart: value));
+  }
+
+  /// Переключает язык интерфейса (`ru`/`en`), сохраняя выбор в БД.
+  Future<void> setLanguage(String languageCode) async {
+    final normalized = languageCode == 'en' ? 'en' : 'ru';
+    final database = await _db();
+    await database.setSetting(SettingsKeys.locale, normalized);
+    state = AsyncData(_current.copyWith(languageCode: normalized));
   }
 }
 

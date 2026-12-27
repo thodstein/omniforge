@@ -1,13 +1,17 @@
+import 'dart:convert';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../../core/qr/qr_codec.dart';
 import '../../core/widgets/status_views.dart';
 import '../../integration/api/api_config.dart';
 import '../../integration/api/api_models.dart';
 import '../../integration/api/api_providers.dart';
+import '../../integration/api/api_tokens.dart';
 
 /// Секция настроек «Локальный API»: состояние сервера, порт, LAN-режим,
 /// токен доступа и управление жизненным циклом [ApiServerController].
@@ -279,6 +283,267 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
       if (!mounted) return;
       setState(() => _applying = false);
       _showSnack(l10n.tr('settings.api.tokenRegenerated'));
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = _describeError(error, l10n);
+      setState(() {
+        _applying = false;
+        _actionError = message;
+      });
+      _showSnack(
+        l10n.tr(
+          'settings.api.actionError',
+          params: <String, String>{'error': message},
+        ),
+      );
+    }
+  }
+
+  Future<void> _showTokenQrDialog(String token, {required String title}) async {
+    if (token.isEmpty || !mounted) return;
+    final l10n = AppLocalizations.of(context);
+    final state = ref.read(apiServerControllerProvider).asData?.value;
+    final String baseUrl;
+    if (state != null && state.allowLan && state.lanUrls.isNotEmpty) {
+      baseUrl = state.lanUrls.first;
+    } else {
+      baseUrl =
+          state?.loopbackUrl ??
+          'http://127.0.0.1:${state?.port ?? ApiSettingKeys.defaultPort}';
+    }
+    final payload = jsonEncode(<String, String>{
+      'url': baseUrl,
+      'token': token,
+    });
+    final bytes = QrCodec.encodePng(payload, scale: 6);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Image.memory(
+                bytes,
+                key: const ValueKey<String>('api-token-qr-image'),
+                width: 220,
+                height: 220,
+                filterQuality: FilterQuality.none,
+                semanticLabel: l10n.tr('settings.api.qr.semantic'),
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                token,
+                style: Theme.of(dialogContext).textTheme.bodySmall
+                    ?.copyWith(fontFamily: 'monospace'),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                l10n.tr('settings.api.qr.hint'),
+                style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: token))
+                    .catchError((Object _) {}),
+            child: Text(l10n.tr('settings.api.copyToken')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.tr('common.close')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _createScopedToken() async {
+    if (_applying) return;
+    final l10n = AppLocalizations.of(context);
+    final controller = TextEditingController();
+    final selected = <String>{ApiScopes.readPresets};
+    String? error;
+    final result = await showDialog<({String label, List<String> scopes})>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final theme = Theme.of(dialogContext);
+          return AlertDialog(
+            title: Text(l10n.tr('settings.api.scoped.createTitle')),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  TextField(
+                    key: const ValueKey<String>('api-scoped-label'),
+                    controller: controller,
+                    maxLength: 64,
+                    decoration: InputDecoration(
+                      labelText: l10n.tr('settings.api.scoped.label'),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    l10n.tr('settings.api.scoped.scopes'),
+                    style: theme.textTheme.labelLarge,
+                  ),
+                  for (final scope in ApiScopes.all)
+                    CheckboxListTile(
+                      key: ValueKey<String>('api-scoped-scope-$scope'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: selected.contains(scope),
+                      title: Text(ApiScopes.describe(scope)),
+                      subtitle: Text(
+                        scope,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      onChanged: (checked) {
+                        setDialogState(() {
+                          error = null;
+                          if (checked == true) {
+                            if (scope == ApiScopes.jobsAll) {
+                              selected
+                                ..clear()
+                                ..add(ApiScopes.jobsAll);
+                            } else {
+                              selected.remove(ApiScopes.jobsAll);
+                              selected.add(scope);
+                            }
+                          } else {
+                            selected.remove(scope);
+                          }
+                        });
+                      },
+                    ),
+                  if (error != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(l10n.tr('common.cancel')),
+              ),
+              FilledButton(
+                key: const ValueKey<String>('api-scoped-create-confirm'),
+                onPressed: () {
+                  final label = controller.text.trim();
+                  if (label.isEmpty) {
+                    setDialogState(
+                      () =>
+                          error = l10n.tr('settings.api.scoped.labelRequired'),
+                    );
+                    return;
+                  }
+                  if (selected.isEmpty) {
+                    setDialogState(
+                      () =>
+                          error = l10n.tr('settings.api.scoped.scopeRequired'),
+                    );
+                    return;
+                  }
+                  Navigator.of(dialogContext)
+                      .pop((label: label, scopes: normalizeScopes(selected)));
+                },
+                child: Text(l10n.tr('settings.api.scoped.create')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    controller.dispose();
+    if (result == null || !mounted) return;
+    setState(() {
+      _applying = true;
+      _actionError = null;
+    });
+    try {
+      final created = await ref
+          .read(apiServerControllerProvider.notifier)
+          .createScopedToken(label: result.label, scopes: result.scopes);
+      if (!mounted) return;
+      setState(() => _applying = false);
+      _showSnack(l10n.tr('settings.api.scoped.created'));
+      await _showTokenQrDialog(
+        created.token,
+        title: l10n.tr('settings.api.scoped.createdTitle'),
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = _describeError(error, l10n);
+      setState(() {
+        _applying = false;
+        _actionError = message;
+      });
+      _showSnack(
+        l10n.tr(
+          'settings.api.actionError',
+          params: <String, String>{'error': message},
+        ),
+      );
+    }
+  }
+
+  Future<void> _revokeScopedToken(ApiScopedToken token) async {
+    if (_applying) return;
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('settings.api.scoped.revokeTitle')),
+        content: Text(
+          l10n.tr(
+            'settings.api.scoped.revokeMessage',
+            params: <String, String>{'label': token.label},
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('common.cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('api-scoped-revoke-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('settings.api.scoped.revoke')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _applying = true;
+      _actionError = null;
+    });
+    try {
+      await ref
+          .read(apiServerControllerProvider.notifier)
+          .revokeScopedToken(token.id);
+      if (!mounted) return;
+      setState(() => _applying = false);
+      _showSnack(l10n.tr('settings.api.scoped.revoked'));
     } on Object catch (error) {
       if (!mounted) return;
       final message = _describeError(error, l10n);
@@ -794,7 +1059,120 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
               label: Text(l10n.tr('settings.api.regenerate')),
               style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
             ),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('api-qr-token-button'),
+              onPressed: state.token.isEmpty
+                  ? null
+                  : () => _showTokenQrDialog(
+                      state.token,
+                      title: l10n.tr('settings.api.qr.title'),
+                    ),
+              icon: const Icon(Icons.qr_code_2),
+              label: Text(l10n.tr('settings.api.qr.show')),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+            ),
           ],
+        ),
+        const SizedBox(height: 16),
+        const Divider(),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Icon(
+              Icons.vpn_key_outlined,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.tr('settings.api.scoped.title'),
+                style: theme.textTheme.labelLarge,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.tr('settings.api.scoped.hint'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (state.scopedTokens.isEmpty)
+          Text(
+            l10n.tr('settings.api.scoped.empty'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          )
+        else
+          for (final token in state.scopedTokens)
+            Container(
+              key: ValueKey<String>('api-scoped-token-${token.id}'),
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(token.label, style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(
+                    token.scopes.map(ApiScopes.describe).join(', '),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    token.scopes.join(', '),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: <Widget>[
+                      TextButton.icon(
+                        key: ValueKey<String>('api-scoped-qr-${token.id}'),
+                        onPressed: () =>
+                            _showTokenQrDialog(token.token, title: token.label),
+                        icon: const Icon(Icons.qr_code_2, size: 18),
+                        label: Text(l10n.tr('settings.api.qr.show')),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: ValueKey<String>('api-scoped-revoke-${token.id}'),
+                        onPressed: busy
+                            ? null
+                            : () => _revokeScopedToken(token),
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: Text(l10n.tr('settings.api.scoped.revoke')),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        const SizedBox(height: 4),
+        OutlinedButton.icon(
+          key: const ValueKey<String>('api-scoped-create-button'),
+          onPressed: busy ? null : _createScopedToken,
+          icon: const Icon(Icons.key_outlined),
+          label: Text(l10n.tr('settings.api.scoped.create')),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
         ),
       ],
     );

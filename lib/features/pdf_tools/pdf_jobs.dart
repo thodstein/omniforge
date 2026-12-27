@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
+import '../../core/convert/conversion_registry.dart';
 import '../../core/data/rename_template.dart';
 import '../../core/error/app_exception.dart';
 import '../../core/io/output_planner.dart';
@@ -38,7 +39,7 @@ void registerPdfJobHandlers(
   SecureCardsService? secureCards,
   PdfExtractionService? extractionService,
 }) {
-  queue.registerHandler('pdf.merge', (c) => _merge(c, engine));
+  queue.registerHandler('pdf.merge', (c) => _merge(c, engine, queue));
   queue.registerHandler('pdf.split', (c) => _split(c, engine));
   queue.registerHandler('pdf.compress', (c) => _compress(c, engine));
   queue.registerHandler('pdf.encrypt', (c) => _encrypt(c, engine));
@@ -216,28 +217,106 @@ String _fmtBytes(int bytes) {
 
 /* ------------------------------------------------------------------ merge */
 
-Future<JobOutcome> _merge(JobRunContext context, PdfEngine engine) async {
+Future<JobOutcome> _merge(
+  JobRunContext context,
+  PdfEngine engine,
+  JobQueueService queue,
+) async {
   final sources = _stringList(context.input['sources']);
   if (sources.length < 2) {
     throw const EngineException(
-      'Для объединения выберите не менее двух PDF-файлов.',
+      'Для объединения выберите не менее двух файлов (PDF, документы или '
+      'изображения).',
     );
   }
   final files = <File>[];
   var bytesIn = 0;
+  var convertedCount = 0;
+  Directory? convertedDir;
   for (final path in sources) {
     final file = File(path);
     if (!await file.exists()) {
-      throw EngineException('Исходный PDF не найден: $path');
+      throw EngineException('Исходный файл не найден: $path');
     }
-    files.add(file);
     bytesIn += await file.length();
+    final ext = ConversionRegistry.extensionOfPath(path);
+    if (ext == 'pdf') {
+      files.add(file);
+      continue;
+    }
+    final routes = ConversionRegistry.routesFor(ext, 'pdf');
+    if (routes.isEmpty) {
+      throw EngineException(
+        'Формат «${ext.isEmpty ? p.basename(path) : ext}» не поддерживается '
+        'для объединения в PDF (нужны PDF, офисные документы, книги, DjVu или '
+        'изображения).',
+      );
+    }
+    convertedDir ??= Directory(
+      context.workspace.resolveInside(
+        context.workspace.outputDir,
+        '_merge_converted',
+      ),
+    );
+    await convertedDir.create(recursive: true);
+    context.log(
+      'info',
+      'Конвертация ${p.basename(path)} ($ext → pdf) для объединения',
+    );
+    final JobOutcome outcome;
+    try {
+      outcome = await queue.runInline(
+        'convert.file',
+        <String, Object?>{
+          'source': path,
+          'targetFormat': 'pdf',
+          'outputDir': convertedDir.path,
+        },
+        cancel: context.cancel,
+        pipelineId: context.pipelineId,
+        onProgress: (fraction, {stage}) => context.progress(
+          fraction * 0.5 + (convertedCount / sources.length) * 0.1,
+          stage: stage ?? 'Конвертация ${p.basename(path)}',
+        ),
+        onLog: context.log,
+      );
+    } on CancelledException {
+      rethrow;
+    } on Object catch (error) {
+      if (context.cancel.isCancelled) {
+        context.cancel.throwIfCancelled();
+      }
+      final detail = error is AppException
+          ? error.message
+          : (error is FormatException ? error.message : '$error');
+      throw EngineException(
+        'Не удалось конвертировать «${p.basename(path)}» в PDF для '
+        'объединения: $detail',
+        cause: error,
+      );
+    }
+    if (outcome.outputs.isEmpty) {
+      throw EngineException(
+        'Конвертация «${p.basename(path)}» в PDF не вернула файл.',
+      );
+    }
+    final converted = File(outcome.outputs.first);
+    if (!await converted.exists()) {
+      throw EngineException(
+        'Конвертированный PDF для «${p.basename(path)}» не найден.',
+      );
+    }
+    files.add(converted);
+    convertedCount++;
+    context.cancel.throwIfCancelled();
   }
   context.log(
     'info',
-    'Объединение ${files.length} PDF: ${files.map((f) => p.basename(f.path)).join(', ')}',
+    'Объединение ${files.length} файлов'
+        '${convertedCount > 0 ? ' (сконвертировано в PDF: $convertedCount)' : ''}: '
+        '${sources.map((s) => p.basename(s)).join(', ')}',
   );
-  context.progress(0.1, stage: 'Объединение PDF');
+  context.progress(0.6, stage: 'Объединение PDF');
   final staged = _stageFile(context, 'merged.pdf');
   await engine.merge(files, staged, cancel: context.cancel);
   context.cancel.throwIfCancelled();
@@ -248,7 +327,7 @@ Future<JobOutcome> _merge(JobRunContext context, PdfEngine engine) async {
   }
   final committed = await _commitPdf(
     context,
-    source: files.first,
+    source: File(sources.first),
     staged: staged,
     suffix: '_merged',
   );
@@ -260,6 +339,7 @@ Future<JobOutcome> _merge(JobRunContext context, PdfEngine engine) async {
     bytesOut: bytesOut,
     metrics: <String, Object?>{
       'inputs': files.length,
+      'converted': convertedCount,
       'pages': info.pageCount,
       'output_bytes': bytesOut,
     },

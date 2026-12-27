@@ -472,9 +472,39 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
 
   Future<void> _pickFiles() async {
     try {
-      final allowed = _mode == PdfToolMode.signature
-          ? <String>['pdf', 'sig', 'p7s']
-          : <String>['pdf'];
+      final List<String> allowed;
+      if (_mode == PdfToolMode.signature) {
+        allowed = const <String>['pdf', 'sig', 'p7s'];
+      } else if (_mode == PdfToolMode.merge) {
+        allowed = const <String>[
+          'pdf',
+          'docx',
+          'doc',
+          'odt',
+          'rtf',
+          'txt',
+          'html',
+          'xlsx',
+          'xls',
+          'ods',
+          'csv',
+          'tsv',
+          'pptx',
+          'ppt',
+          'odp',
+          'epub',
+          'fb2',
+          'djvu',
+          'jpg',
+          'jpeg',
+          'png',
+          'webp',
+          'bmp',
+          'tiff',
+        ];
+      } else {
+        allowed = const <String>['pdf'];
+      }
       final selected = await FilePicker.pickFiles(
         dialogTitle: context.tr('pdf.files'),
         type: FileType.custom,
