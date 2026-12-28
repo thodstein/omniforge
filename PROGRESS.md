@@ -1359,16 +1359,27 @@ Version metadata 5 с; Guards 29 с; Flutter analyze & tests 4m09s (`No issues f
 
 **Проверки (локально, 2026-12-29)**
 
-| Проверка                      | Команда/охват                                                                          | Результат                                                                                       |
-| ----------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                                     | PASS: 336 файлов, 0 изменений; **No issues found**                                              |
-| Core + security               | `flutter test --no-pub -j 1 test/core test/security`                                   | PASS: **585** тестов (включая паузу конвейера, отмену на паузе, l10n)                           |
-| Features + integration        | `flutter test --no-pub -j 1 test/features test/integration`                            | PASS: **291** тест (OCR custom в job, LAN Drop HTTPS, TLS API, webhooks, app bootstrap)         |
-| Engines                       | `flutter test --no-pub -j 1 test/engines`                                              | PASS: **269** тестов (включая реальный Windows custom OCR через staging)                        |
-| Widget + platform             | `test/widget/{jobs_stats,ocr_tools,api_settings,app,profile_section}`; `test/platform` | PASS: **120** тестов (кнопка паузы очереди, OCR-студия, HTTPS API, app, platform)               |
-| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub -j 1 test/stress/stress_test.dart`                              | PASS: 2/2 (10 000 файлов; PDF 1200 стр.)                                                        |
-| Kotlin compile + JVM          | `gradlew :app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1`             | PASS: `BUILD SUCCESSFUL in 14m 18s` (новый custom-OCR код Android компилируется, тесты зелёные) |
-| Windows release               | `flutter build windows --release`                                                      | PASS: `omniforge.exe` 224 256 Б                                                                 |
+| Проверка                      | Команда/охват                                                                                       | Результат                                                                                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                                                  | PASS: 336 файлов, 0 изменений; **No issues found**                                                                                                                               |
+| Core + security               | `flutter test --no-pub -j 1 test/core test/security`                                                | PASS: **585** тестов (включая паузу конвейера, отмену на паузе, l10n)                                                                                                            |
+| Features + integration        | `flutter test --no-pub -j 1 test/features test/integration`                                         | PASS: **291** тест (OCR custom в job, LAN Drop HTTPS, TLS API, webhooks, app bootstrap)                                                                                          |
+| Engines                       | `flutter test --no-pub -j 1 test/engines`                                                           | PASS: **269** тестов (включая реальный Windows custom OCR через staging)                                                                                                         |
+| Widget + platform             | `test/widget/{jobs_stats,ocr_tools,api_settings,app,profile_section}`; `test/platform`              | PASS: **120** тестов (кнопка паузы очереди, OCR-студия, HTTPS API, app, platform)                                                                                                |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub -j 1 test/stress/stress_test.dart`                                           | PASS: 2/2 (10 000 файлов; PDF 1200 стр.)                                                                                                                                         |
+| Kotlin compile + JVM          | `gradlew :app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1`                          | PASS: `BUILD SUCCESSFUL in 14m 18s` (новый custom-OCR код Android компилируется, тесты зелёные)                                                                                  |
+| Windows release               | `flutter build windows --release`                                                                   | PASS: `omniforge.exe` 224 256 Б                                                                                                                                                  |
+| CI GitHub Actions             | run [52364974957](https://github.com/thodstein/omniforge/actions/runs/52364974957) (push `dba471b`) | PASS: **success** 12m14s; guards 39 с, Flutter 3m40s (0 issues, **1225 passed / 95 skipped**), Windows 5m13s, Android 9m48s (APK+AAB+JVM), Publish 2m1s → `auto-latest` build 18 |
+
+**CI и релиз `auto-latest` build 18 (push `dba471b`, 2026-12-28T19:06:48Z → 19:19:02Z):** workflow run
+[52364974957](https://github.com/thodstein/omniforge/actions/runs/52364974957) — **success** за 12m14s:
+Version metadata 4 с; Guards 39 с; Flutter analyze & tests 3m40s (`No issues found`, **1225 tests passed, 95 skipped**
+на Linux); Windows x64 5m13s (release, AOT `omniforge-cli.exe`, ZIP, установщик Inno Setup); Android 9m48s (APK split
+
+- universal + AAB, JVM-тесты, `apksigner`); Publish 2m1s. Артефакты `auto-latest` build 18 (0.1.0): universal APK
+  **240 356 029 Б**, `arm64-v8a` **104 121 638 Б**, `armeabi-v7a` **92 225 436 Б**, `x86_64` **115 311 899 Б**,
+  **AAB `OmniForge-android-universal.aab` 213 067 099 Б**, Windows ZIP **22 672 955 Б**, установщик
+  **`OmniForge-setup-0.1.0.exe` 17 769 013 Б**, `SHA256SUMS.txt` 673 Б; манифест format 2, build 18.
 
 **Ограничения после четвёртого прохода (честно)**
 
