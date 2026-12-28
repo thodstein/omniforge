@@ -1262,6 +1262,12 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   копирования в assets-store, `OcrEngine.recSession` кеширует custom-сессии по абсолютному пути и закрывает их в
   `close()`. Тесты: `windows_ocr_engine_test.dart` (реальный custom-профиль через staging),
   `android_ocr_engine_test.dart` (аргументы канала и валидация путей), `rapidocr_protocol_test.dart`.
+- **CI и релиз.** push `dba471b` → run
+  [52364974957](https://github.com/thodstein/omniforge/actions/runs/52364974957) — success за 12m14s (guards 39 с,
+  Flutter 3m40s: `No issues found`, 1225 passed / 95 skipped, Windows 5m13s, Android 9m48s с AAB и JVM-тестами,
+  publish 2m1s) → `auto-latest` **build 18**: universal APK 240 356 029 Б, arm64 104 121 638 Б, armeabi-v7a
+  92 225 436 Б, x86_64 115 311 899 Б, AAB 213 067 099 Б, Windows ZIP 22 672 955 Б, установщик 17 769 013 Б,
+  `SHA256SUMS.txt` 673 Б.
 - **Ограничения после четвёртого прохода.** Пользовательская модель должна быть совместима с PP-OCR rec
   (вход/выход CTC и словарь); очередь без Isolate-пула; `pdf.extract` images/attachments на Android; AAB не
   используется автообновлением; `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult;
