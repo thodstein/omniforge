@@ -6,7 +6,7 @@ import 'package:omniforge/core/jobs/job_queue.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/integration/api/api_config.dart';
-import 'package:omniforge/integration/api/api_tls.dart';
+import 'package:omniforge/core/security/api_tls.dart';
 import 'package:omniforge/integration/api/local_api_server.dart';
 import 'package:omniforge/integration/cli/omniforge_cli.dart';
 import 'package:path/path.dart' as p;

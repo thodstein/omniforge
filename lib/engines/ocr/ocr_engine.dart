@@ -17,6 +17,9 @@ enum OcrLanguage {
   /// Смешанный русско-английский документ: кириллическая модель распознавания
   /// + пост-нормализация омоглифов.
   mixed,
+
+  /// Пользовательская ONNX-модель распознавания (PP-OCR rec) и словарь TXT.
+  custom,
 }
 
 /// Параметры распознавания изображения.
@@ -31,10 +34,20 @@ class OcrOptions {
     this.boxThresh = 0.3,
     this.unClipRatio = 1.6,
     this.timeout = const Duration(seconds: 30),
+    this.customModelPath,
+    this.customKeysPath,
   });
 
   /// Языковой профиль (выбор rec-модели и нормализации).
   final OcrLanguage language;
+
+  /// Путь к пользовательской ONNX-модели распознавания (для
+  /// [OcrLanguage.custom]).
+  final String? customModelPath;
+
+  /// Путь к словарю символов пользовательской модели (TXT, для
+  /// [OcrLanguage.custom]).
+  final String? customKeysPath;
 
   /// Максимальная длина стороны изображения для детектора (по умолчанию 2048,
   /// чтобы не резать A4 300 dpi; для плотных таблиц можно 4096).
@@ -81,6 +94,8 @@ class OcrOptions {
     double? boxThresh,
     double? unClipRatio,
     Duration? timeout,
+    String? customModelPath,
+    String? customKeysPath,
   }) {
     return OcrOptions(
       language: language ?? this.language,
@@ -92,6 +107,8 @@ class OcrOptions {
       boxThresh: boxThresh ?? this.boxThresh,
       unClipRatio: unClipRatio ?? this.unClipRatio,
       timeout: timeout ?? this.timeout,
+      customModelPath: customModelPath ?? this.customModelPath,
+      customKeysPath: customKeysPath ?? this.customKeysPath,
     );
   }
 
@@ -132,6 +149,15 @@ class OcrOptions {
       throw const EngineException(
         'Недопустимый параметр timeout: ожидается положительная длительность.',
       );
+    }
+    if (language == OcrLanguage.custom) {
+      final model = customModelPath?.trim() ?? '';
+      final keys = customKeysPath?.trim() ?? '';
+      if (model.isEmpty || keys.isEmpty) {
+        throw const EngineException(
+          'Для пользовательской OCR-модели укажите ONNX-модель и словарь TXT.',
+        );
+      }
     }
   }
 }

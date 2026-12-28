@@ -54,6 +54,8 @@ class FakeOcrEngine implements OcrEngine {
       'maxSideLen': options.maxSideLen,
       'doAngle': options.doAngle,
       'numThread': options.numThread,
+      'customModel': options.customModelPath,
+      'customKeys': options.customKeysPath,
     });
     cancel?.throwIfCancelled();
     onProgress?.call(0.4, 'Тестовый OCR');

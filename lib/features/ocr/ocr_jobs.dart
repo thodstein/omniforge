@@ -101,8 +101,10 @@ OcrLanguage _parseLanguage(String? raw) {
     '' || 'mixed' || 'ru+en' => OcrLanguage.mixed,
     'cyrillic' || 'ru' || 'rus' => OcrLanguage.cyrillic,
     'english' || 'en' || 'lat' => OcrLanguage.english,
+    'custom' => OcrLanguage.custom,
     _ => throw EngineException(
-      'Неизвестный язык OCR «$raw» (допустимо: mixed, cyrillic, english).',
+      'Неизвестный язык OCR «$raw» '
+      '(допустимо: mixed, cyrillic, english, custom).',
     ),
   };
 }
@@ -111,12 +113,14 @@ String _languageCode(OcrLanguage language) => switch (language) {
   OcrLanguage.cyrillic => 'cyrillic',
   OcrLanguage.english => 'english',
   OcrLanguage.mixed => 'mixed',
+  OcrLanguage.custom => 'custom',
 };
 
 String _languageName(OcrLanguage language) => switch (language) {
   OcrLanguage.cyrillic => 'ru',
   OcrLanguage.english => 'en',
   OcrLanguage.mixed => 'ru,en',
+  OcrLanguage.custom => 'custom',
 };
 
 OcrOptions _readOcrOptions(JobRunContext context, OcrLanguage language) {
@@ -142,6 +146,8 @@ OcrOptions _readOcrOptions(JobRunContext context, OcrLanguage language) {
     numThread: numThread,
     doAngle: context.boolOption('doAngle'),
     timeout: Duration(seconds: timeoutSeconds),
+    customModelPath: context.stringOption('customModel'),
+    customKeysPath: context.stringOption('customKeys'),
   );
   options.validate();
   return options;

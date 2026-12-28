@@ -145,6 +145,7 @@ class AndroidOcrEngine implements OcrEngine {
   OcrScriptMode _scriptMode(OcrLanguage language) => switch (language) {
     OcrLanguage.english => OcrScriptMode.latin,
     OcrLanguage.cyrillic || OcrLanguage.mixed => OcrScriptMode.cyrillic,
+    OcrLanguage.custom => OcrScriptMode.auto,
   };
 
   List<OcrPoint> _parseBox(dynamic raw) {
@@ -203,11 +204,18 @@ class AndroidOcrEngine implements OcrEngine {
     }
     cancel?.throwIfCancelled();
     onProgress?.call(0.1, 'Подготовка OCR');
+    final languageArg = switch (options.language) {
+      OcrLanguage.english => 'english',
+      OcrLanguage.custom => 'custom',
+      OcrLanguage.cyrillic || OcrLanguage.mixed => 'cyrillic',
+    };
     final rawJson = await _call<String>('recognize', <String, Object?>{
       'path': image.path,
-      'language': options.language == OcrLanguage.english
-          ? 'english'
-          : 'cyrillic',
+      'language': languageArg,
+      if (options.language == OcrLanguage.custom) ...<String, Object?>{
+        'customModel': options.customModelPath,
+        'customKeys': options.customKeysPath,
+      },
       'maxSideLen': options.maxSideLen,
       'numThread': ?threads,
       'doAngle': options.doAngle,

@@ -207,6 +207,35 @@ void main() {
     );
 
     test(
+      'пользовательская ONNX-модель и словарь (custom) работают через staging',
+      () async {
+        final customModel = File(
+          p.join(paths.modelsDir.path, RapidOcrProtocol.cyrillicRecModel),
+        );
+        final customKeys = File(
+          p.join(paths.modelsDir.path, RapidOcrProtocol.cyrillicKeys),
+        );
+        final result = await engine.recognizeImage(
+          mixedFixture,
+          options: OcrOptions(
+            language: OcrLanguage.custom,
+            customModelPath: customModel.path,
+            customKeysPath: customKeys.path,
+          ),
+        );
+        expect(result.blocks, isNotEmpty);
+        final text = orderedPageText(result);
+        expect(text.toLowerCase(), contains('привет'));
+        expect(engine.activeProcessId, isNot(equals(0)));
+        // После dispose временные каталоги custom-модели удаляются.
+        await engine.dispose();
+        expect(engine.activeProcessId, isNull);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+      skip: ocrAvailable ? false : ocrSkipReason,
+    );
+
+    test(
       'распознаёт реквизиты: ИНН и сумма после нормализации',
       () async {
         final result = await engine.recognizeImage(

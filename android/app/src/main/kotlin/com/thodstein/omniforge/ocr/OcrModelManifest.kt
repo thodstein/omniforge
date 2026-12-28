@@ -12,6 +12,7 @@ enum class OcrLanguage(
 ) {
     CYRILLIC("cyrillic", "cyrillic"),
     ENGLISH("english", "en"),
+    CUSTOM("custom", "custom"),
     ;
 
     companion object {

@@ -64,10 +64,10 @@ class LanDropSession {
   final DateTime expiresAt;
   final int maxDownloads;
 
-  /// Адреса скачивания `http://<ip>:<port>/d/<token>`.
+  /// Адреса скачивания `http(s)://<ip>:<port>/d/<token>`.
   final List<String> urls;
 
-  /// Адрес landing-страницы со списком файлов `http://<ip>:<port>/s/<token>`.
+  /// Адрес landing-страницы со списком файлов `http(s)://<ip>:<port>/s/<token>`.
   final String landingUrl;
 
   final List<LanDropFile> _files;
@@ -129,17 +129,23 @@ class LanDropSession {
   }
 }
 
-/// Локальный одноразовый HTTP-сервер для Instant LAN Drop.
+/// Загрузчик TLS-контекста для LAN Drop (`null` — обычный HTTP).
+typedef LanDropTlsContextLoader = Future<SecurityContext?> Function();
+
+/// Локальный одноразовый сервер для Instant LAN Drop (HTTP или HTTPS).
 ///
 /// Сервер поднимается лениво при первом [shareFiles], слушает LAN-интерфейс
 /// (по умолчанию `0.0.0.0`) и отдаёт только файлы зарегистрированных сессий
-/// по секретному токену. Внешние сети и облака не используются.
+/// по секретному токену. Внешние сети и облака не используются. Если задан
+/// [tlsContextLoader] и он вернул контекст, сервер работает по HTTPS (тот же
+/// самоподписанный сертификат, что и локальный API).
 class LanDropService {
   LanDropService({
     this.port = 0,
     InternetAddress? bindAddress,
     this.defaultTtl = const Duration(minutes: 10),
     this.defaultMaxDownloads = 1,
+    this.tlsContextLoader,
     DateTime Function()? clock,
   }) : bindAddress = bindAddress ?? InternetAddress.anyIPv4,
        _clock = clock ?? DateTime.now;
@@ -154,12 +160,15 @@ class LanDropService {
   final InternetAddress bindAddress;
   final Duration defaultTtl;
   final int defaultMaxDownloads;
+  final LanDropTlsContextLoader? tlsContextLoader;
   final DateTime Function() _clock;
 
   HttpServer? _server;
   StreamSubscription<HttpRequest>? _serverSubscription;
   Future<HttpServer>? _startFuture;
   int _epoch = 0;
+  bool _serverUsesTls = false;
+  bool _tlsDirty = false;
   final Map<String, LanDropSession> _sessions = <String, LanDropSession>{};
   final Map<String, Timer> _cleanupTimers = <String, Timer>{};
   final Random _random = Random.secure();
@@ -169,6 +178,16 @@ class LanDropService {
 
   /// Фактический порт прослушивания (после запуска).
   int? get boundPort => _server?.port;
+
+  /// Работает ли текущий сервер LAN Drop по HTTPS.
+  bool get isTls => _serverUsesTls;
+
+  /// Помечает TLS-конфигурацию изменённой: следующий [shareFiles] перезапустит
+  /// сервер с актуальным сертификатом (например, после включения HTTPS API или
+  /// перегенерации сертификата).
+  void invalidateTls() {
+    _tlsDirty = true;
+  }
 
   /// Активные и недавно истёкшие сессии.
   List<LanDropSession> get sessions =>
@@ -245,6 +264,7 @@ class LanDropService {
     }
     final hosts = await _resolveHosts();
     final actualPort = server.port;
+    final scheme = _serverUsesTls ? 'https' : 'http';
     final token = _generateToken(32);
     final id = _generateToken(12);
     final createdAt = _clock();
@@ -255,9 +275,9 @@ class LanDropService {
               ? fileInfos.first.name
               : 'Файлы OmniForge (${fileInfos.length})');
     final urls = <String>[
-      for (final host in hosts) 'http://$host:$actualPort/d/$token',
+      for (final host in hosts) '$scheme://$host:$actualPort/d/$token',
     ];
-    final landingUrl = 'http://${hosts.first}:$actualPort/s/$token';
+    final landingUrl = '$scheme://${hosts.first}:$actualPort/s/$token';
 
     final session = LanDropSession._(
       id,
@@ -307,6 +327,7 @@ class LanDropService {
     _serverSubscription = null;
     final server = _server;
     _server = null;
+    _serverUsesTls = false;
     for (final timer in _cleanupTimers.values) {
       timer.cancel();
     }
@@ -359,12 +380,33 @@ class LanDropService {
     }
   }
 
+  Future<SecurityContext?> _resolveTlsContext() async {
+    final loader = tlsContextLoader;
+    if (loader == null) return null;
+    try {
+      return await loader();
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось загрузить TLS-контекст LAN Drop: ${error.runtimeType}',
+      );
+      return null;
+    }
+  }
+
   Future<HttpServer> _ensureStarted() async {
+    final tlsContext = await _resolveTlsContext();
     final existing = _server;
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (!_tlsDirty && _serverUsesTls == (tlsContext != null)) {
+        return existing;
+      }
+      await stop();
+    }
+    _tlsDirty = false;
     final pending = _startFuture;
     if (pending != null) return pending;
-    final future = _startServer();
+    final future = _startServer(tlsContext);
     _startFuture = future;
     try {
       return await future;
@@ -375,11 +417,15 @@ class LanDropService {
     }
   }
 
-  Future<HttpServer> _startServer() async {
+  Future<HttpServer> _startServer(SecurityContext? tlsContext) async {
     final epoch = _epoch;
     final HttpServer server;
     try {
-      server = await HttpServer.bind(bindAddress, port);
+      if (tlsContext != null) {
+        server = await HttpServer.bindSecure(bindAddress, port, tlsContext);
+      } else {
+        server = await HttpServer.bind(bindAddress, port);
+      }
     } on SocketException catch (error) {
       throw LanDropException(
         'Не удалось запустить локальный сервер LAN Drop: '
@@ -401,6 +447,7 @@ class LanDropService {
       throw const LanDropException('Сервер LAN Drop остановлен.');
     }
     _server = server;
+    _serverUsesTls = tlsContext != null;
     _serverSubscription = server.listen(
       _onRequest,
       onError: (Object error) {
@@ -410,7 +457,11 @@ class LanDropService {
         );
       },
     );
-    AppLogger.info(_logTag, 'Сервер LAN Drop запущен на порту ${server.port}');
+    AppLogger.info(
+      _logTag,
+      'Сервер LAN Drop запущен на порту ${server.port} '
+      '(${tlsContext != null ? 'HTTPS' : 'HTTP'})',
+    );
     return server;
   }
 

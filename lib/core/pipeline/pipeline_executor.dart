@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -413,6 +414,36 @@ class _PipelineRun {
     );
   }
 
+  /// Пошаговая пауза: если очередь на паузе, конвейер ждёт между узлами
+  /// (текущий запущенный процесс не прерывается), пока пауза не снята или
+  /// задание не отменено.
+  Future<void> _waitIfQueuePaused() async {
+    if (!queue.isPaused) return;
+    log('info', 'Очередь на паузе: ожидание перед следующим шагом конвейера.');
+    final resumed = Completer<void>();
+    void onQueueChanged() {
+      if (!queue.isPaused && !resumed.isCompleted) {
+        resumed.complete();
+      }
+    }
+
+    queue.addListener(onQueueChanged);
+    try {
+      if (queue.isPaused) {
+        await Future.any<void>(<Future<void>>[
+          resumed.future,
+          token.whenCancelled,
+        ]);
+      }
+    } finally {
+      queue.removeListener(onQueueChanged);
+    }
+    token.throwIfCancelled();
+    if (!queue.isPaused) {
+      log('info', 'Пауза очереди снята: конвейер продолжает выполнение.');
+    }
+  }
+
   Future<_InputRunResult> _runInput(String inputPath, int inputIndex) async {
     final nodeOutputs = <String, List<_RunFile>>{};
     final conditionTrue = <String, List<_RunFile>>{};
@@ -423,6 +454,8 @@ class _PipelineRun {
     var entered = false;
     final totalSteps = inputs.length * ordered.length;
     for (var nodeIndex = 0; nodeIndex < ordered.length; nodeIndex++) {
+      token.throwIfCancelled();
+      await _waitIfQueuePaused();
       token.throwIfCancelled();
       final node = ordered[nodeIndex];
       final spec = PipelineCatalog.operationById(node.operation);

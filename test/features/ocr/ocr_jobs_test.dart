@@ -530,6 +530,39 @@ void main() {
   );
 
   test(
+    'ocr.recognize: пользовательская модель передаёт customModel/customKeys',
+    () async {
+      final source = await copyFixture(
+        p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+        name: 'custom.png',
+      );
+      final job = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'language': 'custom',
+        'customModel': '/data/custom_rec.onnx',
+        'customKeys': '/data/custom_keys.txt',
+      });
+      expect(_metrics(job)['language'], 'custom');
+      final call = ocr.calls.single;
+      expect(call['language'], 'custom');
+      expect(call['customModel'], '/data/custom_rec.onnx');
+      expect(call['customKeys'], '/data/custom_keys.txt');
+      final sidecarPath = _outputs(job)
+          .firstWhere((path) => path.endsWith('.omniforge.json'));
+      final sidecar = jsonDecode(File(sidecarPath).readAsStringSync()) as Map;
+      expect((sidecar['ocr'] as Map)['languages'], <String>['custom']);
+
+      final missing = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'language': 'custom',
+      }, expectDone: false);
+      expect(missing.status, JobStatus.failed);
+      expect(missing.error ?? '', contains('пользовательской OCR-модели'));
+      expect(ocr.calls, hasLength(1));
+    },
+  );
+
+  test(
     'валидация входа: отсутствующий файл, формат, maxSideLen, DPI',
     () async {
       final missing = await runJob('ocr.recognize', <String, Object?>{

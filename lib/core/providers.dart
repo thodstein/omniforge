@@ -37,6 +37,7 @@ import 'app_config.dart';
 import 'app_version.dart';
 import 'jobs/job_queue.dart';
 import 'process/temp_file_manager.dart';
+import 'security/api_tls.dart';
 import 'security/auth_service.dart';
 import 'security/secure_cards_service.dart';
 import 'storage/app_database.dart';
@@ -233,8 +234,23 @@ final androidContentProviderBridgeProvider =
     });
 
 /// Instant LAN Drop: одноразовая локальная раздача файлов по QR/ссылке.
+/// Использует тот же самоподписанный TLS-сертификат, что и локальный API,
+/// когда в настройках включён HTTPS.
 final lanDropServiceProvider = Provider<LanDropService>((ref) {
-  final service = LanDropService();
+  final service = LanDropService(
+    tlsContextLoader: () async {
+      final database = await ref.read(databaseProvider.future);
+      final enabled =
+          (await database.getSetting(ApiTlsKeys.enabledSetting)) == 'true';
+      if (!enabled) return null;
+      final raw = await ref
+          .read(keyStoreProvider)
+          .read(ApiTlsKeys.certificateKey);
+      final certificate = ApiTlsCertificate.fromStorageJson(raw);
+      if (certificate == null || certificate.isExpired) return null;
+      return certificate.toServerContext();
+    },
+  );
   ref.onDispose(service.dispose);
   return service;
 });

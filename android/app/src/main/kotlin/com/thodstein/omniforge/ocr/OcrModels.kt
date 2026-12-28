@@ -272,6 +272,33 @@ class OcrModelStore(
         if (cached != null) return cached
         val file = ensureLocalFile(name, cancel)
         checkOcrCancel(cancel)
+        val result = parseDictionaryLines(file, name, cancel)
+        dictionaryCache[name] = result
+        return result
+    }
+
+    /** Читает пользовательский словарь OCR (TXT, UTF-8) без копирования в assets-store. */
+    fun loadDictionaryFile(
+        file: File,
+        cancel: AtomicBoolean?,
+    ): List<String> {
+        checkOcrCancel(cancel)
+        if (!file.isFile || file.length() <= 0L) {
+            throw OcrModelsMissingException("Файл словаря OCR не найден или пуст: ${file.name}")
+        }
+        val key = "file:${file.absolutePath}"
+        dictionaryCache[key]?.let { return it }
+        val result = parseDictionaryLines(file, file.name, cancel)
+        dictionaryCache[key] = result
+        return result
+    }
+
+    private fun parseDictionaryLines(
+        file: File,
+        name: String,
+        cancel: AtomicBoolean?,
+    ): List<String> {
+        checkOcrCancel(cancel)
         val lines =
             try {
                 file.readLines(Charsets.UTF_8).map { it.trimEnd('\r') }.toMutableList()
@@ -287,9 +314,7 @@ class OcrModelStore(
         if (lines.isEmpty()) {
             throw OcrEngineException("Словарь OCR $name пуст")
         }
-        val result = lines.toList()
-        dictionaryCache[name] = result
-        return result
+        return lines.toList()
     }
 
     private fun isValidModelName(name: String): Boolean =
@@ -357,6 +382,8 @@ class OcrEngine(
     private var clsThreads = -1
     private val recSessions = HashMap<OcrLanguage, OrtSession>()
     private val recThreads = HashMap<OcrLanguage, Int>()
+    private val customRecSessions = HashMap<String, OrtSession>()
+    private val customRecThreads = HashMap<String, Int>()
     private var closed = false
 
     init {
@@ -435,6 +462,19 @@ class OcrEngine(
     ): OrtSession {
         if (closed) throw OcrEngineException("OCR-движок остановлен")
         checkOcrCancel(cancel)
+        if (language == OcrLanguage.CUSTOM) {
+            val key = file.absolutePath
+            val existing = customRecSessions[key]
+            if (existing != null && customRecThreads[key] == threads) return existing
+            val created = createSession(file, threads)
+            if (existing != null && existing !== created) {
+                closeQuietly(existing, "пользовательского распознавателя")
+            }
+            customRecSessions[key] = created
+            customRecThreads[key] = threads
+            checkOcrCancel(cancel)
+            return created
+        }
         val existing = recSessions[language]
         if (existing != null && recThreads[language] == threads) return existing
         val created = createSession(file, threads)
@@ -504,6 +544,11 @@ class OcrEngine(
         }
         recSessions.clear()
         recThreads.clear()
+        for ((key, session) in customRecSessions) {
+            closeQuietly(session, "пользовательского распознавателя $key")
+        }
+        customRecSessions.clear()
+        customRecThreads.clear()
         val detector = detSession
         detSession = null
         detThreads = -1

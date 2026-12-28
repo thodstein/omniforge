@@ -156,6 +156,60 @@ void main() {
   });
 
   test(
+    'recognize: пользовательская модель передаёт customModel/customKeys',
+    () async {
+      final image = await sampleImage('custom.png');
+      handlers['recognize'] = (call) async {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        expect(args['language'], 'custom');
+        expect(args['customModel'], '/data/custom_rec.onnx');
+        expect(args['customKeys'], '/data/custom_keys.txt');
+        return jsonEncode(<String, Object?>{
+          'code': 100,
+          'width': 100,
+          'height': 50,
+          'durationMs': 10,
+          'blocks': <Map<String, Object?>>[
+            <String, Object?>{
+              'text': 'Custom 123',
+              'score': 0.9,
+              'box': <List<double>>[
+                <double>[1, 1],
+                <double>[20, 1],
+                <double>[20, 10],
+                <double>[1, 10],
+              ],
+            },
+          ],
+        });
+      };
+      final result = await engine.recognizeImage(
+        image,
+        options: const OcrOptions(
+          language: OcrLanguage.custom,
+          customModelPath: '/data/custom_rec.onnx',
+          customKeysPath: '/data/custom_keys.txt',
+        ),
+      );
+      expect(result.blocks.single.text, 'Custom 123');
+
+      await expectLater(
+        engine.recognizeImage(
+          image,
+          options: const OcrOptions(language: OcrLanguage.custom),
+        ),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('пользовательской OCR-модели'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
     'recognize: english-профиль, пустой результат (101) и min maxSideLen',
     () async {
       final image = await sampleImage('scan.jpg');

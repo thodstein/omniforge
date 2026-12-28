@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omniforge/core/security/api_tls.dart';
 import 'package:omniforge/integration/lan_drop/lan_drop_service.dart';
 import 'package:path/path.dart' as p;
 
@@ -407,4 +408,56 @@ void main() {
     expect((await _request(first.urls.first)).statusCode, 200);
     expect((await _request(second.urls.first)).statusCode, 200);
   });
+
+  test(
+    'HTTPS: TLS-контекст, https-ссылки, скачивание и переключение',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'omniforge_lan_drop_tls_test_',
+      );
+      final cert = await generateApiTlsCertificate();
+      var tlsEnabled = true;
+      final service = LanDropService(
+        bindAddress: InternetAddress.loopbackIPv4,
+        tlsContextLoader: () async =>
+            tlsEnabled ? cert.toServerContext() : null,
+      );
+      addTearDown(() async {
+        await service.dispose();
+        if (await temp.exists()) await temp.delete(recursive: true);
+      });
+
+      final content = utf8.encode('Секретный файл по HTTPS\n');
+      final file = File(p.join(temp.path, 'secret.txt'));
+      await file.writeAsBytes(content, flush: true);
+
+      final session = await service.shareFiles([file], maxDownloads: 1);
+      expect(service.isTls, isTrue);
+      expect(session.urls, hasLength(1));
+      expect(session.urls.single, startsWith('https://127.0.0.1:'));
+      expect(session.landingUrl, startsWith('https://127.0.0.1:'));
+      final trusted = HttpClient(context: cert.toClientTrustContext())
+        ..connectionTimeout = const Duration(seconds: 5);
+      try {
+        final request = await trusted.getUrl(Uri.parse(session.urls.single));
+        final response = await request.close();
+        expect(response.statusCode, 200);
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response) {
+          builder.add(chunk);
+        }
+        expect(builder.takeBytes(), content);
+      } finally {
+        trusted.close(force: true);
+      }
+
+      // Переключение на HTTP по invalidation (например, отключение HTTPS API).
+      tlsEnabled = false;
+      service.invalidateTls();
+      final plain = await service.shareFiles([file], maxDownloads: 1);
+      expect(service.isTls, isFalse);
+      expect(plain.urls.single, startsWith('http://127.0.0.1:'));
+      expect((await _request(plain.urls.single)).statusCode, 200);
+    },
+  );
 }

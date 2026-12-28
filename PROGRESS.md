@@ -1329,3 +1329,53 @@ Version metadata 5 с; Guards 29 с; Flutter analyze & tests 4m09s (`No issues f
   Isolate-пула; `images`/`attachments` в `pdf.extract` только Windows; AAB не используется автообновлением.
 - `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult; унаследованные ограничения
   движков (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.) без изменений.
+
+## Четвёртый проход /max (2026-12-29): LAN Drop TLS, пауза конвейера и свои ONNX-модели OCR
+
+**Что сделано**
+
+- **TLS для Instant LAN Drop (закрыто ограничение «LAN Drop остаётся HTTP»).** `ApiTlsCertificate`/`ApiTlsKeys`
+  перенесены в `lib/core/security/api_tls.dart`; `LanDropService(tlsContextLoader:)` при включённом HTTPS API
+  поднимает `HttpServer.bindSecure` и выдаёт `https://`-ссылки/QR (тот же самоподписанный сертификат), иначе HTTP;
+  `invalidateTls()` вызывается при переключении/перегенерации сертификата и перезапускает LAN Drop при следующем
+  share. Провайдер `lanDropServiceProvider` читает настройку и KeyStore-сертификат; тест проверяет HTTPS handshake,
+  доверие и переключение на HTTP.
+- **Пошаговая пауза конвейера + UI очереди (закрыто «очередь без пошаговой паузы»).**
+  `PipelineExecutor._waitIfQueuePaused()` перед каждым узлом ждёт снятия `JobQueueService.isPaused` через listener
+  и `CancellationToken.whenCancelled` (текущий процесс не прерывается, отмена на паузе бросает
+  `CancelledException`). В `JobsScreen` добавлена кнопка «Пауза очереди» / «Продолжить очередь»
+  (`jobs-pause-queue-button`), не инициализирующая очередь до нажатия. Тесты: `pipeline_executor_test.dart`
+  (пауза между шагами, отмена на паузе), `jobs_stats_test.dart` (UI).
+- **Пользовательские ONNX-модели OCR (закрыто «кастомные ONNX-модели OCR через UI не подключаются»).**
+  `OcrLanguage.custom` + `OcrOptions.customModelPath/customKeysPath`; UI OCR-студии позволяет выбрать `.onnx`
+  (PP-OCR rec, ≤512 МБ) и `.txt`-словарь (≤10 МБ), файлы атомарно копируются в `appData/custom_ocr/` (исходники не
+  меняются), job input получает `customModel`/`customKeys`. Windows `WindowsOcrEngine` делает staging-каталог
+  (`det.onnx`/`cls.onnx` из models + `rec.onnx`/`keys.txt` пользователя, переиспользование по mtime/size, отдельная
+  `RapidOcrSession`, очистка в `dispose`); проверено реальным распознаванием с cyrillic-моделью как custom.
+  Android: `OcrLanguage.CUSTOM`, `OcrOptions.custom*`, `OcrController` валидирует аргументы, `OcrPipeline`
+  использует пользовательские rec/словарь с базовыми det/cls, `OcrModelStore.loadDictionaryFile` читает TXT без
+  копирования в assets-store, `OcrEngine.recSession` кеширует custom-сессии по пути и закрывает их в `close()`.
+  Модель должна быть совместима с PP-OCR rec (CTC-выход/словарь).
+
+**Проверки (локально, 2026-12-29)**
+
+| Проверка                      | Команда/охват                                                                          | Результат                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                                     | PASS: 336 файлов, 0 изменений; **No issues found**                                              |
+| Core + security               | `flutter test --no-pub -j 1 test/core test/security`                                   | PASS: **585** тестов (включая паузу конвейера, отмену на паузе, l10n)                           |
+| Features + integration        | `flutter test --no-pub -j 1 test/features test/integration`                            | PASS: **291** тест (OCR custom в job, LAN Drop HTTPS, TLS API, webhooks, app bootstrap)         |
+| Engines                       | `flutter test --no-pub -j 1 test/engines`                                              | PASS: **269** тестов (включая реальный Windows custom OCR через staging)                        |
+| Widget + platform             | `test/widget/{jobs_stats,ocr_tools,api_settings,app,profile_section}`; `test/platform` | PASS: **120** тестов (кнопка паузы очереди, OCR-студия, HTTPS API, app, platform)               |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub -j 1 test/stress/stress_test.dart`                              | PASS: 2/2 (10 000 файлов; PDF 1200 стр.)                                                        |
+| Kotlin compile + JVM          | `gradlew :app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1`             | PASS: `BUILD SUCCESSFUL in 14m 18s` (новый custom-OCR код Android компилируется, тесты зелёные) |
+| Windows release               | `flutter build windows --release`                                                      | PASS: `omniforge.exe` 224 256 Б                                                                 |
+
+**Ограничения после четвёртого прохода (честно)**
+
+- Пользовательская OCR-модель должна быть совместима с PP-OCR rec (вход/выход CTC и формат словаря);
+  Android-реализация custom-модели проверена компиляцией/каналом-моком и JVM-тестами, реальный инференс
+  пользовательской модели на устройстве/эмуляторе не запускался.
+- Очередь без Isolate-пула; `images`/`attachments` в `pdf.extract` только Windows; AAB не используется
+  автообновлением; `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult.
+- Физическое Android-устройство и интерактивный Windows-трей/меню недоступны; унаследованные ограничения движков
+  (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.) без изменений.

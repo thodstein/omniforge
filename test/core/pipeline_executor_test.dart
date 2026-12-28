@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -978,6 +979,97 @@ void main() {
     expect(capturedInput!['inputs'], <String>[source.path]);
     expect(capturedInput!['source'], source.path);
     expect(capturedInput!.containsKey('volumeMb'), isFalse);
+    expectWorkspaceCleaned();
+  });
+
+  test('пауза очереди приостанавливает конвейер между шагами', () async {
+    var calls = 0;
+    final firstDone = Completer<void>();
+    queue.registerHandler('image.stripMetadata', (context) async {
+      calls++;
+      if (calls == 1) {
+        queue.pause();
+        firstDone.complete();
+      }
+      final source = File(context.sourcePath!);
+      final outDir = context.stringOption('outputDir')!;
+      final target = File(
+        p.join(outDir, '${p.basenameWithoutExtension(source.path)}.$calls.txt'),
+      );
+      await target.parent.create(recursive: true);
+      await target.writeAsString(await source.readAsString(), flush: true);
+      return JobOutcome(outputs: <String>[target.path]);
+    });
+    final source = await writeInput('pause.txt', 'data');
+    final graph = PipelineGraph(
+      nodes: <PipelineNode>[
+        node('in', 'input', 'input.files'),
+        node('t1', 'transform', 'image.stripMetadata'),
+        node('t2', 'transform', 'image.stripMetadata'),
+        node('out', 'output', 'output.save'),
+      ],
+      edges: const <PipelineEdge>[
+        PipelineEdge(from: 'in', to: 't1'),
+        PipelineEdge(from: 't1', to: 't2'),
+        PipelineEdge(from: 't2', to: 'out'),
+      ],
+    );
+    final logs = <(String, String)>[];
+    final future = const PipelineExecutor().execute(
+      graph: graph,
+      inputs: <String>[source.path],
+      outputDir: outputDir.path,
+      workRoot: workRoot,
+      queue: queue,
+      onLog: (level, message) => logs.add((level, message)),
+    );
+    await firstDone.future;
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(queue.isPaused, isTrue);
+    expect(calls, 1, reason: 'следующий шаг не должен начаться на паузе');
+    queue.resume();
+    final result = await future;
+    expect(calls, 2);
+    expect(result.outputs, hasLength(1));
+    expect(logs.any((item) => item.$2.contains('Очередь на паузе')), isTrue);
+    expect(logs.any((item) => item.$2.contains('Пауза очереди снята')), isTrue);
+    expectWorkspaceCleaned();
+  });
+
+  test('отмена во время паузы очереди завершает конвейер', () async {
+    var calls = 0;
+    queue.registerHandler('image.stripMetadata', (context) async {
+      calls++;
+      return const JobOutcome();
+    });
+    final source = await writeInput('cancel.txt', 'data');
+    final graph = PipelineGraph(
+      nodes: <PipelineNode>[
+        node('in', 'input', 'input.files'),
+        node('t', 'transform', 'image.stripMetadata'),
+        node('out', 'output', 'output.save'),
+      ],
+      edges: const <PipelineEdge>[
+        PipelineEdge(from: 'in', to: 't'),
+        PipelineEdge(from: 't', to: 'out'),
+      ],
+    );
+    queue.pause();
+    final token = CancellationToken();
+    final future = const PipelineExecutor().execute(
+      graph: graph,
+      inputs: <String>[source.path],
+      outputDir: outputDir.path,
+      workRoot: workRoot,
+      queue: queue,
+      cancel: token,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(calls, 0);
+    token.cancel('Остановлено на паузе');
+    await expectLater(future, throwsA(isA<CancelledException>()));
+    queue.resume();
+    expect(calls, 0);
     expectWorkspaceCleaned();
   });
 

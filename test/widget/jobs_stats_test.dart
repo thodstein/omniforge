@@ -404,4 +404,36 @@ void main() {
       expect(find.text('Готово'), findsOneWidget);
     },
   );
+
+  testWidgets('Очередь: кнопка паузы и возобновления в JobsScreen', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(800, 900));
+    final h = (await tester.runAsync(_JobsHarness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+    await tester.pumpWidget(h.app(const JobsScreen()));
+    await _waitFor(
+      tester,
+      () => find
+          .byKey(const ValueKey<String>('jobs-pause-queue-button'))
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Кнопка паузы очереди не появилась',
+    );
+    expect(find.text('Пауза очереди'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('jobs-pause-queue-button')),
+    );
+    await tester.pump();
+    expect(h.queue.isPaused, isTrue);
+    expect(find.text('Продолжить очередь'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('jobs-pause-queue-button')),
+    );
+    await tester.pump();
+    expect(h.queue.isPaused, isFalse);
+    expect(find.text('Пауза очереди'), findsOneWidget);
+  });
 }

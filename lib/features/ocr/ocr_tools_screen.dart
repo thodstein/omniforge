@@ -137,6 +137,9 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
 
   OcrToolMode _mode = OcrToolMode.recognize;
   OcrLanguage _language = OcrLanguage.mixed;
+  String? _customModelPath;
+  String? _customKeysPath;
+  bool _customPicking = false;
   bool _doAngle = false;
   bool _preprocess = false;
   bool _extractRequisites = true;
@@ -331,6 +334,10 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
       maxSideLen: settings.maxSideLen,
       doAngle: _doAngle,
       timeout: const Duration(seconds: 60),
+      customModelPath: _language == OcrLanguage.custom
+          ? _customModelPath
+          : null,
+      customKeysPath: _language == OcrLanguage.custom ? _customKeysPath : null,
     );
   }
 
@@ -338,12 +345,105 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     OcrLanguage.cyrillic => 'cyrillic',
     OcrLanguage.english => 'english',
     OcrLanguage.mixed => 'mixed',
+    OcrLanguage.custom => 'custom',
   };
+
+  Future<void> _pickCustomOcrFile({required bool model}) async {
+    if (_customPicking) return;
+    final l10n = AppLocalizations.of(context);
+    try {
+      final selected = await FilePicker.pickFiles(
+        dialogTitle: l10n.tr(
+          model ? 'ocr.customPickModel' : 'ocr.customPickKeys',
+        ),
+        type: FileType.custom,
+        allowedExtensions: <String>[model ? 'onnx' : 'txt'],
+      );
+      String? path;
+      for (final file in selected) {
+        final candidate = file.path?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          path = candidate;
+          break;
+        }
+      }
+      if (path == null || !mounted) return;
+      final source = File(path);
+      if (!await source.exists()) {
+        _showSnack(l10n.tr('ocr.customFileMissing'));
+        return;
+      }
+      final stat = await source.stat();
+      final maxMb = model ? 512 : 10;
+      if (stat.size <= 0) {
+        _showSnack(l10n.tr('ocr.customEmptyFile'));
+        return;
+      }
+      if (stat.size > maxMb * 1024 * 1024) {
+        _showSnack(
+          l10n.tr(
+            'ocr.customTooLarge',
+            params: <String, String>{'max': '$maxMb'},
+          ),
+        );
+        return;
+      }
+      setState(() => _customPicking = true);
+      final appPaths = ref.read(appPathsProvider);
+      final dir = Directory(p.join(appPaths.dataDir.path, 'custom_ocr'));
+      await dir.create(recursive: true);
+      final target = File(
+        p.join(dir.path, model ? 'custom_rec.onnx' : 'custom_keys.txt'),
+      );
+      final temp = File(
+        '${target.path}.tmp_${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await source.copy(temp.path);
+        if (await target.exists()) await target.delete();
+        await temp.rename(target.path);
+      } finally {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } on Object catch (error) {
+            AppLogger.debug('ocr', 'Очистка временного файла OCR: $error');
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _customPicking = false;
+        if (model) {
+          _customModelPath = target.path;
+        } else {
+          _customKeysPath = target.path;
+        }
+      });
+      _showSnack(
+        l10n.tr(
+          'ocr.customPicked',
+          params: <String, String>{'name': p.basename(path)},
+        ),
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _customPicking = false);
+      _showSnack(
+        l10n.tr('ocr.pickError', params: <String, String>{'error': '$error'}),
+      );
+    }
+  }
 
   Future<void> _submit() async {
     final l10n = AppLocalizations.of(context);
     if (_files.isEmpty) {
       _showSnack(l10n.tr('ocr.needFiles'));
+      return;
+    }
+    if (_language == OcrLanguage.custom &&
+        (_customModelPath == null || _customKeysPath == null)) {
+      _showSnack(l10n.tr('ocr.customNeedFiles'));
       return;
     }
     final kind = _mode.jobKind;
@@ -369,6 +469,10 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
           'source': path,
           if (_outputDir != null) 'outputDir': _outputDir,
           'language': _languageCode(_language),
+          if (_language == OcrLanguage.custom) ...<String, Object?>{
+            'customModel': _customModelPath,
+            'customKeys': _customKeysPath,
+          },
           'maxSideLen': settings.maxSideLen,
           'doAngle': _doAngle,
           'preprocess': _preprocess,
@@ -1260,6 +1364,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                         OcrLanguage.mixed => 'ocr.lang.mixed',
                         OcrLanguage.cyrillic => 'ocr.lang.cyrillic',
                         OcrLanguage.english => 'ocr.lang.english',
+                        OcrLanguage.custom => 'ocr.lang.custom',
                       }),
                     ),
                   ),
@@ -1270,6 +1375,69 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                       if (value != null) setState(() => _language = value);
                     },
             ),
+            if (_language == OcrLanguage.custom) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      l10n.tr('ocr.customModel'),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _customModelPath == null
+                          ? l10n.tr('ocr.customNotSelected')
+                          : p.basename(_customModelPath!),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 4),
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('ocr-pick-custom-model'),
+                      onPressed: disabled || _customPicking
+                          ? null
+                          : () => _pickCustomOcrFile(model: true),
+                      icon: const Icon(Icons.upload_file_outlined),
+                      label: Text(l10n.tr('ocr.customPickModel')),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.tr('ocr.customKeys'),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _customKeysPath == null
+                          ? l10n.tr('ocr.customNotSelected')
+                          : p.basename(_customKeysPath!),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 4),
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('ocr-pick-custom-keys'),
+                      onPressed: disabled || _customPicking
+                          ? null
+                          : () => _pickCustomOcrFile(model: false),
+                      icon: const Icon(Icons.text_snippet_outlined),
+                      label: Text(l10n.tr('ocr.customPickKeys')),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             LayoutBuilder(
               builder: (context, constraints) {

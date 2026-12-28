@@ -29,6 +29,8 @@ data class OcrOptions(
     val boxThresh: Double = OcrPreprocessMath.DEFAULT_BOX_THRESH,
     val boxScoreThresh: Double = OcrPreprocessMath.DEFAULT_BOX_SCORE_THRESH,
     val unclipRatio: Double = OcrPreprocessMath.DEFAULT_UNCLIP_RATIO,
+    val customModelPath: String? = null,
+    val customKeysPath: String? = null,
 )
 
 /**
@@ -73,26 +75,67 @@ class OcrPipeline(
         checkOcrCancel(cancel)
         validateImagePath(path)
         val manifest = store.manifest
-        val spec = manifest.languageSpec(options.language)
-        val files = store.ensureRequiredFiles(options.language, options.doAngle, cancel)
-        val detFile =
-            files[manifest.detectionModel]
-                ?: throw OcrModelsMissingException("Не найден детектор OCR ${manifest.detectionModel}")
-        val recFile =
-            files[spec.model]
-                ?: throw OcrModelsMissingException("Не найдена модель распознавания ${spec.model}")
-        if (spec.dictionary !in files) {
-            throw OcrModelsMissingException("Не найден словарь распознавания ${spec.dictionary}")
-        }
-        val clsFile =
-            if (options.doAngle) {
-                files[manifest.classifierModel]
-                    ?: throw OcrModelsMissingException(
-                        "Не найден классификатор ориентации ${manifest.classifierModel}",
-                    )
-            } else {
-                null
+        val detFile: File
+        val recFile: File
+        val clsFile: File?
+        val tokens: List<String>
+        if (options.language == OcrLanguage.CUSTOM) {
+            val modelPath = options.customModelPath?.trim().orEmpty()
+            val keysPath = options.customKeysPath?.trim().orEmpty()
+            if (modelPath.isEmpty() || keysPath.isEmpty()) {
+                throw OcrBadArgsException(
+                    "Для пользовательской OCR-модели нужны customModel и customKeys",
+                )
             }
+            recFile = File(modelPath)
+            val keysFile = File(keysPath)
+            if (!recFile.isFile || recFile.length() <= 0L) {
+                throw OcrModelsMissingException(
+                    "Файл пользовательской OCR-модели не найден или пуст: ${recFile.name}",
+                )
+            }
+            if (!keysFile.isFile || keysFile.length() <= 0L) {
+                throw OcrModelsMissingException(
+                    "Файл словаря пользовательской OCR-модели не найден или пуст: ${keysFile.name}",
+                )
+            }
+            detFile = store.ensureLocalFile(manifest.detectionModel, cancel)
+            clsFile =
+                if (options.doAngle) {
+                    store.ensureLocalFile(manifest.classifierModel, cancel)
+                } else {
+                    null
+                }
+            tokens = store.loadDictionaryFile(keysFile, cancel)
+        } else {
+            val spec = manifest.languageSpec(options.language)
+            val files = store.ensureRequiredFiles(options.language, options.doAngle, cancel)
+            detFile =
+                files[manifest.detectionModel]
+                    ?: throw OcrModelsMissingException(
+                        "Не найден детектор OCR ${manifest.detectionModel}",
+                    )
+            recFile =
+                files[spec.model]
+                    ?: throw OcrModelsMissingException(
+                        "Не найдена модель распознавания ${spec.model}",
+                    )
+            if (spec.dictionary !in files) {
+                throw OcrModelsMissingException(
+                    "Не найден словарь распознавания ${spec.dictionary}",
+                )
+            }
+            clsFile =
+                if (options.doAngle) {
+                    files[manifest.classifierModel]
+                        ?: throw OcrModelsMissingException(
+                            "Не найден классификатор ориентации ${manifest.classifierModel}",
+                        )
+                } else {
+                    null
+                }
+            tokens = store.loadDictionary(spec.dictionary, cancel)
+        }
         val decoded = decodeImage(path, cancel)
         try {
             val working = decoded.bitmap
@@ -133,7 +176,6 @@ class OcrPipeline(
                         score = box.score,
                     )
                 }
-            val tokens = store.loadDictionary(spec.dictionary, cancel)
             val workingBlocks =
                 recognizeLines(
                     working = working,

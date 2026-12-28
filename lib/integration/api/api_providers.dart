@@ -13,7 +13,7 @@ import '../../engines/base_engine.dart';
 import '../lan_drop/lan_drop_service.dart';
 import 'api_config.dart';
 import 'api_models.dart';
-import 'api_tls.dart';
+import '../../core/security/api_tls.dart';
 import 'api_tokens.dart';
 import 'local_api_server.dart';
 import 'webhooks.dart';
@@ -34,10 +34,10 @@ abstract final class ApiSettingKeys {
   static const String scopedTokens = 'omniforge.api.scopedTokens';
 
   /// Настройка «шифровать локальный API по HTTPS (самоподписанный сертификат)».
-  static const String tlsEnabled = 'api.tlsEnabled';
+  static const String tlsEnabled = ApiTlsKeys.enabledSetting;
 
   /// Ключ самоподписанного TLS-сертификата и ключа в `KeyStore`.
-  static const String tlsCertificate = 'omniforge.api.tlsCertificate';
+  static const String tlsCertificate = ApiTlsKeys.certificateKey;
 
   static const int defaultPort = 48920;
   static const int minPort = 1024;
@@ -317,6 +317,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
           ApiSettingKeys.tlsEnabled,
           tlsEnabled ? 'true' : 'false',
         );
+        ref.read(lanDropServiceProvider).invalidateTls();
       }
       if (!_active) return;
       final allowedRootsRaw = await database.getSetting(
@@ -677,6 +678,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       ApiSettingKeys.tlsCertificate,
       generated.toStorageJson(),
     );
+    ref.read(lanDropServiceProvider).invalidateTls();
     return generated;
   }
 

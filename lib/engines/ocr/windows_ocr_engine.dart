@@ -40,6 +40,7 @@ class WindowsOcrEngine implements OcrEngine {
   String? _sessionSignature;
   Future<void> _queue = Future<void>.value();
   bool _disposed = false;
+  final Map<String, Directory> _customStagingDirs = <String, Directory>{};
 
   /// Поддерживаемые расширения входных изображений (без точки).
   static const List<String> supportedImageExtensions = <String>[
@@ -156,18 +157,24 @@ class WindowsOcrEngine implements OcrEngine {
     onProgress?.call(0.2, 'Запуск RapidOCR');
     cancel?.throwIfCancelled();
     final stopwatch = Stopwatch()..start();
-    final config = RapidOcrConfig.fromOptions(
-      modelsDir: paths.modelsDir.path,
-      options: options,
-    );
-    final response = await _exclusive(() async {
-      cancel?.throwIfCancelled();
-      if (_disposed) {
-        throw const EngineException('OCR-движок уже освобождён.');
-      }
-      final session = await _obtainSession(config, cancel: cancel);
-      return session.recognize(image, timeout: options.timeout, cancel: cancel);
-    });
+    final response = options.language == OcrLanguage.custom
+        ? await _recognizeWithCustomModels(image, options, cancel: cancel)
+        : await _exclusive(() async {
+            cancel?.throwIfCancelled();
+            if (_disposed) {
+              throw const EngineException('OCR-движок уже освобождён.');
+            }
+            final config = RapidOcrConfig.fromOptions(
+              modelsDir: paths.modelsDir.path,
+              options: options,
+            );
+            final session = await _obtainSession(config, cancel: cancel);
+            return session.recognize(
+              image,
+              timeout: options.timeout,
+              cancel: cancel,
+            );
+          });
     cancel?.throwIfCancelled();
     onProgress?.call(0.9, 'Нормализация результата');
     final blocks = _convertBlocks(response, options.language);
@@ -265,6 +272,147 @@ class WindowsOcrEngine implements OcrEngine {
     if (session != null) {
       await session.dispose();
     }
+    final dirs = List<Directory>.of(_customStagingDirs.values);
+    _customStagingDirs.clear();
+    for (final dir in dirs) {
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } on Object catch (error) {
+        AppLogger.debug('ocr', 'Очистка временной модели OCR: $error');
+      }
+    }
+  }
+
+  /// Готовит изолированный каталог с det/cls стандартными и пользовательскими
+  /// rec/keys для CLI RapidOCR-json (он принимает только имена файлов внутри
+  /// `--models`). Каталог переиспользуется для одинаковых путей и удаляется в
+  /// [dispose].
+  Future<RapidOcrConfig> _stageCustomModels(
+    OcrOptions options,
+    CancellationToken? cancel,
+  ) async {
+    final modelRaw = options.customModelPath?.trim() ?? '';
+    final keysRaw = options.customKeysPath?.trim() ?? '';
+    if (modelRaw.isEmpty || keysRaw.isEmpty) {
+      throw const EngineException(
+        'Для пользовательской OCR-модели укажите ONNX-модель и словарь TXT.',
+      );
+    }
+    final modelFile = File(modelRaw);
+    final keysFile = File(keysRaw);
+    if (!await modelFile.exists()) {
+      throw EngineException(
+        'Файл пользовательской OCR-модели не найден: $modelRaw',
+      );
+    }
+    if (!await keysFile.exists()) {
+      throw EngineException(
+        'Файл словаря пользовательской OCR-модели не найден: $keysRaw',
+      );
+    }
+    if (p.extension(modelRaw).toLowerCase() != '.onnx') {
+      throw const EngineException(
+        'Пользовательская OCR-модель должна быть файлом .onnx.',
+      );
+    }
+    final modelStat = await modelFile.stat();
+    final keysStat = await keysFile.stat();
+    if (modelStat.type != FileSystemEntityType.file || modelStat.size <= 0) {
+      throw EngineException(
+        'Файл пользовательской OCR-модели пуст или недоступен: $modelRaw',
+      );
+    }
+    if (keysStat.type != FileSystemEntityType.file || keysStat.size <= 0) {
+      throw EngineException(
+        'Файл словаря пользовательской OCR-модели пуст или недоступен: '
+        '$keysRaw',
+      );
+    }
+    final detSource = File(
+      p.join(paths.modelsDir.path, RapidOcrProtocol.detModel),
+    );
+    final clsSource = File(
+      p.join(paths.modelsDir.path, RapidOcrProtocol.clsModel),
+    );
+    for (final required in <File>[detSource, clsSource]) {
+      if (!await required.exists()) {
+        throw EngineException(
+          'Не найден базовый файл OCR-движка: ${required.path}. '
+          'Запустите scripts/fetch_engines.ps1.',
+        );
+      }
+    }
+    final key =
+        '${p.normalize(modelFile.absolute.path)}|${modelStat.modified.microsecondsSinceEpoch}|${modelStat.size}|'
+        '${p.normalize(keysFile.absolute.path)}|${keysStat.modified.microsecondsSinceEpoch}|${keysStat.size}';
+    var stage = _customStagingDirs[key];
+    final recTarget = stage == null
+        ? null
+        : File(p.join(stage.path, RapidOcrProfile.customRecModel));
+    final keysTarget = stage == null
+        ? null
+        : File(p.join(stage.path, RapidOcrProfile.customKeysFile));
+    if (stage == null ||
+        !await stage.exists() ||
+        recTarget == null ||
+        keysTarget == null ||
+        !await recTarget.exists() ||
+        !await keysTarget.exists()) {
+      cancel?.throwIfCancelled();
+      stage = await Directory.systemTemp.createTemp('omniforge_ocr_custom_');
+      await detSource.copy(p.join(stage.path, 'det.onnx'));
+      await clsSource.copy(p.join(stage.path, 'cls.onnx'));
+      await modelFile.copy(p.join(stage.path, RapidOcrProfile.customRecModel));
+      await keysFile.copy(p.join(stage.path, RapidOcrProfile.customKeysFile));
+      _customStagingDirs[key] = stage;
+    }
+    return RapidOcrConfig(
+      modelsDir: stage.path,
+      detModel: 'det.onnx',
+      clsModel: 'cls.onnx',
+      recModel: RapidOcrProfile.customRecModel,
+      keysFile: RapidOcrProfile.customKeysFile,
+      maxSideLen: options.maxSideLen,
+      numThread: options.effectiveNumThread,
+      padding: options.padding,
+      boxScoreThresh: options.boxScoreThresh,
+      boxThresh: options.boxThresh,
+      unClipRatio: options.unClipRatio,
+      doAngle: options.doAngle,
+      mostAngle: options.doAngle,
+      gpu: -1,
+      ensureAscii: true,
+      ensureLogger: false,
+    );
+  }
+
+  Future<RapidOcrResponse> _recognizeWithCustomModels(
+    File image,
+    OcrOptions options, {
+    CancellationToken? cancel,
+  }) async {
+    final config = await _stageCustomModels(options, cancel);
+    return _exclusive(() async {
+      cancel?.throwIfCancelled();
+      if (_disposed) {
+        throw const EngineException('OCR-движок уже освобождён.');
+      }
+      final session = RapidOcrSession(
+        executablePath: executablePath,
+        config: config,
+        runner: runner,
+        startupTimeout: startupTimeout,
+      );
+      try {
+        return await session.recognize(
+          image,
+          timeout: options.timeout,
+          cancel: cancel,
+        );
+      } finally {
+        await session.dispose();
+      }
+    });
   }
 
   // ------------------------------------------------------------- internals
@@ -399,6 +547,7 @@ class WindowsOcrEngine implements OcrEngine {
     final mode = switch (language) {
       OcrLanguage.english => OcrScriptMode.latin,
       OcrLanguage.cyrillic || OcrLanguage.mixed => OcrScriptMode.cyrillic,
+      OcrLanguage.custom => OcrScriptMode.auto,
     };
     final blocks = <OcrTextBlock>[];
     for (final raw in response.blocks) {
@@ -494,6 +643,16 @@ class WindowsOcrEngine implements OcrEngine {
       );
     }
 
+    String? readPath(String key) {
+      final value = raw[key];
+      if (value == null) return null;
+      if (value is String) {
+        final trimmed = value.trim();
+        return trimmed.isEmpty ? null : trimmed;
+      }
+      throw EngineException('Параметр «$key» должен быть строкой.');
+    }
+
     return OcrOptions(
       language: _parseLanguage(raw['language']),
       maxSideLen: readInt('maxSideLen', defaults.maxSideLen),
@@ -506,6 +665,8 @@ class WindowsOcrEngine implements OcrEngine {
       boxThresh: readDouble('boxThresh', defaults.boxThresh),
       unClipRatio: readDouble('unClipRatio', defaults.unClipRatio),
       timeout: readTimeout(defaults.timeout),
+      customModelPath: readPath('customModel'),
+      customKeysPath: readPath('customKeys'),
     );
   }
 
@@ -524,10 +685,12 @@ class WindowsOcrEngine implements OcrEngine {
         case 'mixed':
         case 'auto':
           return OcrLanguage.mixed;
+        case 'custom':
+          return OcrLanguage.custom;
       }
     }
     throw EngineException(
-      'Неизвестный язык OCR «$raw»: допустимы cyrillic, english, mixed.',
+      'Неизвестный язык OCR «$raw»: допустимы cyrillic, english, mixed, custom.',
     );
   }
 }

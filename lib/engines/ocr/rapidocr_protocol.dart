@@ -11,6 +11,10 @@ class RapidOcrProfile {
   final String recModel;
   final String keysFile;
 
+  /// Имя пользовательских rec-модели и словаря в промежуточном каталоге.
+  static const String customRecModel = 'rec.onnx';
+  static const String customKeysFile = 'keys.txt';
+
   /// Кириллический профиль (используется для `cyrillic` и `mixed`).
   static const RapidOcrProfile cyrillic = RapidOcrProfile(
     recModel: RapidOcrProtocol.cyrillicRecModel,
@@ -30,6 +34,11 @@ class RapidOcrProfile {
       case OcrLanguage.cyrillic:
       case OcrLanguage.mixed:
         return cyrillic;
+      case OcrLanguage.custom:
+        return const RapidOcrProfile(
+          recModel: RapidOcrProfile.customRecModel,
+          keysFile: RapidOcrProfile.customKeysFile,
+        );
     }
   }
 }

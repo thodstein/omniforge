@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../../core/logging/app_logger.dart';
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/widgets/status_views.dart';
@@ -78,12 +81,19 @@ class JobsScreen extends ConsumerWidget {
                   ),
                 ],
               ),
-              OutlinedButton.icon(
-                onPressed: hasFinished
-                    ? () => _clearFinished(context, ref)
-                    : null,
-                icon: const Icon(Icons.cleaning_services_outlined),
-                label: Text(context.tr('jobs.clearFinished')),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  const _QueuePauseButton(),
+                  OutlinedButton.icon(
+                    onPressed: hasFinished
+                        ? () => _clearFinished(context, ref)
+                        : null,
+                    icon: const Icon(Icons.cleaning_services_outlined),
+                    label: Text(context.tr('jobs.clearFinished')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -118,6 +128,99 @@ class JobsScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Кнопка постановки очереди на паузу / возобновления (если очередь создана).
+///
+/// Пауза не прерывает текущие задания, но не запускает новые, а конвейеры
+/// ждут между шагами до возобновления или отмены.
+class _QueuePauseButton extends ConsumerStatefulWidget {
+  const _QueuePauseButton();
+
+  @override
+  ConsumerState<_QueuePauseButton> createState() => _QueuePauseButtonState();
+}
+
+class _QueuePauseButtonState extends ConsumerState<_QueuePauseButton> {
+  JobQueueService? _queue;
+  bool _attaching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _attachQueueIfReady();
+    });
+  }
+
+  @override
+  void dispose() {
+    _queue?.removeListener(_onQueueChanged);
+    _queue = null;
+    super.dispose();
+  }
+
+  void _attachQueueIfReady() {
+    if (!mounted || _queue != null || _attaching) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    // ignore: deprecated_member_use
+    if (!container.exists(jobQueueProvider)) return;
+    _attaching = true;
+    final future = ref.read(jobQueueProvider.future);
+    unawaited(
+      future.then(
+        (queue) {
+          _attaching = false;
+          if (!mounted) return;
+          setState(() => _queue = queue);
+          queue.addListener(_onQueueChanged);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          _attaching = false;
+          AppLogger.debug(
+            'jobs',
+            'Очередь недоступна для кнопки паузы: $error',
+          );
+        },
+      ),
+    );
+  }
+
+  void _onQueueChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _togglePause() async {
+    var active = _queue;
+    if (active == null) {
+      final JobQueueService loaded;
+      try {
+        loaded = await ref.read(jobQueueProvider.future);
+      } on Object catch (error) {
+        AppLogger.warn('jobs', 'Очередь недоступна: $error');
+        return;
+      }
+      if (!mounted) return;
+      _queue = loaded;
+      loaded.addListener(_onQueueChanged);
+      active = loaded;
+    }
+    active.togglePause();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final queue = _queue;
+    final paused = queue?.isPaused ?? false;
+    return OutlinedButton.icon(
+      key: const ValueKey<String>('jobs-pause-queue-button'),
+      onPressed: _togglePause,
+      icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+      label: Text(context.tr(paused ? 'jobs.resumeQueue' : 'jobs.pauseQueue')),
     );
   }
 }

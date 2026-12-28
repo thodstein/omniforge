@@ -208,6 +208,19 @@ class OcrController(
         if (!unclipRatio.isFinite() || unclipRatio <= 0.0 || unclipRatio > 10.0) {
             throw OcrBadArgsException("unclipRatio должен быть больше 0 и не больше 10")
         }
+        val customModel = (args["customModel"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val customKeys = (args["customKeys"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        if (args["customModel"] != null && args["customModel"] !is String) {
+            throw OcrBadArgsException("Параметр customModel должен быть строкой")
+        }
+        if (args["customKeys"] != null && args["customKeys"] !is String) {
+            throw OcrBadArgsException("Параметр customKeys должен быть строкой")
+        }
+        if (language == OcrLanguage.CUSTOM && (customModel == null || customKeys == null)) {
+            throw OcrBadArgsException(
+                "Для пользовательской OCR-модели нужны customModel и customKeys",
+            )
+        }
         val options =
             OcrOptions(
                 language = language,
@@ -217,6 +230,8 @@ class OcrController(
                 boxThresh = boxThresh,
                 boxScoreThresh = boxScoreThresh,
                 unclipRatio = unclipRatio,
+                customModelPath = customModel,
+                customKeysPath = customKeys,
             )
         val result = pipeline.recognize(path, options, cancel)
         return OcrJson.encode(result)
@@ -229,7 +244,8 @@ class OcrController(
                 ?: throw OcrBadArgsException("Параметр language должен быть строкой")
         return OcrLanguage.fromWireOrNull(text)
             ?: throw OcrBadArgsException(
-                "Неизвестный язык OCR: \"$text\" (поддерживаются: cyrillic, english)",
+                "Неизвестный язык OCR: \"$text\" " +
+                    "(поддерживаются: cyrillic, english, custom)",
             )
     }
 

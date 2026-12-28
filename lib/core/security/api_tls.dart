@@ -9,6 +9,17 @@ import 'package:basic_utils/basic_utils.dart';
 import 'package:crypto/crypto.dart';
 import 'package:pointycastle/asn1.dart' as asn1;
 
+/// Ключи настройки/хранилища для локального самоподписанного TLS.
+///
+/// Используются и локальным API, и Instant LAN Drop (общий сертификат).
+abstract final class ApiTlsKeys {
+  /// Настройка в `app_settings`: `'true'` — включён HTTPS.
+  static const String enabledSetting = 'api.tlsEnabled';
+
+  /// Ключ в `KeyStore`: JSON сертификата и приватного ключа.
+  static const String certificateKey = 'omniforge.api.tlsCertificate';
+}
+
 /// Ошибка локального TLS API (генерация/загрузка самоподписанного
 /// сертификата, сообщение на русском).
 class ApiTlsException implements Exception {

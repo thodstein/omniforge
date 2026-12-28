@@ -1233,3 +1233,37 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   должны использовать `--ca-cert` или `--insecure`; кастомные ONNX-модели OCR, пошаговая пауза/Isolate-пул,
   `pdf.extract` images/attachments на Android, AAB-обновления, физическое Android-устройство и интерактивный
   Windows-трей/меню остаются как ранее; `bundle_engines=true` в CI не запускался.
+
+### 14.11. Четвёртый проход /max (2026-12-29): LAN Drop TLS, пауза конвейера, пользовательские OCR-модели
+
+- **Общий TLS для LAN Drop.** `api_tls.dart` перенесён в `lib/core/security/api_tls.dart` (`ApiTlsKeys`:
+  `api.tlsEnabled`, `omniforge.api.tlsCertificate`). `LanDropService` принимает `tlsContextLoader`; если API
+  HTTPS включён и сертификат действителен, `shareFiles` поднимает `HttpServer.bindSecure` и выдаёт
+  `https://<ip>:<port>/d/<token>`/`/s/<token>` в URL и QR; при отключении/перегенерации сертификата
+  `invalidateTls()` (вызывается контроллером API) перезапускает LAN Drop на следующем шаге. Провайдер
+  `lanDropServiceProvider` читает настройку HTTPS и KeyStore-сертификат без дублирования секретов.
+- **Пошаговая пауза очереди.** `JobQueueService.pause/resume` управляется кнопкой «Пауза очереди» /
+  «Продолжить очередь» в `JobsScreen` (`jobs-pause-queue-button`; кнопка не инициализирует очередь до нажатия).
+  `PipelineExecutor._waitIfQueuePaused()` в начале каждого узла: если очередь на паузе, конвейер ждёт
+  (`Completer` + listener очереди и `CancellationToken.whenCancelled`), пишет журнал о паузе/возобновлении,
+  не прерывая текущий процесс; отмена во время паузы немедленно бросает `CancelledException`. Тесты:
+  `test/core/pipeline_executor_test.dart` (пауза между шагами, отмена на паузе), `test/widget/jobs_stats_test.dart`
+  (UI-кнопка).
+- **Пользовательские ONNX-модели OCR.** `OcrLanguage.custom` + `OcrOptions.customModelPath/customKeysPath`
+  (`validate()` требует оба пути). UI OCR-студии: пункт «Пользовательская ONNX-модель», выбор `.onnx` (PP-OCR rec,
+  ≤512 МБ) и `.txt`-словаря (≤10 МБ) через `FilePicker`; файлы копируются в `appData/custom_ocr/` с атомарной
+  заменой (исходники не изменяются), имена путей передаются в job input (`customModel`/`customKeys`), проверяется
+  наличие/размер при постановке. Windows: `WindowsOcrEngine` создаёт staging-каталог (det/cls из models + rec/keys
+  пользователя, filenames `det.onnx`/`cls.onnx`/`rec.onnx`/`keys.txt`), переиспользует его по mtime/size-ключу,
+  запускает отдельную `RapidOcrSession` вне стандартного кеша и удаляет каталоги в `dispose`; нормализация
+  `auto`. Android: `AndroidOcrEngine` передаёт `language=custom` и пути `customModel`/`customKeys`;
+  `OcrLanguage.CUSTOM`, `OcrOptions.custom*`, `OcrController` валидирует аргументы, `OcrPipeline` использует
+  пользовательские rec/словарь с базовыми det/cls из store, `OcrModelStore.loadDictionaryFile` читает TXT без
+  копирования в assets-store, `OcrEngine.recSession` кеширует custom-сессии по абсолютному пути и закрывает их в
+  `close()`. Тесты: `windows_ocr_engine_test.dart` (реальный custom-профиль через staging),
+  `android_ocr_engine_test.dart` (аргументы канала и валидация путей), `rapidocr_protocol_test.dart`.
+- **Ограничения после четвёртого прохода.** Пользовательская модель должна быть совместима с PP-OCR rec
+  (вход/выход CTC и словарь); очередь без Isolate-пула; `pdf.extract` images/attachments на Android; AAB не
+  используется автообновлением; `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult;
+  физическое Android-устройство и интерактивный Windows-трей/меню недоступны; унаследованные ограничения движков
+  (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.).
