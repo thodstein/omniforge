@@ -770,6 +770,90 @@ void main() {
     await h.dispose(tester);
   });
 
+  testWidgets('Локальный API: HTTPS-переключатель и сертификат', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(430, 3900));
+    final h = (await tester.runAsync(_ApiHarness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+    final port = (await tester.runAsync(_freePort))!;
+    await tester.runAsync(() async {
+      await h.db.setSetting(ApiSettingKeys.port, '$port');
+      await h.db.setSetting(ApiSettingKeys.enabled, 'true');
+    });
+    await tester.pumpWidget(h.app());
+    await _waitForState(
+      tester,
+      h,
+      (state) => state.running && !state.tlsEnabled,
+      reason: 'HTTP-API не запустился',
+    );
+    await _waitFor(
+      tester,
+      () => find
+          .byKey(const ValueKey<String>('api-tls-switch'))
+          .evaluate()
+          .isNotEmpty,
+      reason: 'переключатель HTTPS не показан',
+    );
+
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-tls-switch')),
+      delayMs: 100,
+    );
+    await _waitForState(
+      tester,
+      h,
+      (state) => state.tlsEnabled && state.running,
+      reason: 'HTTPS-сервер не запустился',
+      attempts: 600,
+    );
+    final tlsState = await _awaitState(tester, h);
+    expect(tlsState.loopbackUrl, startsWith('https://127.0.0.1:'));
+    expect(tlsState.tlsFingerprint, hasLength(64));
+    expect(tlsState.tlsCertificatePem, contains('BEGIN CERTIFICATE'));
+    await _waitFor(
+      tester,
+      () =>
+          find.text('Отпечаток SHA-256').evaluate().isNotEmpty &&
+          find
+              .byKey(const ValueKey<String>('api-copy-cert-button'))
+              .evaluate()
+              .isNotEmpty,
+      reason: 'сведения о сертификате не показаны',
+    );
+    final hex = tlsState.tlsFingerprint!.toUpperCase();
+    final colonFingerprint = <String>[
+      for (var i = 0; i < hex.length; i += 2)
+        hex.substring(i, i + 2 < hex.length ? i + 2 : hex.length),
+    ].join(':');
+    expect(_hasSelectable(colonFingerprint), isTrue);
+    await _dismissSnackBar(tester);
+
+    await _tapAsync(
+      tester,
+      find.byKey(const ValueKey<String>('api-tls-switch')),
+      delayMs: 100,
+    );
+    await _waitForState(
+      tester,
+      h,
+      (state) => !state.tlsEnabled && state.running,
+      reason: 'HTTPS не отключён',
+    );
+    final httpState = await _awaitState(tester, h);
+    expect(httpState.loopbackUrl, startsWith('http://127.0.0.1:'));
+    expect(
+      await tester.runAsync(() => h.db.getSetting(ApiSettingKeys.tlsEnabled)),
+      'false',
+    );
+    await _dismissSnackBar(tester);
+    await h.dispose(tester);
+  });
+
   testWidgets(
     'Webhooks: валидация loopback, добавление, переключение и удаление',
     (tester) async {

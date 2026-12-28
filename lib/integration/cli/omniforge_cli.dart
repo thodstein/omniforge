@@ -159,10 +159,43 @@ Future<int> runOmniforgeCli(
       );
     }
     final normalizedBaseUrl = baseUrl.replaceFirst(RegExp(r'/+$'), '');
+    var effectiveClientFactory = clientFactory ?? _defaultHttpClientFactory;
+    if (clientFactory == null) {
+      final caPathRaw =
+          (globals.caCertPath ?? env['OMNIFORGE_API_CA_CERT'] ?? '').trim();
+      SecurityContext? securityContext;
+      if (caPathRaw.isNotEmpty) {
+        final caFile = File(caPathRaw);
+        if (!caFile.existsSync()) {
+          throw _CliFailure(
+            CliExitCode.usage,
+            'Файл сертификата --ca-cert не найден: $caPathRaw',
+          );
+        }
+        try {
+          securityContext = SecurityContext(withTrustedRoots: false)
+            ..setTrustedCertificatesBytes(caFile.readAsBytesSync());
+        } on Object catch (error) {
+          throw _CliFailure(
+            CliExitCode.usage,
+            'Не удалось загрузить сертификат --ca-cert: $error',
+          );
+        }
+      }
+      final insecure = globals.insecure;
+      effectiveClientFactory = () {
+        final httpClient = HttpClient(context: securityContext);
+        httpClient.connectionTimeout = const Duration(seconds: 10);
+        if (insecure) {
+          httpClient.badCertificateCallback = (cert, host, port) => true;
+        }
+        return httpClient;
+      };
+    }
     client = CliApiClient(
       baseUrl: normalizedBaseUrl,
       token: token,
-      clientFactory: clientFactory ?? _defaultHttpClientFactory,
+      clientFactory: effectiveClientFactory,
     );
     final timeoutMs = (globals.timeoutSeconds * 1000).round();
     final ctx = _CliContext(
@@ -221,16 +254,20 @@ HttpClient _defaultHttpClientFactory() {
 class _GlobalOptions {
   bool json = false;
   bool async = false;
+  bool insecure = false;
   String? apiUrl;
   String? token;
+  String? caCertPath;
   double timeoutSeconds = defaultJobTimeoutSeconds;
 }
 
 const Set<String> _globalFlagNames = <String>{
   '--json',
   '--async',
+  '--insecure',
   '--api-url',
   '--token',
+  '--ca-cert',
   '--timeout',
   '--help',
   '-h',
@@ -313,6 +350,21 @@ int _consumeGlobalFlag(List<String> tokens, int index, _GlobalOptions globals) {
       }
       globals.token = value;
       return taken.nextIndex;
+    case '--insecure':
+      _rejectInlineValue(name, split.inlineValue);
+      globals.insecure = true;
+      return index + 1;
+    case '--ca-cert':
+      final taken = _takeFlagValue(tokens, index, name, split.inlineValue);
+      final value = taken.value.trim();
+      if (value.isEmpty) {
+        throw const _CliFailure(
+          CliExitCode.usage,
+          'Флаг «--ca-cert» не должен быть пустым.',
+        );
+      }
+      globals.caCertPath = value;
+      return taken.nextIndex;
     case '--timeout':
       final taken = _takeFlagValue(tokens, index, name, split.inlineValue);
       globals.timeoutSeconds = _parseTimeoutSeconds(taken.value);
@@ -345,11 +397,15 @@ String? _findCommandToken(List<String> args) {
         name == '-h' ||
         name == '--version' ||
         name == '--json' ||
-        name == '--async') {
+        name == '--async' ||
+        name == '--insecure') {
       index++;
       continue;
     }
-    if (name == '--api-url' || name == '--token' || name == '--timeout') {
+    if (name == '--api-url' ||
+        name == '--token' ||
+        name == '--ca-cert' ||
+        name == '--timeout') {
       index += split.inlineValue != null ? 1 : 2;
       continue;
     }
@@ -1739,8 +1795,10 @@ const String _globalFlagsHelp = '''
 Глобальные флаги (можно указывать до или после команды):
   --json              Строгий JSON только в stdout (сообщения — в stderr)
   --api-url <url>     Адрес локального API (по умолчанию
-                      http://127.0.0.1:48920 или OMNIFORGE_API_URL)
+                      http://127.0.0.1:48920 или OMNIFORGE_API_URL; https://…)
   --token <token>     Токен Bearer (или OMNIFORGE_API_TOKEN; обязателен для LAN)
+  --ca-cert <файл>    PEM-сертификат локального HTTPS API (или OMNIFORGE_API_CA_CERT)
+  --insecure          Не проверять сертификат HTTPS API (только для своего сервера!)
   --async             Не ожидать завершения задания (вернуть ответ 202)
   --timeout <сек>     Таймаут ожидания задания в секундах (по умолчанию 600)
   --version           Показать версию CLI

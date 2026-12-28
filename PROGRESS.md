@@ -1270,3 +1270,49 @@ Version metadata 7 с; Guards 37 с; Flutter analyze & tests 3m46s (`No issues f
   остаётся без ActivityResult (результат через очередь/ContentProvider).
 - Унаследованные ограничения движков: ZSTD/RAR в 7za 9.20, H.266, MOBI/AZW3/KF8, MSG без вложений-конвертеров и
   прочие задокументированные ранее пункты.
+
+## Третий проход /max (2026-12-29)
+
+**Что сделано**
+
+- **Опциональный HTTPS для локального API (закрыто ограничение «LAN API без TLS»).** `api_tls.dart`: собственный
+  X.509 v3 RSA-2048 билдер (`pointycastle/asn1` + `CryptoUtils.rsaSign`, `Isolate.run`), SAN DNS (`0x82`) и IP
+  (`0x87`), KeyUsage/EKU/BasicConstraints/SAN, SHA-256 отпечаток DER; штатный `basic_utils`-генератор не подошёл
+  из-за отказа BoringSSL в разборе его расширений и неверного типа IP-SAN. Сертификат/ключ — в KeyStore
+  (`omniforge.api.tlsCertificate`), настройка `api.tlsEnabled`; `ApiConfig.securityContext`, `LocalApiServer`
+  (`HttpServer.bindSecure`, `https://` в `loopbackUrl`/`lanUrls`), `ApiServerController.setTlsEnabled` /
+  `regenerateTlsCertificate` / автоSAN по интерфейсам, `ApiSection` (переключатель, отпечаток, SAN, срок, копирование
+  PEM, перегенерация с подтверждением). CLI: `--ca-cert`/`OMNIFORGE_API_CA_CERT`, `--insecure`, HTTPS-проверка.
+- **Single-instance Windows (закрыто ограничение «single-instance mutex нет»).** `main.cpp`: mutex
+  `Local\OmniForge.SingleInstance`; повторный запуск пересылает `GetCommandLineW()` в `WM_COPYDATA` (`0x4F463031`)
+  первому окну, показывает его и завершается; `ShellIntegration::HandleSecondInstanceCommandLine`
+  (`CommandLineToArgvW`, до 64 аргументов) → `onStartupArgs` → `WindowsShell.startupArgsEvents` (фильтрация/лимит)
+  → `IntegrationBootstrap` ставит `pipeline.run` (в т.ч. из контекстного меню Проводника) без второго экземпляра.
+  Реальная проверка release exe: первый процесс жив, второй завершился с кодом 0, в `app.log` зафиксировано, что
+  Dart-обработчик получил пересланные аргументы.
+- **Прочее:** `pointycastle` закреплён прямой зависимостью (4.0.0, уже был транзитивным), `android/build/` добавлен в
+  `.gitignore`, обновлены README/ARCHITECTURE/память, новые тесты TLS/CLI/UI/controller/single-instance/bootstrap.
+
+**Проверки (локально, 2026-12-29)**
+
+| Проверка                | Команда/охват                                                                                              | Результат                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Форматирование/анализ   | `dart format lib test`; `flutter analyze --no-pub`                                                         | PASS: 336 файлов, 0 изменений; **No issues found**                                                                                         |
+| Core + security         | `flutter test --no-pub -j 1 test/core test/security`                                                       | PASS: **583** теста                                                                                                                        |
+| Features + integration  | `flutter test --no-pub -j 1 test/features test/integration`                                                | PASS: **289** тестов (включая TLS/HTTPS, CLI `--ca-cert`/`--insecure`, controller, webhooks, app bootstrap)                                |
+| API/CLI точечно         | `api_tls`, `api_scoped_tokens`, `api_controller`, `api_config`, `api_local_api_server`, CLI, app_bootstrap | PASS: 65 + 62 теста                                                                                                                        |
+| Widget + platform       | `test/widget/{app,api_settings,settings_integration,profile_section}`; `test/platform`                     | PASS: **113** тестов (включая HTTPS-переключатель и отображение сертификата)                                                               |
+| Windows release + CLI   | `flutter build windows --release`; `dart compile exe tool/omniforge_cli_entry.dart`                        | PASS: exe 224 256 Б, 23 файла/46 476 256 Б; `omniforge-cli.exe` 7 104 512 Б; `--help` содержит TLS-флаги                                   |
+| Single-instance runtime | два запуска release `omniforge.exe`; второй с `--pipeline`                                                 | PASS: p1 жив, p2 exit 0, в `app.log` — `Аргументы запуска (повторный запуск): Флаг --pipeline требует значение.`                           |
+| Android x64 APK         | `flutter build apk --release --no-pub --target-platform android-x64`                                       | PASS: `app-release.apk` 177 916 247 Б (169.7 МБ); первый прогон упал из-за повреждённого кэша Gradle transforms, после очистки кэша — PASS |
+
+**Ограничения после третьего прохода (честно)**
+
+- Интерактивные контекстное меню/трей Windows мышью и физическое Android-устройство недоступны; single-instance и
+  доставка аргументов проверены реальным запуском release exe, эмулятор в этом проходе не перезапускался.
+- LAN Drop остаётся одноразовым HTTP в доверенной сети (HTTPS реализован для LAN/localhost API; LAN Drop идёт на
+  отдельном эфемерном порту). Клиенты без `--ca-cert` могут использовать только явный `--insecure`.
+- Кастомные ONNX-модели OCR сверх cyrillic/en/mixed через UI не подключаются; очередь без пошаговой паузы и
+  Isolate-пула; `images`/`attachments` в `pdf.extract` только Windows; AAB не используется автообновлением.
+- `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult; унаследованные ограничения
+  движков (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.) без изменений.

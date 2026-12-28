@@ -67,6 +67,7 @@ class ApiConfig {
     String? token,
     bool requireAuth = true,
     List<ApiScopedToken> scopedTokens = const <ApiScopedToken>[],
+    SecurityContext? securityContext,
   }) {
     if (port < 0 || port > 65535) {
       throw ApiConfigException(
@@ -100,6 +101,7 @@ class ApiConfig {
       token: effectiveToken,
       requireAuth: requireAuth,
       scopedTokens: validScoped,
+      securityContext: securityContext,
     );
   }
 
@@ -110,6 +112,7 @@ class ApiConfig {
     required this.token,
     required this.requireAuth,
     required this.scopedTokens,
+    required this.securityContext,
   });
 
   static List<ApiScopedToken> _validateScopedTokens(
@@ -185,6 +188,15 @@ class ApiConfig {
   /// Дополнительные токены с ограниченными правами (scope-based access).
   final List<ApiScopedToken> scopedTokens;
 
+  /// Контекст TLS для LAN-режима (`null` — обычный HTTP).
+  final SecurityContext? securityContext;
+
+  /// Включён ли HTTPS (самоподписанный локальный сертификат).
+  bool get isTls => securityContext != null;
+
+  /// Схема URL локального API (`http` или `https`).
+  String get scheme => isTls ? 'https' : 'http';
+
   /// Задан ли непустой основной токен.
   bool get hasToken => token != null && token!.isNotEmpty;
 
@@ -233,6 +245,8 @@ class ApiConfig {
     bool clearToken = false,
     bool? requireAuth,
     List<ApiScopedToken>? scopedTokens,
+    SecurityContext? securityContext,
+    bool clearSecurityContext = false,
   }) {
     return ApiConfig(
       bindAddress: bindAddress ?? this.bindAddress,
@@ -241,6 +255,9 @@ class ApiConfig {
       token: clearToken ? null : (token ?? this.token),
       requireAuth: requireAuth ?? this.requireAuth,
       scopedTokens: scopedTokens ?? this.scopedTokens,
+      securityContext: clearSecurityContext
+          ? null
+          : (securityContext ?? this.securityContext),
     );
   }
 
@@ -251,6 +268,7 @@ class ApiConfig {
         ? ''
         : ', scopedTokens=${scopedTokens.length}';
     return 'ApiConfig(bind=${bindAddress.address}, allowLan=$allowLan, '
-        'port=$port, requireAuth=$requireAuth, $tokenState$scopedState)';
+        'port=$port, requireAuth=$requireAuth, $tokenState$scopedState, '
+        'tls=$isTls)';
   }
 }

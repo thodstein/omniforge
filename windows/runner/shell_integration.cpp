@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "resource.h"
+#include "utils.h"
 
 #ifndef NIN_SELECT
 #define NIN_SELECT (WM_USER + 0)
@@ -489,6 +490,28 @@ void ShellIntegration::ReleaseChannel() {
   }
   channel_->SetMethodCallHandler(nullptr);
   channel_.reset();
+}
+
+void ShellIntegration::HandleSecondInstanceCommandLine(
+    const std::wstring &command_line) {
+  if (shutting_down_ || !channel_ || command_line.empty())
+    return;
+  int argc = 0;
+  wchar_t **argv = ::CommandLineToArgvW(command_line.c_str(), &argc);
+  if (argv == nullptr)
+    return;
+  EncodableList args;
+  for (int i = 1; i < argc && args.size() < 64; ++i) {
+    const std::string utf8 = Utf8FromUtf16(argv[i]);
+    if (!utf8.empty()) {
+      args.emplace_back(EncodableValue(utf8));
+    }
+  }
+  ::LocalFree(argv);
+  if (args.empty())
+    return;
+  channel_->InvokeMethod("onStartupArgs",
+                         std::make_unique<EncodableValue>(std::move(args)));
 }
 
 void ShellIntegration::HandleMethodCall(

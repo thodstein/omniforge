@@ -159,13 +159,17 @@ class WindowsShellException implements Exception {
 ///  - значок в системном трее с меню «Показать OmniForge» / «Выход» и
 ///    сворачиванием окна в трей при закрытии (пока трей включён);
 ///  - события трея `onTrayEvent` → [trayEvents] (`{event: 'show' | 'exit'}`).
+///  - аргументы второго запуска `onStartupArgs` → [startupArgsEvents]
+///    (single-instance mutex в Windows runner пересылает командную строку
+///    уже запущенному экземпляру).
 ///
 /// На других платформах методы не обращаются к каналу:
 ///  * [ping] возвращает `available: false`, [pingAvailable] — `false`;
 ///  * [registerContextMenu] и [setTrayEnabled] бросают
 ///    [WindowsShellException] с кодом `UNSUPPORTED`;
 ///  * [clearContextMenu] ничего не делает и возвращает `ok: true`;
-///  * [trayEvents] — пустой поток.
+///  * [trayEvents] — пустой поток;
+///  * [startupArgsEvents] — пустой поток.
 class WindowsShell {
   WindowsShell({MethodChannel? channel, this.isWindowsOverride})
     : _channel = channel ?? const MethodChannel(channelName) {
@@ -185,6 +189,8 @@ class WindowsShell {
 
   final StreamController<Map<String, Object?>> _trayEventController =
       StreamController<Map<String, Object?>>.broadcast();
+  final StreamController<List<String>> _startupArgsController =
+      StreamController<List<String>>.broadcast();
 
   bool get isSupported => isWindowsOverride ?? Platform.isWindows;
 
@@ -196,7 +202,15 @@ class WindowsShell {
     return _trayEventController.stream;
   }
 
-  /// Освобождает обработчик канала и закрывает поток [trayEvents].
+  /// Аргументы командной строки от повторного запуска приложения.
+  Stream<List<String>> get startupArgsEvents {
+    if (!isSupported) {
+      return const Stream<List<String>>.empty();
+    }
+    return _startupArgsController.stream;
+  }
+
+  /// Освобождает обработчик канала и закрывает потоки событий.
   Future<void> dispose() async {
     if (isSupported) {
       _channel.setMethodCallHandler(null);
@@ -204,19 +218,35 @@ class WindowsShell {
     if (!_trayEventController.isClosed) {
       await _trayEventController.close();
     }
+    if (!_startupArgsController.isClosed) {
+      await _startupArgsController.close();
+    }
   }
 
   Future<Object?> _handlePlatformCall(MethodCall call) async {
-    if (call.method != 'onTrayEvent' || _trayEventController.isClosed) {
+    if (call.method == 'onTrayEvent') {
+      if (_trayEventController.isClosed) return null;
+      final arguments = call.arguments;
+      if (arguments is! Map) return null;
+      final event = arguments['event'];
+      if (event == 'show' || event == 'exit') {
+        _trayEventController.add(<String, Object?>{'event': event});
+      }
       return null;
     }
-    final arguments = call.arguments;
-    if (arguments is! Map) {
+    if (call.method == 'onStartupArgs') {
+      if (_startupArgsController.isClosed) return null;
+      final arguments = call.arguments;
+      if (arguments is! List) return null;
+      final args = <String>[];
+      for (final item in arguments) {
+        if (item is String && item.trim().isNotEmpty) args.add(item);
+        if (args.length >= 64) break;
+      }
+      if (args.isNotEmpty) {
+        _startupArgsController.add(List<String>.unmodifiable(args));
+      }
       return null;
-    }
-    final event = arguments['event'];
-    if (event == 'show' || event == 'exit') {
-      _trayEventController.add(<String, Object?>{'event': event});
     }
     return null;
   }

@@ -158,15 +158,19 @@ class LocalApiServer {
   /// Фактический порт прослушивания (после [start]); `null`, если сервер остановлен.
   int? get port => _server?.port;
 
-  /// URL для локальных клиентов `http://127.0.0.1:<port>` (или `null`).
+  /// URL для локальных клиентов `http://127.0.0.1:<port>` или
+  /// `https://127.0.0.1:<port>` в TLS-режиме (или `null`).
   String? get loopbackUrl {
     final server = _server;
     if (server == null) return null;
-    return 'http://127.0.0.1:${server.port}';
+    return '${config.scheme}://127.0.0.1:${server.port}';
   }
 
-  /// LAN-адреса сервера `http://<ipv4>:<port>` (только IPv4 non-loopback).
+  /// LAN-адреса сервера `<scheme>://<ipv4>:<port>` (только IPv4 non-loopback).
   List<String> get lanUrls => List<String>.unmodifiable(_lanUrls);
+
+  /// Включён ли HTTPS для этого сервера.
+  bool get isTls => config.isTls;
 
   /// Поток событий сервера (копия того, что рассылается WebSocket-клиентам).
   ///
@@ -190,11 +194,21 @@ class LocalApiServer {
     if (_server != null) return;
     final HttpServer server;
     try {
-      server = await HttpServer.bind(
-        config.bindAddress,
-        config.port,
-        shared: false,
-      );
+      final securityContext = config.securityContext;
+      if (securityContext != null) {
+        server = await HttpServer.bindSecure(
+          config.bindAddress,
+          config.port,
+          securityContext,
+          shared: false,
+        );
+      } else {
+        server = await HttpServer.bind(
+          config.bindAddress,
+          config.port,
+          shared: false,
+        );
+      }
     } on SocketException catch (error) {
       throw ApiServerException(
         'Не удалось запустить локальный API на '
@@ -224,7 +238,8 @@ class LocalApiServer {
     _lanUrls = config.bindAddress.isLoopback ? const <String>[] : urls;
     AppLogger.info(
       _logTag,
-      'Локальный API запущен на ${config.bindAddress.address}:${server.port}',
+      'Локальный API запущен на ${config.bindAddress.address}:${server.port} '
+      '(${config.isTls ? 'HTTPS' : 'HTTP'})',
     );
   }
 
@@ -3390,7 +3405,7 @@ class LocalApiServer {
         for (final address in interface.addresses) {
           if (address.type != InternetAddressType.IPv4) continue;
           if (address.isLoopback) continue;
-          final url = 'http://${address.address}:$portValue';
+          final url = '${config.scheme}://${address.address}:$portValue';
           if (!urls.contains(url)) urls.add(url);
         }
       }

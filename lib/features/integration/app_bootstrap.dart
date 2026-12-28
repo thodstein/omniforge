@@ -680,6 +680,8 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
   StreamSubscription<String>? _foregroundEvents;
   // ignore: cancel_subscriptions
   StreamSubscription<ExternalIntent>? _intentEvents;
+  // ignore: cancel_subscriptions
+  StreamSubscription<List<String>>? _startupArgsEvents;
   bool _foregroundStarted = false;
   bool _foregroundBusy = false;
   int _foregroundRunning = 0;
@@ -737,6 +739,11 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     if (intentSub != null) {
       unawaited(intentSub.cancel());
     }
+    final startupSub = _startupArgsEvents;
+    _startupArgsEvents = null;
+    if (startupSub != null) {
+      unawaited(startupSub.cancel());
+    }
     super.dispose();
   }
 
@@ -791,27 +798,43 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
 
   Future<void> _handleStartupArgs(AppDatabase database) async {
     if (widget.startupArgs.isEmpty) return;
+    await _dispatchStartupArguments(database, widget.startupArgs);
+  }
+
+  Future<void> _dispatchStartupArguments(
+    AppDatabase database,
+    List<String> args, {
+    String source = 'аргументы запуска',
+  }) async {
+    if (args.isEmpty) return;
     final StartupArgs parsed;
     try {
-      parsed = parseStartupArgs(widget.startupArgs);
+      parsed = parseStartupArgs(args);
     } on FormatException catch (error) {
-      AppLogger.warn(_logTag, 'Аргументы запуска: ${error.message}');
+      AppLogger.warn(_logTag, 'Аргументы запуска ($source): ${error.message}');
       return;
     }
     if (!parsed.hasPipeline) return;
-    final queue = await ref.read(jobQueueProvider.future);
-    if (_disposed) return;
-    final appPaths = ref.read(appPathsProvider);
-    final defaultOutput = Directory(
-      p.join(appPaths.dataDir.path, 'pipeline_output'),
-    );
-    final jobId = await dispatchStartupPipeline(
-      args: parsed,
-      database: database,
-      queue: queue,
-      defaultOutputDir: defaultOutput,
-    );
-    AppLogger.info(_logTag, 'Пайплайн из аргументов запуска поставлен: $jobId');
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      if (_disposed) return;
+      final appPaths = ref.read(appPathsProvider);
+      final defaultOutput = Directory(
+        p.join(appPaths.dataDir.path, 'pipeline_output'),
+      );
+      final jobId = await dispatchStartupPipeline(
+        args: parsed,
+        database: database,
+        queue: queue,
+        defaultOutputDir: defaultOutput,
+      );
+      AppLogger.info(
+        _logTag,
+        'Пайплайн из аргументов ($source) поставлен: $jobId',
+      );
+    } on Object catch (error) {
+      AppLogger.warn(_logTag, 'Не удалось выполнить запуск ($source): $error');
+    }
   }
 
   Future<void> _startWatchFolders(AppDatabase database) async {
@@ -823,6 +846,11 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
   Future<void> _restoreWindowsIntegration(AppDatabase database) async {
     final shell = ref.read(windowsShellProvider);
     if (!shell.isSupported) return;
+    _startupArgsEvents ??= shell.startupArgsEvents.listen((args) {
+      unawaited(
+        _dispatchStartupArguments(database, args, source: 'повторный запуск'),
+      );
+    });
     final tray = await database.getSetting(IntegrationKeys.tray);
     if (_disposed) return;
     if (tray == 'true') {

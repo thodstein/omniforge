@@ -58,7 +58,7 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
     return text.isEmpty ? l10n.tr('settings.api.invalidPort') : text;
   }
 
-  Future<void> _apply({bool? enabled, bool? allowLan}) async {
+  Future<void> _apply({bool? enabled, bool? allowLan, bool? tlsEnabled}) async {
     if (_applying) return;
     final l10n = AppLocalizations.of(context);
     final current = ref.read(apiServerControllerProvider).asData?.value;
@@ -87,6 +87,7 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
             enabled: targetEnabled,
             allowLan: targetAllowLan,
             port: port,
+            tlsEnabled: tlsEnabled,
           );
       if (!mounted) return;
       final updated = ref.read(apiServerControllerProvider).asData?.value;
@@ -235,6 +236,86 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
         );
       } else {
         _showSnack(l10n.tr('settings.api.allowedSaved'));
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = _describeError(error, l10n);
+      setState(() {
+        _applying = false;
+        _actionError = message;
+      });
+      _showSnack(
+        l10n.tr(
+          'settings.api.actionError',
+          params: <String, String>{'error': message},
+        ),
+      );
+    }
+  }
+
+  Future<void> _copyCertificate() async {
+    if (_applying) return;
+    final state = ref.read(apiServerControllerProvider).asData?.value;
+    final pem = state?.tlsCertificatePem;
+    if (pem == null || pem.isEmpty) return;
+    final l10n = AppLocalizations.of(context);
+    try {
+      await Clipboard.setData(ClipboardData(text: pem));
+      if (!mounted) return;
+      _showSnack(l10n.tr('settings.api.tls.certCopied'));
+    } on Object catch (error) {
+      if (!mounted) return;
+      _showSnack(
+        l10n.tr(
+          'settings.api.copyError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmRegenerateCertificate() async {
+    if (_applying) return;
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('settings.api.tls.regenerateTitle')),
+        content: Text(l10n.tr('settings.api.tls.regenerateMessage')),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('common.cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('api-tls-regenerate-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('settings.api.tls.regenerateConfirm')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _applying = true;
+      _actionError = null;
+    });
+    try {
+      await ref
+          .read(apiServerControllerProvider.notifier)
+          .regenerateTlsCertificate();
+      if (!mounted) return;
+      setState(() => _applying = false);
+      final updated = ref.read(apiServerControllerProvider).asData?.value;
+      if (updated?.error != null && updated!.error!.isNotEmpty) {
+        _showSnack(
+          l10n.tr(
+            'settings.api.actionError',
+            params: <String, String>{'error': updated.error!},
+          ),
+        );
+      } else {
+        _showSnack(l10n.tr('settings.api.tls.certRegenerated'));
       }
     } on Object catch (error) {
       if (!mounted) return;
@@ -793,6 +874,123 @@ class _ApiSectionState extends ConsumerState<ApiSection> {
           value: state.allowLan,
           onChanged: busy ? null : (value) => _apply(allowLan: value),
         ),
+        SwitchListTile(
+          key: const ValueKey<String>('api-tls-switch'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('settings.api.tls.enabled')),
+          subtitle: Text(l10n.tr('settings.api.tls.enabledHint')),
+          value: state.tlsEnabled,
+          onChanged: busy ? null : (value) => _apply(tlsEnabled: value),
+        ),
+        if (state.tlsEnabled) ...<Widget>[
+          const SizedBox(height: 4),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(
+                      Icons.lock_outline,
+                      color: theme.colorScheme.onSecondaryContainer,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.tr('settings.api.tls.certHint'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSecondaryContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (state.tlsFingerprint != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(
+                    l10n.tr('settings.api.tls.fingerprint'),
+                    style: theme.textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  SelectableText(
+                    state.tlsFingerprint!
+                        .toUpperCase()
+                        .replaceAllMapped(
+                          RegExp(r'..'),
+                          (match) => '${match.group(0)}:',
+                        )
+                        .replaceFirst(RegExp(r':$'), ''),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
+                if (state.tlsSubjectAltNames.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    l10n.tr('settings.api.tls.sans'),
+                    style: theme.textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  SelectableText(
+                    state.tlsSubjectAltNames.join(', '),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
+                if (state.tlsNotAfter != null) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    l10n.tr(
+                      'settings.api.tls.validUntil',
+                      params: <String, String>{
+                        'date': state.tlsNotAfter!
+                            .toUtc()
+                            .toIso8601String()
+                            .substring(0, 10),
+                      },
+                    ),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              OutlinedButton.icon(
+                key: const ValueKey<String>('api-copy-cert-button'),
+                onPressed: busy ? null : _copyCertificate,
+                icon: const Icon(Icons.copy_outlined),
+                label: Text(l10n.tr('settings.api.tls.copyCert')),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>('api-regenerate-cert-button'),
+                onPressed: busy ? null : _confirmRegenerateCertificate,
+                icon: const Icon(Icons.autorenew),
+                label: Text(l10n.tr('settings.api.tls.regenerate')),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+              ),
+            ],
+          ),
+        ],
         if (state.allowLan) ...<Widget>[
           const SizedBox(height: 4),
           Container(

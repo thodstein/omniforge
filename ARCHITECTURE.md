@@ -1183,3 +1183,47 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   автообновлением; физическое Android-устройство и интерактивный Windows-трей/меню недоступны для проверки;
   `bundle_engines=true` в CI не запускался (скрипт и ветка workflow проверены статически; локальные движки
   собираются стандартным путём).
+
+### 14.10. Третий проход /max (2026-12-29): HTTPS для локального API и single-instance Windows
+
+- **Локальный HTTPS API.** `lib/integration/api/api_tls.dart`: `ApiTlsCertificate` (PEM-сертификат/ключ, SHA-256
+  отпечаток DER, SAN, срок) и `generateApiTlsCertificate` (RSA-2048 в `Isolate.run`). Сертификат — собственный
+  X.509 v3 билдер на `pointycastle/asn1.dart` + `CryptoUtils.rsaSign` (basic_utils): версия 3, случайный 128-битный
+  serial, `sha256WithRSAEncryption`, `CN`/`O`, `UTCTime`, SPKI, расширения `KeyUsage` (digitalSignature +
+  keyEncipherment), `ExtendedKeyUsage` (serverAuth), `BasicConstraints` (CA=false), `SubjectAlternativeName` с
+  корректными типами: DNS — контекстный тег `0x82`, IP — `0x87` (4/16 байт). Штатный
+  `X509Utils.generateSelfSignedCertificate` не используется: его расширения/EC-сертификат BoringSSL отвергает с
+  `CANNOT_PARSE_LEAF_CERT`, а IP-SAN он кодирует как DNS. `collectLocalTlsSubjectNames` собирает `localhost`,
+  `127.0.0.1`, `::1` и адреса локальных интерфейсов; отпечаток считается по DER.
+- **Интеграция TLS.** `ApiSettingKeys.tlsEnabled = 'api.tlsEnabled'` (Drift), `KeyStore`
+  `omniforge.api.tlsCertificate` (JSON с PEM/ключом; приватный ключ не логируется и не экспортируется профилем);
+  `ApiConfig.securityContext`, `isTls`, `scheme`. `LocalApiServer.start()` использует `HttpServer.bindSecure`, URL
+  `loopbackUrl`/`lanUrls` получают схему `https`. `ApiServerController`: `setTlsEnabled`,
+  `regenerateTlsCertificate`, `_composeState`/`_ensureTlsCertificate` (автогенерация при отсутствии/истечении,
+  SAN по текущим интерфейсам), перезапуск сервера, поля состояния `tlsEnabled`, `tlsFingerprint`,
+  `tlsCertificatePem`, `tlsSubjectAltNames`, `tlsNotAfter`. `ApiSection`: переключатель `api-tls-switch`, блок
+  отпечатка/SAN/срока, копирование PEM (`api-copy-cert-button`), перегенерация с подтверждением
+  (`api-regenerate-cert-button`); QR-диалоги автоматически используют `https`-адрес. `ApiTlsCertificate.toServerContext`
+  и `toClientTrustContext` создают `SecurityContext`; CLI получил `--ca-cert <файл>`/`OMNIFORGE_API_CA_CERT` и
+  `--insecure` (`omniforge_cli.dart`), проверку HTTPS-URI и явные ошибки сертификата.
+- **Single-instance Windows.** `windows/runner/main.cpp`: именованный mutex `Local\OmniForge.SingleInstance`
+  (`CreateMutexW`); при `ERROR_ALREADY_EXISTS` второй процесс ищет окно класса `FLUTTER_RUNNER_WIN32_WINDOW`,
+  отправляет `WM_COPYDATA` (`dwData = 0x4F463031`, UTF-16 `GetCommandLineW()`, лимит 32 K символов) через
+  `SendMessageTimeoutW`, показывает/восстанавливает окно, закрывает mutex и завершается с кодом 0. Первый экземпляр
+  обрабатывает `WM_COPYDATA` в `FlutterWindow::MessageHandler` →
+  `ShellIntegration::HandleSecondInstanceCommandLine` (`CommandLineToArgvW`, до 64 аргументов, UTF-8) →
+  MethodChannel `com.thodstein.omniforge/windows_shell` метод `onStartupArgs`. `WindowsShell.startupArgsEvents`
+  транслирует поток `List<String>` (фильтрация пустых/нестроковых, лимит 64); `IntegrationBootstrap` подписывается
+  в `_restoreWindowsIntegration` и вызывает `_dispatchStartupArguments(..., source: 'повторный запуск')`
+  (отмена подписки в `dispose`). Проверено реальным запуском release exe: второй экземпляр завершился с кодом 0,
+  первый продолжил работу, а в `app.log` появилось сообщение Dart-обработчика о полученных аргументах.
+- **Тесты.** `test/integration/api_tls_test.dart` (генерация/сериализация/валидация/истёкший сертификат, реальный
+  HTTPS handshake + 401/200, CLI `--ca-cert`/env/`--insecure`/недоверенный/отсутствующий сертификат),
+  `test/integration/api_controller_test.dart` (включение HTTPS, запросы, перегенерация отпечатка, отключение),
+  `test/widget/api_settings_test.dart` (UI-переключатель и отображение сертификата),
+  `test/platform/windows_shell_test.dart` (`startupArgsEvents`: фильтрация/лимит/не-Windows),
+  `test/features/integration/app_bootstrap_test.dart` (`onStartupArgs` ставит `pipeline.run`).
+- **Ограничения.** LAN Drop остаётся HTTP (одноразовая передача в доверенной сети); клиенты без доверия к PEM
+  должны использовать `--ca-cert` или `--insecure`; кастомные ONNX-модели OCR, пошаговая пауза/Isolate-пул,
+  `pdf.extract` images/attachments на Android, AAB-обновления, физическое Android-устройство и интерактивный
+  Windows-трей/меню остаются как ранее; `bundle_engines=true` в CI не запускался.

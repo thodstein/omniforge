@@ -37,6 +37,7 @@ dependencies:
   basic_utils: ^5.8.2
   asn1lib: ^1.6.9
   cryptography: ^2.9.0
+  pointycastle: ^4.0.0
   archive: ^4.8.0
   xml: ^7.4.0
 

@@ -13,6 +13,7 @@ import '../../engines/base_engine.dart';
 import '../lan_drop/lan_drop_service.dart';
 import 'api_config.dart';
 import 'api_models.dart';
+import 'api_tls.dart';
 import 'api_tokens.dart';
 import 'local_api_server.dart';
 import 'webhooks.dart';
@@ -31,6 +32,12 @@ abstract final class ApiSettingKeys {
 
   /// Ключ JSON-списка дополнительных токенов с ограниченными правами.
   static const String scopedTokens = 'omniforge.api.scopedTokens';
+
+  /// Настройка «шифровать локальный API по HTTPS (самоподписанный сертификат)».
+  static const String tlsEnabled = 'api.tlsEnabled';
+
+  /// Ключ самоподписанного TLS-сертификата и ключа в `KeyStore`.
+  static const String tlsCertificate = 'omniforge.api.tlsCertificate';
 
   static const int defaultPort = 48920;
   static const int minPort = 1024;
@@ -121,6 +128,11 @@ class ApiServerState {
     required this.token,
     this.allowedRoots = const <String>[],
     this.scopedTokens = const <ApiScopedToken>[],
+    this.tlsEnabled = false,
+    this.tlsFingerprint,
+    this.tlsCertificatePem,
+    this.tlsSubjectAltNames = const <String>[],
+    this.tlsNotAfter,
     this.loopbackUrl,
     this.lanUrls = const <String>[],
     this.error,
@@ -148,7 +160,22 @@ class ApiServerState {
   /// Дополнительные токены с ограниченными правами (scope-based access).
   final List<ApiScopedToken> scopedTokens;
 
-  /// Адрес `http://127.0.0.1:<port>`, пока сервер запущен.
+  /// Включён ли локальный HTTPS (самоподписанный сертификат).
+  final bool tlsEnabled;
+
+  /// SHA-256 отпечаток локального TLS-сертификата (hex).
+  final String? tlsFingerprint;
+
+  /// PEM-сертификат (публичная часть, можно копировать/экспортировать).
+  final String? tlsCertificatePem;
+
+  /// SAN сертификата (`DNS:…`, `IP:…`).
+  final List<String> tlsSubjectAltNames;
+
+  /// Срок действия TLS-сертификата (UTC).
+  final DateTime? tlsNotAfter;
+
+  /// Адрес `http://127.0.0.1:<port>` или `https://…`, пока сервер запущен.
   final String? loopbackUrl;
 
   /// LAN-адреса сервера, пока сервер запущен в LAN-режиме.
@@ -168,6 +195,11 @@ class ApiServerState {
     String? token,
     List<String>? allowedRoots,
     List<ApiScopedToken>? scopedTokens,
+    bool? tlsEnabled,
+    String? tlsFingerprint,
+    String? tlsCertificatePem,
+    List<String>? tlsSubjectAltNames,
+    DateTime? tlsNotAfter,
     String? loopbackUrl,
     bool clearLoopbackUrl = false,
     List<String>? lanUrls,
@@ -183,6 +215,11 @@ class ApiServerState {
       token: token ?? this.token,
       allowedRoots: allowedRoots ?? this.allowedRoots,
       scopedTokens: scopedTokens ?? this.scopedTokens,
+      tlsEnabled: tlsEnabled ?? this.tlsEnabled,
+      tlsFingerprint: tlsFingerprint ?? this.tlsFingerprint,
+      tlsCertificatePem: tlsCertificatePem ?? this.tlsCertificatePem,
+      tlsSubjectAltNames: tlsSubjectAltNames ?? this.tlsSubjectAltNames,
+      tlsNotAfter: tlsNotAfter ?? this.tlsNotAfter,
       loopbackUrl: clearLoopbackUrl ? null : (loopbackUrl ?? this.loopbackUrl),
       lanUrls: lanUrls ?? this.lanUrls,
       error: clearError ? null : (error ?? this.error),
@@ -197,12 +234,14 @@ class _ApiSettings {
     required this.allowLan,
     required this.port,
     required this.allowedRoots,
+    required this.tlsEnabled,
   });
 
   final bool enabled;
   final bool allowLan;
   final int port;
   final List<String> allowedRoots;
+  final bool tlsEnabled;
 }
 
 /// Контроллер локального REST/WebSocket API: настройки в Drift, токен в
@@ -258,6 +297,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     required bool enabled,
     required bool allowLan,
     required int port,
+    bool? tlsEnabled,
   }) async {
     _validatePort(port);
     await _locked(() async {
@@ -272,23 +312,32 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         allowLan ? 'true' : 'false',
       );
       await database.setSetting(ApiSettingKeys.port, '$port');
+      if (tlsEnabled != null) {
+        await database.setSetting(
+          ApiSettingKeys.tlsEnabled,
+          tlsEnabled ? 'true' : 'false',
+        );
+      }
       if (!_active) return;
       final allowedRootsRaw = await database.getSetting(
         ApiSettingKeys.allowedRoots,
       );
+      final storedTls =
+          tlsEnabled ??
+          ((await database.getSetting(ApiSettingKeys.tlsEnabled)) == 'true');
       if (!_active) return;
       final token = await _ensureToken();
       if (!_active) return;
       final scopedTokens = await _loadScopedTokens();
       if (!_active) return;
-      final base = ApiServerState(
+      final base = await _composeState(
         enabled: enabled,
-        running: false,
         allowLan: allowLan,
         port: port,
         token: token,
         allowedRoots: parseAllowedRootsSetting(allowedRootsRaw),
         scopedTokens: scopedTokens,
+        tlsEnabled: storedTls,
         busy: true,
       );
       _setState(base);
@@ -322,6 +371,65 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       allowLan: value,
       port: current.port,
     );
+  }
+
+  /// Включает/выключает локальный HTTPS (самоподписанный сертификат).
+  Future<void> setTlsEnabled(bool value) async {
+    final database = await _databaseOrNull();
+    if (database == null) return;
+    final current = await _readSettings(database);
+    if (!_active) return;
+    await applyConfig(
+      enabled: current.enabled,
+      allowLan: current.allowLan,
+      port: current.port,
+      tlsEnabled: value,
+    );
+  }
+
+  /// Перегенерирует self-signed TLS-сертификат (новые SAN/срок/ключ).
+  Future<void> regenerateTlsCertificate() async {
+    await _locked(() async {
+      final database = await _databaseOrNull();
+      if (database == null) return;
+      final current = await _readSettings(database);
+      if (!_active) return;
+      try {
+        await _ensureTlsCertificate(forceRegenerate: true);
+      } on Object catch (error) {
+        final message = error is ApiTlsException
+            ? error.message
+            : 'Не удалось перегенерировать TLS-сертификат: $error';
+        final existing = await _composeState(
+          enabled: current.enabled,
+          allowLan: current.allowLan,
+          port: current.port,
+          token: await _ensureToken(),
+          allowedRoots: current.allowedRoots,
+          scopedTokens: await _loadScopedTokens(),
+          tlsEnabled: current.tlsEnabled,
+        );
+        if (_active) _setState(existing.copyWith(error: message));
+        return;
+      }
+      if (!_active) return;
+      final token = await _ensureToken();
+      if (!_active) return;
+      final base = await _composeState(
+        enabled: current.enabled,
+        allowLan: current.allowLan,
+        port: current.port,
+        token: token,
+        allowedRoots: current.allowedRoots,
+        scopedTokens: await _loadScopedTokens(),
+        tlsEnabled: current.tlsEnabled,
+        busy: true,
+      );
+      _setState(base);
+      final result = await _finishApply(database, base);
+      if (!_active) return;
+      _setState(result);
+    });
   }
 
   /// Меняет порт и перезапускает сервер при необходимости.
@@ -358,14 +466,14 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return;
       final scopedTokens = await _loadScopedTokens();
       if (!_active) return;
-      final base = ApiServerState(
+      final base = await _composeState(
         enabled: current.enabled,
-        running: false,
         allowLan: current.allowLan,
         port: current.port,
         token: token,
         allowedRoots: normalized,
         scopedTokens: scopedTokens,
+        tlsEnabled: current.tlsEnabled,
         busy: true,
       );
       _setState(base);
@@ -388,14 +496,14 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return;
       final scopedTokens = await _loadScopedTokens();
       if (!_active) return;
-      final base = ApiServerState(
+      final base = await _composeState(
         enabled: current.enabled,
-        running: false,
         allowLan: current.allowLan,
         port: current.port,
         token: token,
         allowedRoots: current.allowedRoots,
         scopedTokens: scopedTokens,
+        tlsEnabled: current.tlsEnabled,
         busy: true,
       );
       _setState(base);
@@ -504,12 +612,15 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         (await database.getSetting(ApiSettingKeys.allowLan)) == 'true';
     final portRaw = await database.getSetting(ApiSettingKeys.port);
     final rootsRaw = await database.getSetting(ApiSettingKeys.allowedRoots);
+    final tlsEnabled =
+        (await database.getSetting(ApiSettingKeys.tlsEnabled)) == 'true';
     final parsed = _parsePort(portRaw);
     return _ApiSettings(
       enabled: enabled,
       allowLan: allowLan,
       port: parsed ?? ApiSettingKeys.defaultPort,
       allowedRoots: parseAllowedRootsSetting(rootsRaw),
+      tlsEnabled: tlsEnabled,
     );
   }
 
@@ -537,6 +648,76 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     final keyStore = ref.read(keyStoreProvider);
     return parseApiScopedTokens(
       await keyStore.read(ApiSettingKeys.scopedTokens),
+    );
+  }
+
+  Future<ApiTlsCertificate?> _loadTlsCertificate() async {
+    final keyStore = ref.read(keyStoreProvider);
+    return ApiTlsCertificate.fromStorageJson(
+      await keyStore.read(ApiSettingKeys.tlsCertificate),
+    );
+  }
+
+  /// Загружает действующий самоподписанный TLS-сертификат или генерирует
+  /// новый (с SAN для localhost, loopback и локальных интерфейсов).
+  Future<ApiTlsCertificate> _ensureTlsCertificate({
+    bool forceRegenerate = false,
+  }) async {
+    final keyStore = ref.read(keyStoreProvider);
+    if (!forceRegenerate) {
+      final existing = await _loadTlsCertificate();
+      if (existing != null && !existing.isExpired) return existing;
+    }
+    final names = await collectLocalTlsSubjectNames();
+    final generated = await generateApiTlsCertificate(
+      dnsNames: names.dnsNames,
+      ipAddresses: names.ipAddresses,
+    );
+    await keyStore.write(
+      ApiSettingKeys.tlsCertificate,
+      generated.toStorageJson(),
+    );
+    return generated;
+  }
+
+  Future<ApiServerState> _composeState({
+    required bool enabled,
+    required bool allowLan,
+    required int port,
+    required String token,
+    required List<String> allowedRoots,
+    required List<ApiScopedToken> scopedTokens,
+    required bool tlsEnabled,
+    bool busy = false,
+  }) async {
+    ApiTlsCertificate? cert;
+    if (tlsEnabled) {
+      try {
+        cert = await _loadTlsCertificate();
+        if (cert == null || cert.isExpired) {
+          cert = await _ensureTlsCertificate(forceRegenerate: cert != null);
+        }
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Не удалось подготовить TLS-сертификат API: ${error.runtimeType}',
+        );
+      }
+    }
+    return ApiServerState(
+      enabled: enabled,
+      running: false,
+      allowLan: allowLan,
+      port: port,
+      token: token,
+      allowedRoots: allowedRoots,
+      scopedTokens: scopedTokens,
+      tlsEnabled: tlsEnabled,
+      tlsFingerprint: cert?.fingerprintSha256,
+      tlsCertificatePem: cert?.certificatePem,
+      tlsSubjectAltNames: cert?.subjectAltNames ?? const <String>[],
+      tlsNotAfter: cert?.notAfter,
+      busy: busy,
     );
   }
 
@@ -583,14 +764,14 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return created;
       final token = await _ensureToken();
       if (!_active) return created;
-      final base = ApiServerState(
+      final base = await _composeState(
         enabled: current.enabled,
-        running: false,
         allowLan: current.allowLan,
         port: current.port,
         token: token,
         allowedRoots: current.allowedRoots,
         scopedTokens: updated,
+        tlsEnabled: current.tlsEnabled,
         busy: true,
       );
       _setState(base);
@@ -618,14 +799,14 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
       if (!_active) return;
       final token = await _ensureToken();
       if (!_active) return;
-      final base = ApiServerState(
+      final base = await _composeState(
         enabled: current.enabled,
-        running: false,
         allowLan: current.allowLan,
         port: current.port,
         token: token,
         allowedRoots: current.allowedRoots,
         scopedTokens: updated,
+        tlsEnabled: current.tlsEnabled,
         busy: true,
       );
       _setState(base);
@@ -641,14 +822,14 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
     if (!_active) return _defaultState();
     final scopedTokens = await _loadScopedTokens();
     if (!_active) return _defaultState();
-    final base = ApiServerState(
+    final base = await _composeState(
       enabled: settings.enabled,
-      running: false,
       allowLan: settings.allowLan,
       port: settings.port,
       token: token,
       allowedRoots: settings.allowedRoots,
       scopedTokens: scopedTokens,
+      tlsEnabled: settings.tlsEnabled,
     );
     if (!settings.enabled) {
       await _stopCurrentServer();
@@ -688,6 +869,28 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         busy: false,
       );
     }
+    SecurityContext? securityContext;
+    ApiTlsCertificate? tlsCertificate;
+    if (base.tlsEnabled) {
+      try {
+        var cert = await _loadTlsCertificate();
+        if (cert == null || cert.isExpired) {
+          cert = await _ensureTlsCertificate(forceRegenerate: cert != null);
+        }
+        tlsCertificate = cert;
+        securityContext = cert.toServerContext();
+      } on Object catch (error) {
+        return base.copyWith(
+          running: false,
+          clearLoopbackUrl: true,
+          lanUrls: const <String>[],
+          error: error is ApiTlsException
+              ? error.message
+              : 'Не удалось подготовить TLS-сертификат: ${_describeError(error)}',
+          busy: false,
+        );
+      }
+    }
     final ApiConfig config;
     try {
       config = ApiConfig(
@@ -695,6 +898,7 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         port: base.port,
         token: base.token,
         scopedTokens: base.scopedTokens,
+        securityContext: securityContext,
       );
     } on ApiConfigException catch (error) {
       return base.copyWith(
@@ -764,6 +968,13 @@ class ApiServerController extends AsyncNotifier<ApiServerState> {
         token: base.token,
         loopbackUrl: server.loopbackUrl,
         lanUrls: server.lanUrls,
+        tlsFingerprint:
+            tlsCertificate?.fingerprintSha256 ?? base.tlsFingerprint,
+        tlsCertificatePem:
+            tlsCertificate?.certificatePem ?? base.tlsCertificatePem,
+        tlsSubjectAltNames:
+            tlsCertificate?.subjectAltNames ?? base.tlsSubjectAltNames,
+        tlsNotAfter: tlsCertificate?.notAfter ?? base.tlsNotAfter,
         clearError: true,
         busy: false,
       );

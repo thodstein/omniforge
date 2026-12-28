@@ -13,6 +13,13 @@ Future<void> _sendTrayEvent(Object? arguments) async {
       .handlePlatformMessage(WindowsShell.channelName, data, (ByteData? _) {});
 }
 
+Future<void> _sendStartupArgs(Object? arguments) async {
+  final call = MethodCall('onStartupArgs', arguments);
+  final data = const StandardMethodCodec().encodeMethodCall(call);
+  await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .handlePlatformMessage(WindowsShell.channelName, data, (ByteData? _) {});
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -106,6 +113,54 @@ void main() {
     tearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(_channel, null);
+    });
+
+    test(
+      'startupArgsEvents транслирует onStartupArgs и фильтрует мусор',
+      () async {
+        final shell = WindowsShell(isWindowsOverride: true);
+        final events = <List<String>>[];
+        final sub = shell.startupArgsEvents.listen(events.add);
+        addTearDown(() async {
+          await sub.cancel();
+          await shell.dispose();
+        });
+
+        await _sendStartupArgs(<Object?>[
+          '--pipeline',
+          'p1',
+          '--out-dir',
+          'out',
+          'in.pdf',
+        ]);
+        await _sendStartupArgs(<Object?>[]);
+        await _sendStartupArgs('bad');
+        await _sendStartupArgs(<Object?>[1, '', '--pipeline']);
+        await _sendStartupArgs(<Object?>[
+          '--pipeline',
+          'p2',
+          ...List<String>.filled(80, 'x'),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(events, hasLength(3));
+        expect(events[0], <String>[
+          '--pipeline',
+          'p1',
+          '--out-dir',
+          'out',
+          'in.pdf',
+        ]);
+        expect(events[1], <String>['--pipeline']);
+        expect(events[2], hasLength(64));
+        expect(events[2].take(2), <String>['--pipeline', 'p2']);
+      },
+    );
+
+    test('на не-Windows startupArgsEvents пустой', () async {
+      final shell = WindowsShell(isWindowsOverride: false);
+      addTearDown(shell.dispose);
+      expect(await shell.startupArgsEvents.isEmpty, isTrue);
     });
 
     test('ping и pingAvailable возвращают состояние канала', () async {

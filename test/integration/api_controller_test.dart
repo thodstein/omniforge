@@ -484,4 +484,108 @@ void main() {
       }
     },
   );
+
+  test(
+    'TLS локального API: включение, HTTPS, перегенерация и отключение',
+    () async {
+      final h = await _createHarness();
+      final container = h.createContainer();
+      HttpClient? client;
+      try {
+        final state0 = await container.read(apiServerControllerProvider.future);
+        expect(state0.running, isTrue, reason: state0.error);
+        expect(state0.tlsEnabled, isFalse);
+        expect(state0.loopbackUrl, startsWith('http://'));
+
+        final controller = container.read(apiServerControllerProvider.notifier);
+        await controller.applyConfig(
+          enabled: true,
+          allowLan: false,
+          port: h.port,
+          tlsEnabled: true,
+        );
+        final tlsState = container
+            .read(apiServerControllerProvider)
+            .asData
+            ?.value;
+        expect(tlsState?.tlsEnabled, isTrue);
+        expect(tlsState?.running, isTrue, reason: tlsState?.error);
+        expect(tlsState?.error, isNull);
+        expect(tlsState?.loopbackUrl, startsWith('https://127.0.0.1:'));
+        expect(tlsState?.tlsFingerprint, hasLength(64));
+        expect(tlsState?.tlsCertificatePem, contains('BEGIN CERTIFICATE'));
+        expect(tlsState?.tlsSubjectAltNames, contains('IP:127.0.0.1'));
+        expect(tlsState?.tlsNotAfter, isNotNull);
+        final storedCert = await h.keyStore.read(ApiSettingKeys.tlsCertificate);
+        expect(storedCert, contains('BEGIN CERTIFICATE'));
+        expect(await h.db.getSetting(ApiSettingKeys.tlsEnabled), 'true');
+
+        var trustContext = SecurityContext(withTrustedRoots: false)
+          ..setTrustedCertificatesBytes(
+            utf8.encode(tlsState!.tlsCertificatePem!),
+          );
+        client = HttpClient(context: trustContext)
+          ..connectionTimeout = const Duration(seconds: 3);
+        final httpsHealth = await _getJson(
+          client,
+          'https://127.0.0.1:${h.port}/api/v1/health',
+        );
+        expect(httpsHealth.statusCode, 200);
+        expect(httpsHealth.json['status'], 'ready');
+        final presets = await _getJson(
+          client,
+          'https://127.0.0.1:${h.port}/api/v1/presets',
+          token: h.token,
+        );
+        expect(presets.statusCode, 200);
+
+        final oldFingerprint = tlsState.tlsFingerprint;
+        await controller.regenerateTlsCertificate();
+        final rotated = container
+            .read(apiServerControllerProvider)
+            .asData
+            ?.value;
+        expect(rotated?.running, isTrue, reason: rotated?.error);
+        expect(rotated?.tlsEnabled, isTrue);
+        expect(rotated?.tlsFingerprint, isNot(oldFingerprint));
+        expect(rotated?.tlsFingerprint, hasLength(64));
+        client.close(force: true);
+        client = null;
+
+        trustContext = SecurityContext(withTrustedRoots: false)
+          ..setTrustedCertificatesBytes(
+            utf8.encode(rotated!.tlsCertificatePem!),
+          );
+        client = HttpClient(context: trustContext)
+          ..connectionTimeout = const Duration(seconds: 3);
+        final afterRotate = await _getJson(
+          client,
+          'https://127.0.0.1:${h.port}/api/v1/health',
+        );
+        expect(afterRotate.statusCode, 200);
+
+        client.close(force: true);
+        client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+        await controller.setTlsEnabled(false);
+        final httpState = container
+            .read(apiServerControllerProvider)
+            .asData
+            ?.value;
+        expect(httpState?.tlsEnabled, isFalse);
+        expect(httpState?.running, isTrue, reason: httpState?.error);
+        expect(httpState?.loopbackUrl, startsWith('http://127.0.0.1:'));
+        expect(await h.db.getSetting(ApiSettingKeys.tlsEnabled), 'false');
+        final httpHealth = await _getJson(
+          client,
+          'http://127.0.0.1:${h.port}/api/v1/health',
+        );
+        expect(httpHealth.statusCode, 200);
+      } finally {
+        client?.close(force: true);
+        container.dispose();
+        await _waitPortFree(h.port);
+        await h.dispose();
+      }
+    },
+  );
 }

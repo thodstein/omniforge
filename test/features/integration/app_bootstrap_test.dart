@@ -1083,4 +1083,94 @@ void main() {
       await harness.dispose(tester);
     },
   );
+
+  testWidgets(
+    'IntegrationBootstrap: onStartupArgs от второго запуска ставит пайплайн',
+    (tester) async {
+      final sandbox = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('omniforge_second_launch_'),
+      ))!;
+      final db = AppDatabase.memory();
+      final tempManager = TempFileManager(
+        Directory(p.join(sandbox.path, 'temp')),
+      );
+      final queue = _RecordingQueue(database: db, tempFileManager: tempManager);
+      final paths = AppPaths.create(
+        dataDir: Directory(p.join(sandbox.path, 'data')),
+        systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+      );
+      final shell = WindowsShell(isWindowsOverride: true);
+      final foreground = AndroidForegroundService(isAndroidOverride: false);
+      final intents = AndroidExternalIntents(isAndroidOverride: false);
+      final bridge = AndroidContentProviderBridge(isAndroidOverride: false);
+      await tester.runAsync(() async {
+        await db.savePipeline(
+          id: 'p1',
+          name: 'Ночной',
+          graphJson: '{"nodes":[],"edges":[]}',
+        );
+        await paths.ensureDirectories();
+      });
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final outDir = p.join(sandbox.path, 'out');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appPathsProvider.overrideWithValue(paths),
+            databaseProvider.overrideWith((ref) async => db),
+            jobQueueProvider.overrideWith((ref) async => queue),
+            windowsShellProvider.overrideWithValue(shell),
+            androidForegroundServiceProvider.overrideWithValue(foreground),
+            androidExternalIntentsProvider.overrideWithValue(intents),
+            androidContentProviderBridgeProvider.overrideWithValue(bridge),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: IntegrationBootstrap(
+              navigatorKey: navigatorKey,
+              child: const Scaffold(body: Text('Готово')),
+            ),
+          ),
+        ),
+      );
+      await _settleBootstrap(tester);
+      final call = MethodCall('onStartupArgs', <String>[
+        '--pipeline',
+        'p1',
+        p.join(sandbox.path, 'input.pdf'),
+        '--out-dir',
+        outDir,
+      ]);
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            WindowsShell.channelName,
+            const StandardMethodCodec().encodeMethodCall(call),
+            (ByteData? _) {},
+          );
+      for (var i = 0; i < 200 && queue.jobs.isEmpty; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(queue.jobs, hasLength(1));
+      final job = queue.jobs.single;
+      expect(job.kind, 'pipeline.run');
+      expect(job.input['pipelineId'], 'p1');
+      expect(job.input['inputs'], <String>[p.join(sandbox.path, 'input.pdf')]);
+      expect(job.input['outputDir'], p.normalize(p.absolute(outDir)));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(() async {
+        await foreground.dispose();
+        await intents.dispose();
+        await bridge.stop();
+        await shell.dispose();
+        queue.dispose();
+        await db.close();
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+    },
+  );
 }

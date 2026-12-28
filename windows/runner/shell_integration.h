@@ -36,6 +36,10 @@ public:
   // quick_capture: WM_APP + 0x51).
   static constexpr UINT kTrayCallbackMessage = WM_APP + 0x60;
 
+  // Идентификатор WM_COPYDATA с командной строкой второго экземпляра
+  // (single-instance mutex в main.cpp → уже запущенное окно).
+  static constexpr ULONG_PTR kSecondInstanceCopyData = 0x4F463031;
+
   explicit ShellIntegration(HWND host_window);
   ~ShellIntegration();
 
@@ -64,6 +68,11 @@ public:
 
   // Пересоздаёт значок трея после перезапуска Проводника (TaskbarCreated).
   bool HandleTaskbarCreated(UINT message);
+
+  // Разбирает командную строку второго запуска (UTF-16, как GetCommandLineW)
+  // и отправляет аргументы (без имени исполняемого файла) в Dart событием
+  // onStartupArgs для постановки пайплайна из контекстного меню Проводника.
+  void HandleSecondInstanceCommandLine(const std::wstring &command_line);
 
 private:
   void HandleMethodCall(

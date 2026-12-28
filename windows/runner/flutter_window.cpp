@@ -98,6 +98,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       shell_integration_->HandleTrayMessage(wparam, lparam)) {
     return 0;
   }
+  if (message == WM_COPYDATA && shell_integration_) {
+    const auto *data = reinterpret_cast<const COPYDATASTRUCT *>(lparam);
+    if (data != nullptr &&
+        data->dwData == ShellIntegration::kSecondInstanceCopyData &&
+        data->lpData != nullptr && data->cbData >= sizeof(wchar_t) &&
+        data->cbData <= 64 * 1024) {
+      const size_t count = data->cbData / sizeof(wchar_t);
+      std::wstring command_line(static_cast<const wchar_t *>(data->lpData),
+                                count);
+      while (!command_line.empty() && command_line.back() == L'\0') {
+        command_line.pop_back();
+      }
+      shell_integration_->HandleSecondInstanceCommandLine(command_line);
+      return TRUE;
+    }
+  }
 
   // Глобальные хоткеи и уведомления буфера обмена обрабатываем до Flutter и
   // DefWindowProc.
