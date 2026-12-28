@@ -1295,16 +1295,29 @@ Version metadata 7 с; Guards 37 с; Flutter analyze & tests 3m46s (`No issues f
 
 **Проверки (локально, 2026-12-29)**
 
-| Проверка                | Команда/охват                                                                                              | Результат                                                                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Форматирование/анализ   | `dart format lib test`; `flutter analyze --no-pub`                                                         | PASS: 336 файлов, 0 изменений; **No issues found**                                                                                         |
-| Core + security         | `flutter test --no-pub -j 1 test/core test/security`                                                       | PASS: **583** теста                                                                                                                        |
-| Features + integration  | `flutter test --no-pub -j 1 test/features test/integration`                                                | PASS: **289** тестов (включая TLS/HTTPS, CLI `--ca-cert`/`--insecure`, controller, webhooks, app bootstrap)                                |
-| API/CLI точечно         | `api_tls`, `api_scoped_tokens`, `api_controller`, `api_config`, `api_local_api_server`, CLI, app_bootstrap | PASS: 65 + 62 теста                                                                                                                        |
-| Widget + platform       | `test/widget/{app,api_settings,settings_integration,profile_section}`; `test/platform`                     | PASS: **113** тестов (включая HTTPS-переключатель и отображение сертификата)                                                               |
-| Windows release + CLI   | `flutter build windows --release`; `dart compile exe tool/omniforge_cli_entry.dart`                        | PASS: exe 224 256 Б, 23 файла/46 476 256 Б; `omniforge-cli.exe` 7 104 512 Б; `--help` содержит TLS-флаги                                   |
-| Single-instance runtime | два запуска release `omniforge.exe`; второй с `--pipeline`                                                 | PASS: p1 жив, p2 exit 0, в `app.log` — `Аргументы запуска (повторный запуск): Флаг --pipeline требует значение.`                           |
-| Android x64 APK         | `flutter build apk --release --no-pub --target-platform android-x64`                                       | PASS: `app-release.apk` 177 916 247 Б (169.7 МБ); первый прогон упал из-за повреждённого кэша Gradle transforms, после очистки кэша — PASS |
+| Проверка                | Команда/охват                                                                                              | Результат                                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ   | `dart format lib test`; `flutter analyze --no-pub`                                                         | PASS: 336 файлов, 0 изменений; **No issues found**                                                                                                                            |
+| Core + security         | `flutter test --no-pub -j 1 test/core test/security`                                                       | PASS: **583** теста                                                                                                                                                           |
+| Features + integration  | `flutter test --no-pub -j 1 test/features test/integration`                                                | PASS: **289** тестов (включая TLS/HTTPS, CLI `--ca-cert`/`--insecure`, controller, webhooks, app bootstrap)                                                                   |
+| API/CLI точечно         | `api_tls`, `api_scoped_tokens`, `api_controller`, `api_config`, `api_local_api_server`, CLI, app_bootstrap | PASS: 65 + 62 теста                                                                                                                                                           |
+| Widget + platform       | `test/widget/{app,api_settings,settings_integration,profile_section}`; `test/platform`                     | PASS: **113** тестов (включая HTTPS-переключатель и отображение сертификата)                                                                                                  |
+| Windows release + CLI   | `flutter build windows --release`; `dart compile exe tool/omniforge_cli_entry.dart`                        | PASS: exe 224 256 Б, 23 файла/46 476 256 Б; `omniforge-cli.exe` 7 104 512 Б; `--help` содержит TLS-флаги                                                                      |
+| Single-instance runtime | два запуска release `omniforge.exe`; второй с `--pipeline`                                                 | PASS: p1 жив, p2 exit 0, в `app.log` — `Аргументы запуска (повторный запуск): Флаг --pipeline требует значение.`                                                              |
+| Android x64 APK         | `flutter build apk --release --no-pub --target-platform android-x64`                                       | PASS: `app-release.apk` 177 916 247 Б (169.7 МБ); первый прогон упал из-за повреждённого кэша Gradle transforms, после очистки кэша — PASS                                    |
+| Установщик Inno Setup   | `ISCC.exe /DAppBuild=17`; `/VERYSILENT` install → проверка exe/CLI → uninstall                             | PASS: локальный `OmniForge-setup-0.1.0.exe` 17 762 341 Б; install/uninstall exit 0, каталог удалён                                                                            |
+| CI GitHub Actions       | run [52339755574](https://github.com/thodstein/omniforge/actions/runs/52339755574) (push `ba8c233`)        | PASS: **success** 12m26s; guards 29 с, Flutter 4m09s (0 issues, **1219 passed / 94 skipped**), Windows 5m24s, Android 8m52s (APK+AAB), Publish 2m47s → `auto-latest` build 17 |
+
+**CI и релиз `auto-latest` build 17 (push `ba8c233`, 2026-12-28T16:44:00Z → 16:56:26Z):** workflow run
+[52339755574](https://github.com/thodstein/omniforge/actions/runs/52339755574) — **success** за 12m26s:
+Version metadata 5 с; Guards 29 с; Flutter analyze & tests 4m09s (`No issues found`, **1219 tests passed, 94 skipped**
+на Linux); Windows x64 5m24s (release, AOT `omniforge-cli.exe`, ZIP, установщик Inno Setup); Android 8m52s (APK split
+
+- universal + AAB, JVM-тесты, `apksigner`); Publish 2m47s. Артефакты `auto-latest` build 17 (0.1.0): universal APK
+  **240 274 077 Б**, `arm64-v8a` **104 121 606 Б**, `armeabi-v7a` **92 209 020 Б**, `x86_64` **115 246 331 Б**,
+  **AAB `OmniForge-android-universal.aab` 212 996 474 Б**, Windows ZIP **22 651 378 Б**, установщик
+  **`OmniForge-setup-0.1.0.exe` 17 757 410 Б**, `SHA256SUMS.txt` 673 Б; манифест format 2, build 17 (в `updates`/raw;
+  кэш raw.githack/jsDelivr может отдавать build 16 до обновления).
 
 **Ограничения после третьего прохода (честно)**
 

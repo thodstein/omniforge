@@ -1223,6 +1223,12 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   `test/widget/api_settings_test.dart` (UI-переключатель и отображение сертификата),
   `test/platform/windows_shell_test.dart` (`startupArgsEvents`: фильтрация/лимит/не-Windows),
   `test/features/integration/app_bootstrap_test.dart` (`onStartupArgs` ставит `pipeline.run`).
+- **CI и релиз.** push `ba8c233` → run
+  [52339755574](https://github.com/thodstein/omniforge/actions/runs/52339755574) — success за 12m26s (guards 29 с,
+  Flutter 4m09s: `No issues found`, 1219 passed / 94 skipped, Windows 5m24s, Android 8m52s с AAB и JVM-тестами,
+  publish 2m47s) → `auto-latest` **build 17**: universal APK 240 274 077 Б, arm64 104 121 606 Б, armeabi-v7a
+  92 209 020 Б, x86_64 115 246 331 Б, AAB 212 996 474 Б, Windows ZIP 22 651 378 Б, установщик 17 757 410 Б,
+  `SHA256SUMS.txt` 673 Б. Манифест в `updates`/raw — build 17; CDN-кэш может временно отдавать build 16.
 - **Ограничения.** LAN Drop остаётся HTTP (одноразовая передача в доверенной сети); клиенты без доверия к PEM
   должны использовать `--ca-cert` или `--insecure`; кастомные ONNX-модели OCR, пошаговая пауза/Isolate-пул,
   `pdf.extract` images/attachments на Android, AAB-обновления, физическое Android-устройство и интерактивный
