@@ -1353,4 +1353,27 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   Подключено: `convert.file` (structured data, книги md/txt/html, email parse, image-pdf),
   `convert_spreadsheet_jobs` (structured/xlsx diff/merge), `pdf_jobs` (text.diff, image.diff, pdf.tables,
   N-up/буклет). Тесты: `isolate_pool_test.dart` (14), `job_queue_test.dart` (+2), `spreadsheet_jobs_pool_test.dart`.
-- **Проверки и ограничения** — см. `PROGRESS.md`, раздел «Пятый проход /max».
+- **Проверки.** Локально: `flutter analyze` — 0 issues; Flutter-тесты — core+security 654, features+integration 312,
+  engines 275, widget+platform 177, стресс 2/2; Kotlin `compileReleaseKotlin` + 184 JVM-теста — PASS; Windows
+  release — `omniforge.exe` 224 256 Б; guard 6/6, plugin-syntax, prettier — PASS.
+- **CI и релиз.** push `115d140` → run
+  [52521968393](https://github.com/thodstein/omniforge/actions/runs/52521968393) — success за 14m59s (guards 36 с,
+  Flutter 3m58s: `No issues found`, 1321 passed / 99 skipped, Windows 4m04s, Android 11m51s с AAB и JVM-тестами,
+  publish 2m28s) → `auto-latest` **build 25**: universal APK 244 484 893 Б, arm64 105 432 450 Б, armeabi-v7a
+  93 732 856 Б, x86_64 116 622 711 Б, AAB 216 830 406 Б, Windows ZIP 23 306 314 Б, установщик 18 216 446 Б,
+  `SHA256SUMS.txt` 673 Б. Путь: run `52515370367` упал на Linux-only ожидании `7z.exe` (`e45f339`); bundle-run
+  `52517375645` вскрыл устаревший SHA-256 изменяемого `latest`-ассета FFmpeg — в `115d140` URL FFmpeg/QPDF/
+  ImageMagick/Pandoc/whisper закреплены на immutable-релизах и lock синхронизирован. Повторный
+  `bundle_engines=true` run [52522031836](https://github.com/thodstein/omniforge/actions/runs/52522031836) —
+  success (Windows x64 11m09s; ZIP с движками 469 699 808 Б, установщик 331 699 913 Б). Так как `gh -f
+publish=false` передал строку `'false'`, условие `inputs.publish` посчитало её истиной и run опубликовал
+  экспериментальный build 26; условие workflow исправлено (`== true || == 'true'` для publish/bundle_engines),
+  `auto-latest` восстановлен на build 25 перезапуском publish-job'а run `52521968393`.
+- **Ограничения после пятого прохода.** Android runtime на устройстве/эмуляторе для новых PDFBox-extract и
+  ActivityResult не запускался (JVM/Dart-тесты и `compileReleaseKotlin` — PASS), JPX на Android пропускается;
+  AAB не используется автообновлением (осознанно); RAR/ZSTD только чтение, `zst` size=0, `.tar.*` в два шага;
+  реальные MSG и MOBI/AZW3 не проверялись (синтетические CFB/MOBI6/KF8-фикстуры), DRM/RTF-медиа/KF8 CSS-SVG и
+  fixed-layout не поддержаны; Markdown теряет бинарные медиа/сложную вёрстку DOCX/PPTX (текст/таблицы/ссылки
+  переносятся), PDF→MD — текстовый экспорт; пользовательская OCR-модель — PP-OCR rec и без Android-инференса на
+  устройстве; физическое Android-устройство и интерактивный Windows-трей/меню недоступны; PDF/A — структурный
+  экспорт без veraPDF.

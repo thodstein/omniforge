@@ -182,7 +182,8 @@ sha256=<HMAC-SHA256>`; сбой доставки только логируетс
   строитель проверены тестами/запуском exe); RAR/ZSTD в архивах — только чтение; реальные Outlook MSG и
   MOBI/AZW3-файлы не проверялись (синтетические CFB/MOBI/KF8-тесты; DRM не поддерживается, RTF-картинки/таблицы и
   часть KF8 CSS/SVG/fixed-layout не рендерятся); JPX/JPEG2000 в PDF на Android пропускается (нет gemalto);
-  PDF/A — структурный экспорт без сертификации veraPDF; `bundle_engines=true` проверяется отдельным CI-прогоном.
+  PDF/A — структурный экспорт без сертификации veraPDF; `bundle_engines=true` проверен в CI (run `52522031836`:
+  Windows ZIP с движками 469 699 808 Б, установщик 331 699 913 Б, все SHA-256 сверены).
 
 ## Сборка и релизы
 
@@ -220,7 +221,7 @@ Android-тесты нативного слоя (сканер, геометрия
 
 Установщик Windows (`installer/omniforge.iss`, Inno Setup 6): собрать `flutter build windows --release`, сложить
 `build\windows\x64\runner\Release\*` и `build\omniforge-cli.exe` в `build\windows\package\OmniForge`, затем
-`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=19 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
+`ISCC.exe /DAppVersion=0.1.0 /DAppBuild=25 /DStageDir=... /DOutputDir=dist installer\omniforge.iss`
 (в CI шаги `Build omniforge-cli.exe`, `Ensure Inno Setup`, `Build Windows installer` выполняются автоматически).
 
 LibreOffice 26.8.4 для реальной конвертации офисных форматов:

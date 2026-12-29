@@ -1452,4 +1452,49 @@ Version metadata 4 с; Guards 39 с; Flutter analyze & tests 3m40s (`No issues f
 | Windows release               | `flutter build windows --release`                                          | PASS: `omniforge.exe` 224 256 Б (151 с)                                                                       |
 | Guard/обвязка                 | `node scripts/of-guard.mjs all`; plugin-syntax; prettier --check           | PASS: 6/6; 3 плагина OK; форматирование OK                                                                    |
 
-**CI и релиз** — будут добавлены после push (`main`) и отдельного прогона `bundle_engines=true`.
+**CI и релиз `auto-latest` build 25 (push `115d140`, 2026-12-29T12:36:22Z → 12:51:21Z):** workflow run
+[52521968393](https://github.com/thodstein/omniforge/actions/runs/52521968393) — **success** за 14m59s:
+Version metadata 7 с; Guards 36 с; Flutter analyze & tests 3m58s (`No issues found`, **1321 tests passed, 99 skipped**
+на Linux); Windows x64 4m04s (release, AOT `omniforge-cli.exe`, ZIP, установщик Inno Setup); Android 11m51s (APK
+split + universal + AAB, JVM-тесты, `apksigner`); Publish 2m28s. Артефакты `auto-latest` build 25 (0.1.0):
+universal APK **244 484 893 Б**, `arm64-v8a` **105 432 450 Б**, `armeabi-v7a` **93 732 856 Б**, `x86_64`
+**116 622 711 Б**, **AAB `OmniForge-android-universal.aab` 216 830 406 Б**, Windows ZIP **23 306 314 Б**,
+установщик **`OmniForge-setup-0.1.0.exe` 18 216 446 Б**, `SHA256SUMS.txt` 673 Б; манифест format 2, build 25,
+`released_at` 2026-12-29T12:49:18Z.
+
+**Путь к зелёному CI и проверка `bundle_engines=true`.** Первый run `52515370367` упал на Linux-специфичном
+ожидании `7z.exe` в `archive_engine_test` (исправлено `e45f339`); run `52517339273` прошёл (build 23). Отдельный
+`workflow_dispatch` с `bundle_engines=true,publish=false` (run `52517375645`) упал на шаге загрузки FFmpeg:
+URL `BtbN/FFmpeg-Builds/.../latest/...` меняется, SHA-256 в lock устарел. В `115d140` источники FFmpeg (immutable
+`autobuild-2026-12-25-12-42/ffmpeg-N-130772-g8f210b5753-win64-gpl.zip`, SHA-256 `77e31547…`, 207 974 042 Б),
+QPDF v12.4.4, ImageMagick 7.1.2-39, Pandoc 3.15 и whisper.cpp b5907 закреплены на неизменяемых релизных ассетах
+(lock синхронизирован). Повторный `bundle_engines=true` run
+[52522031836](https://github.com/thodstein/omniforge/actions/runs/52522031836) — **success** (Windows x64 11m09s:
+`Fetch portable engines` + release + ZIP + Inno Setup; Flutter 1321 passed / 99 skipped, Guards, Android — PASS):
+движки скачаны с проверкой SHA-256, Windows ZIP с движками **469 699 808 Б**, установщик **331 699 913 Б**,
+манифест format 2 с частями. `gh workflow run -f publish=false` передал строку `'false'`, которую условие
+`inputs.publish` считало истиной, поэтому этот прогон случайно опубликовал экспериментальный build 26; условие
+workflow исправлено на явное `== true || == 'true'` (и для `bundle_engines`), а `auto-latest` восстановлен на
+build 25 перезапуском publish-job'а run `52521968393`. Итог: `bundle_engines=true` в CI проверен успешно.
+
+**Ограничения после пятого прохода (честно)**
+
+- Пользовательская OCR-модель должна быть совместима с PP-OCR rec; реальный инференс пользовательской модели на
+  Android-устройстве не запускался. Android-изменения (PDFBox `pdf.extract`, `ExternalActionActivity`/ActivityResult)
+  проверены компиляцией `compileReleaseKotlin`, 184 JVM-тестами PDFBox/Intent/Manifest и Dart-моками канала;
+  реальный запуск на физическом устройстве/эмуляторе в этом проходе не выполнялся (ActivityResult на устройстве —
+  `BLOCKED`). JPX/JPEG2000 в PDF на Android не поддерживается (PDFBox-Android без gemalto) — пропускается.
+- AAB собирается и публикуется, но автообновление по-прежнему использует universal/split APK (AAB не
+  устанавливается напрямую — осознанное решение, не ограничение).
+- RAR и ZSTD только на чтение (официальный 7-Zip 26.06 не создаёт их); размер распакованного `zst` в `7z l -slt`
+  пуст (`size == 0`); `.tar.zst`/`.tar.gz` распаковываются в два шага. H.266 воспроизводится плеерами с VVC.
+- Реальные Outlook MSG и MOBI/AZW3-файлы не проверялись: только синтетические CFB/MOBI6/KF8-фикстуры. DRM Amazon
+  не поддерживается; RTF-картинки/таблицы/формулы/цвета не рендерятся; в KF8 не экспортируются CSS/SVG-ассеты,
+  fixed-layout/`CRES`/page-map/аудио-видео пропускаются; вложенные MSG/EML ограничены глубиной 5 (MSG — 100 писем,
+  EML — 8 МиБ/50), рендер вложенных в PDF/HTML — 20 писем. Вложенные письма сохраняются как `.eml`.
+- Markdown: сложные DOCX/PPTX (SmartArt, диаграммы, формулы, сноски, многоколоночная вёрстка, картинки) переносятся
+  текстом/таблицами без бинарных медиа; изображения в MD остаются ссылками; GFM-таблицы без объединённых ячеек
+  (colspan разворачивается пустыми); PDF→MD остаётся текстовым экспортом с разделителями страниц. На Android
+  доступны Dart-маршруты (md→pptx есть), на Windows дополнительно Pandoc/LibreOffice.
+- Физическое Android-устройство и интерактивный Windows-трей/меню недоступны для ручной проверки; PDF/A остаётся
+  структурным экспортом без сертификации veraPDF.
