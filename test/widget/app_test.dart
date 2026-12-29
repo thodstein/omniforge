@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -326,6 +327,64 @@ void main() {
   );
 
   testWidgets(
+    'оболочка: Ctrl+K открывает палитру, Ctrl+2 переключает вкладку',
+    (tester) async {
+      _setSurface(tester, const Size(900, 900));
+      final harness = _Harness.create();
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
+
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await shortcut(LogicalKeyboardKey.keyK);
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('command-palette-input')),
+        'задачи',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('command-palette-tab-jobs')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsNothing,
+      );
+      expect(find.text('История задач'), findsOneWidget);
+
+      await shortcut(LogicalKeyboardKey.digit2);
+      expect(
+        find.byKey(const ValueKey<String>('tools-search-field')),
+        findsOneWidget,
+      );
+
+      await shortcut(LogicalKeyboardKey.keyK);
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsNothing,
+      );
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
     'вкладка «Инструменты»: хаб открывает изображения, OCR, сканер, медиа, архивы, документы и пайплайны',
     (tester) async {
       _setSurface(tester, const Size(430, 1000));
@@ -337,17 +396,27 @@ void main() {
 
       await tester.tap(find.text('Инструменты'));
       await tester.pumpAndSettle();
-      expect(find.text('Изображения'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tools-search-field')), findsOneWidget);
       expect(find.text('PDF-студия'), findsOneWidget);
       expect(find.text('Мобильный сканер'), findsOneWidget);
       expect(find.text('OCR и реквизиты'), findsOneWidget);
-      expect(find.text('Медиа'), findsOneWidget);
       expect(find.text('Архивы'), findsOneWidget);
       expect(find.text('Документы и данные'), findsOneWidget);
-      expect(find.text('Пайплайны'), findsOneWidget);
+      expect(find.text('Пайплайны'), findsWidgets);
+      // «Изображения» и «Медиа» встречаются и в категориях, и в карточках.
+      expect(find.text('Изображения'), findsWidgets);
+      expect(find.text('Медиа'), findsWidgets);
 
-      await tester.tap(find.text('Изображения'));
-      await tester.pumpAndSettle();
+      Future<void> openTool(String id, Type screenType) async {
+        final card = find.byKey(ValueKey<String>('tool-card-$id'));
+        await tester.ensureVisible(card);
+        await tester.pumpAndSettle();
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        expect(find.byType(screenType), findsOneWidget);
+      }
+
+      await openTool('images', ImageToolsScreen);
       expect(find.text('Добавьте изображения для обработки'), findsOneWidget);
       expect(
         find.textContaining('Движок обработки изображений недоступен'),
@@ -356,69 +425,46 @@ void main() {
       Navigator.of(tester.element(find.byType(ImageToolsScreen))).pop();
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('OCR и реквизиты'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('OCR и реквизиты'));
-      await tester.pumpAndSettle();
-      expect(find.byType(OcrToolsScreen), findsOneWidget);
+      await openTool('ocr', OcrToolsScreen);
       expect(find.text('Файлы не выбраны'), findsOneWidget);
       Navigator.of(tester.element(find.byType(OcrToolsScreen))).pop();
       await tester.pumpAndSettle();
-      expect(find.text('OCR и реквизиты'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-card-ocr')), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Мобильный сканер'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Мобильный сканер'));
-      await tester.pumpAndSettle();
+      await openTool('scanner', ScannerScreen);
       expect(
         find.text('Сканер документов доступен в версии для Android'),
         findsOneWidget,
       );
       Navigator.of(tester.element(find.byType(ScannerScreen))).pop();
       await tester.pumpAndSettle();
-      expect(find.text('Мобильный сканер'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-card-scanner')), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Медиа'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Медиа'));
-      await tester.pumpAndSettle();
-      expect(find.byType(MediaToolsScreen), findsOneWidget);
+      await openTool('media', MediaToolsScreen);
       expect(find.text('Файлы не выбраны'), findsOneWidget);
       Navigator.of(tester.element(find.byType(MediaToolsScreen))).pop();
       await tester.pumpAndSettle();
       expect(find.byType(MediaToolsScreen), findsNothing);
 
-      await tester.ensureVisible(find.text('Архивы'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Архивы'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ArchiveToolsScreen), findsOneWidget);
+      await openTool('archives', ArchiveToolsScreen);
       expect(find.text('Добавить папку'), findsOneWidget);
       Navigator.of(tester.element(find.byType(ArchiveToolsScreen))).pop();
       await tester.pumpAndSettle();
       expect(find.byType(ArchiveToolsScreen), findsNothing);
 
-      await tester.ensureVisible(find.text('Документы и данные'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Документы и данные'));
-      await tester.pumpAndSettle();
-      expect(find.byType(DocumentToolsScreen), findsOneWidget);
+      await openTool('documents', DocumentToolsScreen);
       expect(find.text('Файлы не выбраны'), findsOneWidget);
       Navigator.of(tester.element(find.byType(DocumentToolsScreen))).pop();
       await tester.pumpAndSettle();
       expect(find.byType(DocumentToolsScreen), findsNothing);
-      expect(find.text('Документы и данные'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-card-documents')), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Пайплайны'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Пайплайны'));
-      await tester.pumpAndSettle();
-      expect(find.byType(PipelinesScreen), findsOneWidget);
+      await openTool('pipelines', PipelinesScreen);
       expect(find.text('Пайплайнов пока нет'), findsOneWidget);
       Navigator.of(tester.element(find.byType(PipelinesScreen))).pop();
       await tester.pumpAndSettle();
       expect(find.byType(PipelinesScreen), findsNothing);
-      expect(find.text('Пайплайны'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-card-pipelines')), findsOneWidget);
       await _unmount(tester);
     },
   );
@@ -426,7 +472,7 @@ void main() {
   testWidgets('задачи: история из Drift отображается, завершённые очищаются', (
     tester,
   ) async {
-    _setSurface(tester, const Size(430, 950));
+    _setSurface(tester, const Size(430, 1400));
     final harness = _Harness.create();
     addTearDown(harness.dispose);
 
@@ -456,15 +502,20 @@ void main() {
     await tester.tap(find.text('Задачи'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ocr'), findsOneWidget);
-    expect(find.text('pdf.compress'), findsOneWidget);
+    expect(find.text('OCR: распознавание'), findsOneWidget);
+    expect(find.text('PDF: сжатие'), findsOneWidget);
     expect(find.text('Готово'), findsOneWidget);
     expect(find.text('Выполняется'), findsOneWidget);
 
     await tester.tap(find.text('Очистить завершённые'));
     await tester.pumpAndSettle();
-    expect(find.text('ocr'), findsNothing);
-    expect(find.text('pdf.compress'), findsOneWidget);
+    expect(find.text('Очистить завершённые задания?'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('jobs-clear-confirm-button')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OCR: распознавание'), findsNothing);
+    expect(find.text('PDF: сжатие'), findsOneWidget);
     expect(
       find.textContaining('Удалено завершённых заданий: 1'),
       findsOneWidget,

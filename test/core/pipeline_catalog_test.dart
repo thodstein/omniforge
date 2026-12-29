@@ -145,6 +145,175 @@ void main() {
     });
   });
 
+  group('PipelineCatalog: новые операции и параметры', () {
+    test('OCR-операции содержат раскладку и игнорируемые области', () {
+      for (final id in <String>[
+        'ocr.recognize',
+        'ocr.searchablePdf',
+        'ocr.tables',
+        'ocr.requisites',
+      ]) {
+        final operation = PipelineCatalog.operationById(id)!;
+        final keys = operation.params.map((param) => param.key).toSet();
+        expect(
+          keys,
+          containsAll(<String>[
+            'layout',
+            'ignoreTopPercent',
+            'ignoreBottomPercent',
+            'ignoreRegions',
+          ]),
+          reason: id,
+        );
+        final layout = operation.paramByKey('layout')!;
+        expect(layout.kind, PipelineParamKind.enumeration);
+        expect(layout.defaultValue, 'auto');
+        expect(layout.options, hasLength(9));
+        expect(operation.paramByKey('ignoreTopPercent')!.max, 40);
+        expect(operation.paramByKey('ignoreTopPercent')!.defaultValue, 0);
+        expect(operation.paramByKey('ignoreBottomPercent')!.defaultValue, 0);
+      }
+    });
+
+    test('image.split и image.adjust описаны с валидацией', () {
+      final split = PipelineCatalog.operationById('image.split')!;
+      expect(split.jobKind, 'image.split');
+      expect(split.multiOutput, isTrue);
+      expect(
+        split.params.map((param) => param.key).toSet(),
+        containsAll(<String>[
+          'rows',
+          'columns',
+          'rowPercentages',
+          'columnPercentages',
+          'format',
+          'quality',
+        ]),
+      );
+      expect(split.paramByKey('rows')!.required, isTrue);
+      expect(split.paramByKey('format')!.defaultValue, 'keep');
+
+      final adjust = PipelineCatalog.operationById('image.adjust')!;
+      expect(adjust.jobKind, 'image.adjust');
+      expect(
+        adjust.params.map((param) => param.key).toSet(),
+        containsAll(<String>[
+          'preset',
+          'brightness',
+          'contrast',
+          'saturation',
+          'gamma',
+          'exposure',
+          'hue',
+          'format',
+          'quality',
+        ]),
+      );
+      expect(adjust.validator!(const <String, Object?>{}), isNotNull);
+      expect(
+        adjust.validator!(const <String, Object?>{'preset': 'none'}),
+        isNotNull,
+      );
+      expect(
+        adjust.validator!(const <String, Object?>{'preset': 'sepia'}),
+        isNull,
+      );
+      expect(
+        adjust.validator!(const <String, Object?>{'brightness': 10}),
+        isNull,
+      );
+    });
+
+    test('PDF: метаданные, экспорт страниц и flatten описаны в каталоге', () {
+      final metadata = PipelineCatalog.operationById('pdf.metadata')!;
+      expect(metadata.jobKind, 'pdf.metadata');
+      final metadataKeys = metadata.params.map((param) => param.key).toSet();
+      expect(
+        metadataKeys,
+        containsAll(<String>[
+          'title',
+          'author',
+          'subject',
+          'keywords',
+          'creator',
+          'producer',
+          'creationDate',
+          'modDate',
+          'stripAll',
+          'removeAttachments',
+          'readOnly',
+          'password',
+        ]),
+      );
+      expect(metadata.paramByKey('password')!.secret, isTrue);
+
+      final toImages = PipelineCatalog.operationById('pdf.toImages')!;
+      expect(toImages.jobKind, 'pdf.toImages');
+      expect(toImages.multiOutput, isTrue);
+      expect(
+        toImages.params.map((param) => param.key).toSet(),
+        containsAll(<String>[
+          'pages',
+          'dpi',
+          'format',
+          'quality',
+          'grayscale',
+          'password',
+        ]),
+      );
+      expect(toImages.paramByKey('dpi')!.defaultValue, 150);
+      expect(toImages.paramByKey('format')!.defaultValue, 'png');
+
+      final flatten = PipelineCatalog.operationById('pdf.flatten')!;
+      expect(flatten.jobKind, 'pdf.flatten');
+      expect(
+        flatten.validator!(const <String, Object?>{
+          'annotations': false,
+          'forms': false,
+          'removeAnnotations': false,
+        }),
+        isNotNull,
+      );
+      expect(
+        flatten.validator!(const <String, Object?>{
+          'annotations': false,
+          'forms': false,
+          'removeAnnotations': true,
+        }),
+        isNull,
+      );
+      expect(flatten.validator!(const <String, Object?>{}), isNull);
+    });
+
+    test('convert.file содержит опции изображений и медиа', () {
+      final convert = PipelineCatalog.operationById('convert.file')!;
+      final keys = convert.params.map((param) => param.key).toSet();
+      expect(
+        keys,
+        containsAll(<String>[
+          'quality',
+          'maxWidth',
+          'maxHeight',
+          'stripMetadata',
+          'grayscale',
+          'autoOrient',
+          'videoCodec',
+          'audioCodec',
+          'crf',
+          'preset',
+          'width',
+          'height',
+          'audioBitrateKbps',
+          'copyVideo',
+          'copyAudio',
+          'fastStart',
+          'startSeconds',
+          'durationSeconds',
+        ]),
+      );
+    });
+  });
+
   group('PipelineTemplates', () {
     test('шаблоны валидны, согласованы с каталогом и сериализуются в JSON', () {
       expect(PipelineTemplates.all.length, inInclusiveRange(3, 5));

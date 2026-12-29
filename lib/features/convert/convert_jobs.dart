@@ -24,6 +24,8 @@ import '../../core/spreadsheet/mail_merge.dart';
 import '../../core/spreadsheet/xlsx_diff.dart';
 import '../../core/spreadsheet/xlsx_table.dart';
 import '../../engines/archive/archive_engine.dart';
+import '../../engines/image/image_engine.dart';
+import '../../engines/media/ffmpeg_arguments.dart';
 import '../../engines/media/media_engine.dart';
 import '../../engines/office/office_models.dart';
 import '../../engines/pdf/pdf_engine.dart';
@@ -36,10 +38,14 @@ part 'convert_spreadsheet_jobs.dart';
 /// Регистрирует обработчики заданий Этапа 5 в общей очереди.
 ///
 /// Поддерживаемые задания:
-/// * `convert.file` — конвертация документов, книг, медиа, данных, писем и
-///   контактов по матрице [ConversionRegistry]; маршрут `pdf-text`
-///   (PDF → TXT/Markdown/HTML) использует [pdfEngine] и доступен, когда он
-///   передан и установлен;
+/// * `convert.file` — конвертация документов, книг, медиа, изображений,
+///   данных, писем и контактов по матрице [ConversionRegistry]; маршрут
+///   `pdf-text` (PDF → TXT/Markdown/HTML) использует [pdfEngine] и доступен,
+///   когда он передан и установлен; маршрут `image` использует [imageEngine]
+///   (ImageMagick на Windows, нативные кодеки на Android); медиа-конвертация
+///   через FFmpeg принимает опции `videoCodec`, `audioCodec`, `crf`, `preset`,
+///   `width`, `height`, `audioBitrateKbps`, `copyVideo`, `copyAudio`,
+///   `fastStart` (а также `startSeconds`/`durationSeconds`);
 /// * `text.encoding` — перекодировка текста и нормализация окончаний строк;
 /// * `media.extractAudio`, `media.trim`, `media.normalize`, `media.compress`,
 ///   `media.frames`, `media.cover` — операции с медиа через [MediaEngine];
@@ -60,6 +66,7 @@ void registerStage5JobHandlers(
   required ArchiveEngine archiveEngine,
   required WhisperEngine whisperEngine,
   PdfEngine? pdfEngine,
+  ImageEngine? imageEngine,
 }) {
   queue.registerHandler(
     'convert.file',
@@ -70,6 +77,7 @@ void registerStage5JobHandlers(
       djvuLibre: djvuLibre,
       mediaEngine: mediaEngine,
       pdfEngine: pdfEngine,
+      imageEngine: imageEngine,
     ),
   );
   queue.registerHandler('text.encoding', _textEncoding);
@@ -176,6 +184,25 @@ double? _optionalDouble(JobRunContext context, String key, {String? label}) {
 
 double _doubleOption(JobRunContext context, String key, double fallback) =>
     _optionalDouble(context, key, label: key) ?? fallback;
+
+int? _optionalStrictInt(JobRunContext context, String key, {String? label}) {
+  final raw = context.input[key];
+  if (raw == null) return null;
+  if (raw is int) return raw;
+  if (raw is num) {
+    if (!raw.isFinite || raw != raw.roundToDouble()) {
+      throw EngineException('Некорректное целое значение «${label ?? key}».');
+    }
+    return raw.toInt();
+  }
+  final text = '$raw'.trim();
+  if (text.isEmpty) return null;
+  final parsed = int.tryParse(text);
+  if (parsed == null) {
+    throw EngineException('Некорректное целое значение «${label ?? key}».');
+  }
+  return parsed;
+}
 
 Duration _secondsToDuration(double seconds) =>
     Duration(microseconds: (seconds * 1000000).round());
@@ -330,6 +357,175 @@ class _EmailAttachmentPlan {
   final String targetDir;
 }
 
+/// Провалидированные опции медиа-конвертации `convert.file` для FFmpeg.
+class _MediaConvertParams {
+  const _MediaConvertParams({
+    this.videoCodec,
+    this.audioCodec,
+    this.crf,
+    this.preset,
+    this.audioBitrateKbps,
+    this.width,
+    this.height,
+    this.copyVideo = false,
+    this.copyAudio = false,
+    this.start,
+    this.duration,
+    this.fastStart = true,
+  });
+
+  final String? videoCodec;
+  final String? audioCodec;
+  final int? crf;
+  final String? preset;
+  final int? audioBitrateKbps;
+  final int? width;
+  final int? height;
+  final bool copyVideo;
+  final bool copyAudio;
+  final Duration? start;
+  final Duration? duration;
+  final bool fastStart;
+
+  Map<String, Object?> toMetrics() => <String, Object?>{
+    'video_codec': videoCodec,
+    'audio_codec': audioCodec,
+    'crf': crf,
+    'preset': preset,
+    'audio_bitrate_kbps': audioBitrateKbps,
+    'width': width,
+    'height': height,
+    'copy_video': copyVideo,
+    'copy_audio': copyAudio,
+    'start_ms': start?.inMilliseconds,
+    'duration_ms': duration?.inMilliseconds,
+    'fast_start': fastStart,
+  };
+}
+
+/// Читает и валидирует опции `videoCodec`/`audioCodec`/`crf`/`preset`/
+/// `width`/`height`/`audioBitrateKbps`/`copyVideo`/`copyAudio`/`fastStart`
+/// (и `startSeconds`/`durationSeconds`) задания `convert.file` для FFmpeg.
+///
+/// Проверки повторяют правила [buildConvertArgs] до запуска движка, чтобы
+/// ошибки параметров были понятными и не зависели от реализации движка.
+_MediaConvertParams _readMediaConvertParams(
+  JobRunContext context,
+  MediaTargetSpec spec,
+) {
+  if (!spec.isKnown) {
+    throw EngineException(
+      'Формат «${spec.extension}» не поддерживается для конвертации FFmpeg.',
+    );
+  }
+  final rawVideoCodec = context.stringOption('videoCodec');
+  final rawAudioCodec = context.stringOption('audioCodec');
+  final videoCodec = rawVideoCodec == null
+      ? null
+      : normalizeVideoCodec(rawVideoCodec);
+  final audioCodec = rawAudioCodec == null
+      ? null
+      : normalizeAudioCodec(rawAudioCodec);
+  final crf = _optionalStrictInt(context, 'crf');
+  final rawPreset = context.stringOption('preset');
+  final width = _optionalStrictInt(context, 'width');
+  final height = _optionalStrictInt(context, 'height');
+  final audioBitrateKbps = _optionalStrictInt(context, 'audioBitrateKbps');
+  final copyVideo = context.boolOption('copyVideo');
+  final copyAudio = context.boolOption('copyAudio');
+  final fastStart = context.boolOption('fastStart', fallback: true);
+  final startSeconds = _optionalDouble(
+    context,
+    'startSeconds',
+    label: 'startSeconds',
+  );
+  if (startSeconds != null && startSeconds < 0) {
+    throw const EngineException(
+      'Начало фрагмента не может быть отрицательным.',
+    );
+  }
+  final durationSeconds = _optionalDouble(
+    context,
+    'durationSeconds',
+    label: 'durationSeconds',
+  );
+  if (durationSeconds != null && durationSeconds <= 0) {
+    throw const EngineException(
+      'Длительность фрагмента должна быть больше нуля.',
+    );
+  }
+  if (width != null) validateDimension(width, 'Ширина');
+  if (height != null) validateDimension(height, 'Высота');
+  if (audioBitrateKbps != null) {
+    if (spec.extension == 'amr') {
+      validateAudioBitrateKbps(audioBitrateKbps, min: 5, max: 13);
+    } else {
+      validateAudioBitrateKbps(audioBitrateKbps);
+    }
+  }
+  if (copyVideo && (videoCodec != null || crf != null || rawPreset != null)) {
+    throw const EngineException(
+      'Нельзя задавать видео-кодек, CRF или пресет одновременно с '
+      'copyVideo = true.',
+    );
+  }
+  if (copyAudio && audioCodec != null) {
+    throw const EngineException(
+      'Нельзя задавать audioCodec одновременно с copyAudio = true.',
+    );
+  }
+  if (copyAudio && audioBitrateKbps != null) {
+    throw const EngineException(
+      'Нельзя задавать audioBitrateKbps одновременно с copyAudio = true.',
+    );
+  }
+  final targetCodec = spec.pseudoCodec == null
+      ? null
+      : normalizeVideoCodec(spec.pseudoCodec!);
+  if (videoCodec != null && targetCodec != null && videoCodec != targetCodec) {
+    throw EngineException(
+      'Кодек из имени файла «${spec.pseudoCodec}» конфликтует с '
+      'videoCodec «$rawVideoCodec».',
+    );
+  }
+  final effectiveVideoCodec = videoCodec ?? targetCodec;
+  String? preset;
+  if (spec.isAudioContainer || spec.isImage) {
+    if (effectiveVideoCodec != null || crf != null || rawPreset != null) {
+      throw EngineException(
+        spec.isAudioContainer
+            ? 'Параметры видео (videoCodec/crf/preset) не применимы к '
+                  'аудиоформату «${spec.extension}».'
+            : 'Параметры видео (videoCodec/crf/preset) не применимы к '
+                  'формату изображения «${spec.extension}».',
+      );
+    }
+  } else {
+    final effectiveForSettings =
+        effectiveVideoCodec ?? defaultVideoCodecForExtension(spec.extension);
+    if (rawPreset != null) {
+      preset = normalizePresetForCodec(effectiveForSettings, rawPreset);
+    }
+    if (crf != null) validateCrfForCodec(effectiveForSettings, crf);
+  }
+  return _MediaConvertParams(
+    videoCodec: videoCodec,
+    audioCodec: audioCodec,
+    crf: crf,
+    preset: preset,
+    audioBitrateKbps: audioBitrateKbps,
+    width: width,
+    height: height,
+    copyVideo: copyVideo,
+    copyAudio: copyAudio,
+    start: startSeconds == null ? null : _secondsToDuration(startSeconds),
+    duration: durationSeconds == null
+        ? null
+        : _secondsToDuration(durationSeconds),
+    fastStart: fastStart,
+  );
+}
+
 Future<JobOutcome> _convertFile(
   JobRunContext context, {
   required DocumentConvertEngine libreOffice,
@@ -337,6 +533,7 @@ Future<JobOutcome> _convertFile(
   required DocumentConvertEngine djvuLibre,
   required MediaEngine mediaEngine,
   PdfEngine? pdfEngine,
+  ImageEngine? imageEngine,
 }) async {
   context.cancel.throwIfCancelled();
   final source = await _requireSourceFile(context);
@@ -403,6 +600,23 @@ Future<JobOutcome> _convertFile(
         unavailable.add('FFmpeg недоступен (не установлен)');
         continue;
       }
+    } else if (converter == ConverterIds.image) {
+      if (imageEngine == null || !imageEngine.isInstalled) {
+        unavailable.add('Движок изображений недоступен (не установлен)');
+        continue;
+      }
+      if (!imageEngine.supportedInputExtensions.contains(inputExt)) {
+        unavailable.add(
+          'Движок изображений не поддерживает входной формат «$inputExt»',
+        );
+        continue;
+      }
+      if (!imageEngine.canEncode(targetFormat)) {
+        unavailable.add(
+          'Движок изображений не поддерживает формат «$targetFormat»',
+        );
+        continue;
+      }
     } else if (converter == ConverterIds.libreOfficeMarkdown) {
       if (!libreOffice.isInstalled) {
         unavailable.add('LibreOffice недоступен (не установлен)');
@@ -454,6 +668,8 @@ Future<JobOutcome> _convertFile(
 
   _EmailAttachmentPlan? emailPlan;
   int? emailAttachmentCount;
+  Map<String, Object?> mediaMetrics = const <String, Object?>{};
+  Map<String, Object?> imageMetrics = const <String, Object?>{};
 
   if (converterId == ConverterIds.libreOffice) {
     await libreOffice.convert(
@@ -775,10 +991,35 @@ Future<JobOutcome> _convertFile(
     if (!mediaEngine.isInstalled) {
       throw const EngineException('FFmpeg недоступен (не установлен).');
     }
+    final spec = MediaTargetSpec.parse(staged);
+    final params = _readMediaConvertParams(context, spec);
+    mediaMetrics = params.toMetrics();
+    context.log(
+      'info',
+      'Параметры FFmpeg: видео ${params.videoCodec ?? 'по умолчанию'}'
+          '${params.copyVideo ? ' (копирование)' : ''}, '
+          'аудио ${params.audioCodec ?? 'по умолчанию'}'
+          '${params.copyAudio ? ' (копирование)' : ''}'
+          '${params.crf == null ? '' : ', CRF ${params.crf}'}'
+          '${params.preset == null ? '' : ', пресет ${params.preset}'}'
+          '${params.width == null && params.height == null ? '' : ', масштаб ${params.width ?? 'авто'}×${params.height ?? 'авто'}'}',
+    );
     context.progress(0.1, stage: 'Конвертация медиа');
     await mediaEngine.convert(
       source,
       staged,
+      videoCodec: params.videoCodec,
+      audioCodec: params.audioCodec,
+      crf: params.crf,
+      preset: params.preset,
+      audioBitrateKbps: params.audioBitrateKbps,
+      width: params.width,
+      height: params.height,
+      copyVideo: params.copyVideo,
+      copyAudio: params.copyAudio,
+      start: params.start,
+      duration: params.duration,
+      fastStart: params.fastStart,
       cancel: context.cancel,
       onProgress: (fraction, stage) => _mapEngineProgress(
         context,
@@ -789,6 +1030,72 @@ Future<JobOutcome> _convertFile(
         fallbackStage: 'Конвертация медиа',
       ),
     );
+  } else if (converterId == ConverterIds.image) {
+    final engine = imageEngine;
+    if (engine == null || !engine.isInstalled) {
+      throw const EngineException(
+        'Движок изображений недоступен (не установлен).',
+      );
+    }
+    if (!engine.supportedInputExtensions.contains(inputExt)) {
+      throw EngineException(
+        'Движок изображений не поддерживает входной формат «$inputExt».',
+      );
+    }
+    if (!engine.canEncode(targetFormat)) {
+      throw EngineException(
+        'Движок изображений не поддерживает формат «$targetFormat».',
+      );
+    }
+    final quality = _optionalStrictInt(context, 'quality');
+    if (quality != null && (quality < 1 || quality > 100)) {
+      throw const EngineException('Качество должно быть в диапазоне 1–100.');
+    }
+    final maxWidth =
+        _optionalStrictInt(context, 'maxWidth') ??
+        _optionalStrictInt(context, 'width');
+    final maxHeight =
+        _optionalStrictInt(context, 'maxHeight') ??
+        _optionalStrictInt(context, 'height');
+    if (maxWidth != null && maxWidth <= 0) {
+      throw const EngineException('Ширина должна быть больше нуля.');
+    }
+    if (maxHeight != null && maxHeight <= 0) {
+      throw const EngineException('Высота должна быть больше нуля.');
+    }
+    final stripMetadata =
+        context.boolOption('stripMetadata') || context.boolOption('strip');
+    final grayscale = context.boolOption('grayscale');
+    final autoOrient = context.boolOption('autoOrient', fallback: true);
+    context.log(
+      'info',
+      'Конвертация изображения ${p.basename(source.path)}: '
+          '$inputExt → $targetFormat'
+          '${quality == null ? '' : ', качество $quality'}'
+          '${maxWidth == null && maxHeight == null ? '' : ', размер до ${maxWidth ?? 'авто'}×${maxHeight ?? 'авто'}'}',
+    );
+    context.progress(0.2, stage: 'Подготовка изображения');
+    await engine.convert(
+      source,
+      staged,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+      quality: quality,
+      stripMetadata: stripMetadata,
+      autoOrient: autoOrient,
+      grayscale: grayscale,
+      cancel: context.cancel,
+    );
+    context.cancel.throwIfCancelled();
+    context.progress(0.85, stage: 'Запись результата');
+    imageMetrics = <String, Object?>{
+      'quality': quality,
+      'max_width': maxWidth,
+      'max_height': maxHeight,
+      'strip_metadata': stripMetadata,
+      'grayscale': grayscale,
+      'auto_orient': autoOrient,
+    };
   } else if (converterId == ConverterIds.data) {
     context.progress(0.2, stage: 'Разбор $inputExt');
     final Uint8List outputBytes;
@@ -997,6 +1304,8 @@ Future<JobOutcome> _convertFile(
       'attachments': ?emailAttachmentCount,
       'bytes': bytesOut,
       'indexed_doc_id': ?indexedDocId,
+      ...mediaMetrics,
+      ...imageMetrics,
     },
   );
 }

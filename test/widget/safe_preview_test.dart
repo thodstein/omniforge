@@ -380,7 +380,7 @@ void main() {
         await h.dispose(tester);
       });
 
-      await tester.pumpWidget(h.app(const ToolsHomeScreen()));
+      await tester.pumpWidget(h.app(const Scaffold(body: ToolsHomeScreen())));
       await tester.pumpAndSettle();
       expect(find.text('Безопасный просмотр'), findsOneWidget);
       final card = find.text('Безопасный просмотр');

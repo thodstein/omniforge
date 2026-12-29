@@ -280,7 +280,7 @@ void main() {
   testWidgets(
     'JobsScreen: завершённая задача с результатом открывает LAN Drop',
     (tester) async {
-      _setSurface(tester, const Size(430, 1100));
+      _setSurface(tester, const Size(430, 1500));
       final h = (await tester.runAsync(_LanDropHarness.create))!;
       final db = AppDatabase.memory();
       final tempManager = TempFileManager(
@@ -351,8 +351,8 @@ void main() {
           ),
         ),
       );
-      await _waitForText(tester, 'pdf.compress');
-      await _waitForText(tester, 'ocr.recognize');
+      await _waitForText(tester, 'PDF: сжатие');
+      await _waitForText(tester, 'OCR: распознавание');
       expect(find.byTooltip('Отправить на телефон / ПК'), findsOneWidget);
 
       await _tapAsync(tester, find.byTooltip('Отправить на телефон / ПК'));

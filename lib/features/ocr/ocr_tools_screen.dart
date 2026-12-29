@@ -13,6 +13,7 @@ import '../../core/dedup/duplicate_finder.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/logging/app_logger.dart';
+import '../../core/ocr/ocr_regions.dart';
 import '../../core/ocr/text_layout.dart';
 import '../../core/providers.dart';
 import '../../core/qr/qr_codec.dart';
@@ -131,6 +132,14 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   );
   final TextEditingController _clipboardHotkeyController =
       TextEditingController(text: 'Ctrl+Shift+I');
+  final TextEditingController _ignoreTopController = TextEditingController(
+    text: '0',
+  );
+  final TextEditingController _ignoreBottomController = TextEditingController(
+    text: '0',
+  );
+  final TextEditingController _ignoreRegionsController =
+      TextEditingController();
 
   final List<String> _files = <String>[];
   final Set<String> _fileKeys = <String>{};
@@ -142,6 +151,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   bool _customPicking = false;
   bool _doAngle = false;
   bool _preprocess = false;
+  String _layout = OcrTextLayoutMode.autoId;
   bool _extractRequisites = true;
   bool _index = true;
   String? _outputDir;
@@ -180,6 +190,9 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     _searchController.dispose();
     _screenHotkeyController.dispose();
     _clipboardHotkeyController.dispose();
+    _ignoreTopController.dispose();
+    _ignoreBottomController.dispose();
+    _ignoreRegionsController.dispose();
     super.dispose();
   }
 
@@ -327,6 +340,41 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     );
   }
 
+  ({
+    String layout,
+    List<Map<String, Object?>> ignoreRegions,
+    double ignoreTop,
+    double ignoreBottom,
+  })
+  _readAdvancedOcrSettings(AppLocalizations l10n) {
+    try {
+      final top = parseOcrIgnorePercent(
+        _ignoreTopController.text,
+        name: 'ignoreTopPercent',
+      );
+      final bottom = parseOcrIgnorePercent(
+        _ignoreBottomController.text,
+        name: 'ignoreBottomPercent',
+      );
+      final regions = parseOcrIgnoreRegions(_ignoreRegionsController.text);
+      return (
+        layout: _layout,
+        ignoreRegions: <Map<String, Object?>>[
+          for (final region in regions) region.toJson(),
+        ],
+        ignoreTop: top,
+        ignoreBottom: bottom,
+      );
+    } on FormatException catch (error) {
+      throw _ValidationError(
+        l10n.tr(
+          'ocr.ignore.invalid',
+          params: <String, String>{'error': error.message},
+        ),
+      );
+    }
+  }
+
   OcrOptions _buildOptions(AppLocalizations l10n) {
     final settings = _readNumericSettings(l10n);
     return OcrOptions(
@@ -449,8 +497,16 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     final kind = _mode.jobKind;
     if (kind == null) return;
     final ({int maxSideLen, int dpi}) settings;
+    final ({
+      String layout,
+      List<Map<String, Object?>> ignoreRegions,
+      double ignoreTop,
+      double ignoreBottom,
+    })
+    advanced;
     try {
       settings = _readNumericSettings(l10n);
+      advanced = _readAdvancedOcrSettings(l10n);
     } on _ValidationError catch (error) {
       _showSnack(
         l10n.tr(
@@ -480,6 +536,13 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
           if (_mode.showsExtractRequisites)
             'extractRequisites': _extractRequisites,
           if (_mode.showsIndex) 'index': _index,
+          if (advanced.layout != OcrTextLayoutMode.autoId)
+            'layout': advanced.layout,
+          if (advanced.ignoreRegions.isNotEmpty)
+            'ignoreRegions': advanced.ignoreRegions,
+          if (advanced.ignoreTop > 0) 'ignoreTopPercent': advanced.ignoreTop,
+          if (advanced.ignoreBottom > 0)
+            'ignoreBottomPercent': advanced.ignoreBottom,
         };
         await queue.enqueue(JobRequest(kind: kind, input: input));
         queued++;
@@ -1490,6 +1553,33 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                 );
               },
             ),
+            if (_mode.jobKind != null) ...<Widget>[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: ValueKey<String>('ocr-layout-$_layout'),
+                initialValue: _layout,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: l10n.tr('ocr.layout.label'),
+                  border: const OutlineInputBorder(),
+                ),
+                items: <DropdownMenuItem<String>>[
+                  for (final id in <String>[
+                    OcrTextLayoutMode.autoId,
+                    ...OcrTextLayoutMode.values.map((mode) => mode.id),
+                  ])
+                    DropdownMenuItem<String>(
+                      value: id,
+                      child: Text(l10n.tr('ocr.layout.$id')),
+                    ),
+                ],
+                onChanged: disabled
+                    ? null
+                    : (value) {
+                        if (value != null) setState(() => _layout = value);
+                      },
+              ),
+            ],
             const SizedBox(height: 8),
             SwitchListTile(
               dense: true,
@@ -1529,6 +1619,73 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                     ? null
                     : (value) => setState(() => _index = value),
               ),
+            if (_mode.jobKind != null) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                l10n.tr('ocr.ignore.title'),
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                l10n.tr('ocr.ignore.hint'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: <Widget>[
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      key: const ValueKey<String>('ocr-ignore-top'),
+                      controller: _ignoreTopController,
+                      enabled: !disabled,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: InputDecoration(
+                        labelText: l10n.tr('ocr.ignore.topPercent'),
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      key: const ValueKey<String>('ocr-ignore-bottom'),
+                      controller: _ignoreBottomController,
+                      enabled: !disabled,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: InputDecoration(
+                        labelText: l10n.tr('ocr.ignore.bottomPercent'),
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey<String>('ocr-ignore-regions'),
+                controller: _ignoreRegionsController,
+                enabled: !disabled,
+                decoration: InputDecoration(
+                  labelText: l10n.tr('ocr.ignore.regions'),
+                  helperText: l10n.tr('ocr.ignore.regionsHint'),
+                  helperMaxLines: 3,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
             const Divider(height: 24),
             Text(
               l10n.tr('imageTools.outputDir'),

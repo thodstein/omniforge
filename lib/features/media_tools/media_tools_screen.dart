@@ -9,7 +9,50 @@ import '../../core/convert/conversion_registry.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
+import '../../engines/media/ffmpeg_arguments.dart';
 import '../shell/shell_tab_provider.dart';
+
+const List<String> _convertVideoCodecs = <String>[
+  'libx264',
+  'libx265',
+  'libaom-av1',
+  'libsvtav1',
+  'libvpx-vp9',
+  'libvpx',
+  'libvvenc',
+];
+
+const List<String> _convertAudioCodecs = <String>[
+  'aac',
+  'libmp3lame',
+  'libvorbis',
+  'libopus',
+  'flac',
+  'pcm_s16le',
+  'wmav2',
+];
+
+String _videoCodecLabel(String value) => switch (value) {
+  'libx264' => 'H.264 (libx264)',
+  'libx265' => 'H.265/HEVC (libx265)',
+  'libaom-av1' => 'AV1 (libaom-av1)',
+  'libsvtav1' => 'AV1 (libsvtav1)',
+  'libvpx-vp9' => 'VP9 (libvpx-vp9)',
+  'libvpx' => 'VP8 (libvpx)',
+  'libvvenc' => 'H.266/VVC (libvvenc)',
+  _ => value,
+};
+
+String _audioCodecLabel(String value) => switch (value) {
+  'aac' => 'AAC',
+  'libmp3lame' => 'MP3 (libmp3lame)',
+  'libvorbis' => 'Vorbis (libvorbis)',
+  'libopus' => 'Opus (libopus)',
+  'flac' => 'FLAC',
+  'pcm_s16le' => 'PCM 16-bit (pcm_s16le)',
+  'wmav2' => 'WMA (wmav2)',
+  _ => value,
+};
 
 /// Р РµР¶РёРјС‹ СЌРєСЂР°РЅР° В«РњРµРґРёР°В».
 enum MediaToolMode {
@@ -165,11 +208,26 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
   );
   final TextEditingController _framesWidthController = TextEditingController();
   final TextEditingController _threadsController = TextEditingController();
+  final TextEditingController _convertCrfController = TextEditingController();
+  final TextEditingController _convertWidthController = TextEditingController();
+  final TextEditingController _convertHeightController =
+      TextEditingController();
+  final TextEditingController _convertAudioBitrateController =
+      TextEditingController();
+  final TextEditingController _convertStartController = TextEditingController();
+  final TextEditingController _convertDurationController =
+      TextEditingController();
 
   MediaToolMode _mode = MediaToolMode.convert;
   bool _processing = false;
   String? _outputDir;
   String? _convertTarget;
+  String? _convertVideoCodec;
+  String? _convertAudioCodec;
+  String? _convertPreset;
+  bool _convertCopyVideo = false;
+  bool _convertCopyAudio = false;
+  bool _convertFastStart = true;
   String _extractFormat = 'mp3';
   bool _extractCopy = false;
   bool _trimStreamCopy = true;
@@ -203,6 +261,12 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
     _framesCountController.dispose();
     _framesWidthController.dispose();
     _threadsController.dispose();
+    _convertCrfController.dispose();
+    _convertWidthController.dispose();
+    _convertHeightController.dispose();
+    _convertAudioBitrateController.dispose();
+    _convertStartController.dispose();
+    _convertDurationController.dispose();
     super.dispose();
   }
 
@@ -403,6 +467,28 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
     return value;
   }
 
+  int? _parseOptionalInt(
+    TextEditingController controller,
+    String message, {
+    int? min,
+    int? max,
+  }) {
+    final raw = controller.text.trim();
+    if (raw.isEmpty) return null;
+    final value = int.tryParse(raw);
+    if (value == null ||
+        (min != null && value < min) ||
+        (max != null && value > max)) {
+      throw _ValidationError(message);
+    }
+    return value;
+  }
+
+  String? _nonEmptyOption(String? value) {
+    final trimmed = value?.trim();
+    return trimmed == null || trimmed.isEmpty ? null : trimmed;
+  }
+
   List<JobRequest> _buildRequests(AppLocalizations l10n) {
     if (_files.isEmpty) {
       throw _ValidationError(l10n.tr('mediaTools.needFiles'));
@@ -415,6 +501,110 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
           throw _ValidationError(l10n.tr('mediaTools.noTargets'));
         }
         final target = _effectiveConvertTarget(targets)!;
+        final isAudio = kMediaAudioContainers.contains(target);
+        final isImage = kMediaImageContainers.contains(target);
+        final isVideo = !isAudio && !isImage;
+        String? videoCodec;
+        String? audioCodec;
+        String? preset;
+        int? crf;
+        int? width;
+        int? height;
+        int? audioBitrate;
+        var copyVideo = false;
+        var copyAudio = false;
+        var fastStart = true;
+        double? start;
+        double? duration;
+        if (isVideo) {
+          copyVideo = _convertCopyVideo;
+          if (!copyVideo) {
+            videoCodec = _nonEmptyOption(_convertVideoCodec);
+            crf = _parseOptionalInt(
+              _convertCrfController,
+              l10n.tr('mediaTools.convert.invalidCrf'),
+              min: 0,
+              max: 63,
+            );
+            preset = _nonEmptyOption(_convertPreset);
+            if (preset != null) {
+              final allowed = videoCodec == kH266CodecName
+                  ? kLibvvencPresets
+                  : kFfmpegVideoPresets;
+              if (!allowed.contains(preset)) {
+                throw _ValidationError(
+                  l10n.tr('mediaTools.convert.invalidPreset'),
+                );
+              }
+            }
+          }
+          fastStart = _convertFastStart;
+        }
+        if (isAudio || isVideo) {
+          copyAudio = target == 'amr' ? false : _convertCopyAudio;
+          if (!copyAudio && target != 'amr') {
+            audioCodec = _nonEmptyOption(_convertAudioCodec);
+            audioBitrate = _parseOptionalInt(
+              _convertAudioBitrateController,
+              l10n.tr('mediaTools.invalidBitrate'),
+              min: target == 'amr' ? 5 : 8,
+              max: target == 'amr' ? 13 : 512,
+            );
+          } else if (!copyAudio && target == 'amr') {
+            audioBitrate = _parseOptionalInt(
+              _convertAudioBitrateController,
+              l10n.tr('mediaTools.invalidBitrate'),
+              min: 5,
+              max: 13,
+            );
+          }
+          final startRaw = _convertStartController.text.trim();
+          if (startRaw.isNotEmpty) {
+            start = _parseSeconds(startRaw);
+            if (start == null) {
+              throw _ValidationError(
+                l10n.tr('mediaTools.convert.invalidStart'),
+              );
+            }
+          }
+          final durationRaw = _convertDurationController.text.trim();
+          if (durationRaw.isNotEmpty) {
+            duration = _parseSeconds(durationRaw);
+            if (duration == null || duration <= 0) {
+              throw _ValidationError(
+                l10n.tr('mediaTools.convert.invalidDuration'),
+              );
+            }
+          }
+        }
+        if (!isAudio) {
+          width = _parseOptionalInt(
+            _convertWidthController,
+            l10n.tr('mediaTools.convert.invalidDimension'),
+            min: 1,
+            max: 16384,
+          );
+          height = _parseOptionalInt(
+            _convertHeightController,
+            l10n.tr('mediaTools.convert.invalidDimension'),
+            min: 1,
+            max: 16384,
+          );
+        }
+        final extra = <String, Object?>{
+          if (isVideo) 'videoCodec': ?videoCodec,
+          if (isAudio || isVideo) 'audioCodec': ?audioCodec,
+          if (isVideo) 'crf': ?crf,
+          if (isVideo) 'preset': ?preset,
+          'width': ?width,
+          'height': ?height,
+          if (isAudio || isVideo) 'audioBitrateKbps': ?audioBitrate,
+          if (isVideo) 'copyVideo': copyVideo,
+          if (isAudio || isVideo) 'copyAudio': copyAudio,
+          if (isVideo) 'fastStart': fastStart,
+          'startSeconds': ?start,
+          'durationSeconds': ?duration,
+        };
         return <JobRequest>[
           for (final path in _files)
             JobRequest(
@@ -422,6 +612,7 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
               input: <String, Object?>{
                 'source': path,
                 'targetFormat': target,
+                ...extra,
                 ...output,
               },
             ),
@@ -907,7 +1098,14 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
           ];
         } else {
           final activeTarget = target;
-          content = <Widget>[
+          final isAudioTarget = kMediaAudioContainers.contains(activeTarget);
+          final isImageTarget = kMediaImageContainers.contains(activeTarget);
+          final isVideoTarget = !isAudioTarget && !isImageTarget;
+          final isAmr = activeTarget == 'amr';
+          final presetOptions = _convertVideoCodec == kH266CodecName
+              ? kLibvvencPresets
+              : kFfmpegVideoPresets;
+          final options = <Widget>[
             _dropdown<String>(
               label: l10n.tr('mediaTools.target'),
               value: activeTarget,
@@ -915,9 +1113,232 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
               labelBuilder: (value) => value.toUpperCase(),
               onChanged: (value) => setState(() => _convertTarget = value),
             ),
+            if (isVideoTarget) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                l10n.tr('mediaTools.convert.videoSection'),
+                style: theme.textTheme.titleSmall,
+              ),
+              SwitchListTile(
+                key: const ValueKey<String>('media-convert-copy-video'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.tr('mediaTools.convert.copyVideo')),
+                value: _convertCopyVideo,
+                onChanged: _processing
+                    ? null
+                    : (value) => setState(() => _convertCopyVideo = value),
+              ),
+              if (!_convertCopyVideo)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 260,
+                      child: _dropdown<String>(
+                        label: l10n.tr('mediaTools.convert.videoCodec'),
+                        value: _convertVideoCodec ?? '',
+                        items: <String>['', ..._convertVideoCodecs],
+                        labelBuilder: (value) => value.isEmpty
+                            ? l10n.tr('mediaTools.convert.auto')
+                            : _videoCodecLabel(value),
+                        onChanged: (value) => setState(() {
+                          _convertVideoCodec = value.isEmpty ? null : value;
+                          final allowed = _convertVideoCodec == kH266CodecName
+                              ? kLibvvencPresets
+                              : kFfmpegVideoPresets;
+                          if (_convertPreset != null &&
+                              !allowed.contains(_convertPreset)) {
+                            _convertPreset = null;
+                          }
+                        }),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 200,
+                      child: _dropdown<String>(
+                        label: l10n.tr('mediaTools.convert.preset'),
+                        value: _convertPreset ?? '',
+                        items: <String>['', ...presetOptions],
+                        labelBuilder: (value) => value.isEmpty
+                            ? l10n.tr('mediaTools.convert.auto')
+                            : value,
+                        onChanged: (value) => setState(
+                          () => _convertPreset = value.isEmpty ? null : value,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 170,
+                      child: _textField(
+                        controller: _convertCrfController,
+                        label: l10n.tr('mediaTools.convert.crf'),
+                        enabled: !_processing,
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: <Widget>[
+                  SizedBox(
+                    width: 200,
+                    child: _textField(
+                      controller: _convertWidthController,
+                      label: l10n.tr('mediaTools.convert.width'),
+                      enabled: !_processing,
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 200,
+                    child: _textField(
+                      controller: _convertHeightController,
+                      label: l10n.tr('mediaTools.convert.height'),
+                      enabled: !_processing,
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                ],
+              ),
+              SwitchListTile(
+                key: const ValueKey<String>('media-convert-faststart'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.tr('mediaTools.convert.fastStart')),
+                value: _convertFastStart,
+                onChanged: _processing
+                    ? null
+                    : (value) => setState(() => _convertFastStart = value),
+              ),
+            ],
+            if (isAudioTarget || isVideoTarget) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                l10n.tr('mediaTools.convert.audioSection'),
+                style: theme.textTheme.titleSmall,
+              ),
+              if (!isAmr)
+                SwitchListTile(
+                  key: const ValueKey<String>('media-convert-copy-audio'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.tr('mediaTools.convert.copyAudio')),
+                  value: _convertCopyAudio,
+                  onChanged: _processing
+                      ? null
+                      : (value) => setState(() => _convertCopyAudio = value),
+                ),
+              if (!_convertCopyAudio && !isAmr)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 240,
+                      child: _dropdown<String>(
+                        label: l10n.tr('mediaTools.convert.audioCodec'),
+                        value: _convertAudioCodec ?? '',
+                        items: <String>['', ..._convertAudioCodecs],
+                        labelBuilder: (value) => value.isEmpty
+                            ? l10n.tr('mediaTools.convert.auto')
+                            : _audioCodecLabel(value),
+                        onChanged: (value) => setState(
+                          () =>
+                              _convertAudioCodec = value.isEmpty ? null : value,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 230,
+                      child: _textField(
+                        controller: _convertAudioBitrateController,
+                        label: l10n.tr('mediaTools.convert.audioBitrate'),
+                        enabled: !_processing,
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                  ],
+                ),
+              if (!_convertCopyAudio)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: <Widget>[
+                    if (isAmr) ...<Widget>[
+                      SizedBox(
+                        width: 230,
+                        child: _textField(
+                          controller: _convertAudioBitrateController,
+                          label: l10n.tr('mediaTools.convert.audioBitrate'),
+                          enabled: !_processing,
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              if (isAmr)
+                Text(l10n.tr('mediaTools.convert.amrHint'), style: hintStyle),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: <Widget>[
+                  SizedBox(
+                    width: 240,
+                    child: _textField(
+                      controller: _convertStartController,
+                      label: l10n.tr('mediaTools.convert.start'),
+                      enabled: !_processing,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 240,
+                    child: _textField(
+                      controller: _convertDurationController,
+                      label: l10n.tr('mediaTools.convert.duration'),
+                      enabled: !_processing,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (isImageTarget) ...<Widget>[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: <Widget>[
+                  SizedBox(
+                    width: 200,
+                    child: _textField(
+                      controller: _convertWidthController,
+                      label: l10n.tr('mediaTools.convert.width'),
+                      enabled: !_processing,
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 200,
+                    child: _textField(
+                      controller: _convertHeightController,
+                      label: l10n.tr('mediaTools.convert.height'),
+                      enabled: !_processing,
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Text(l10n.tr('mediaTools.hint.convert'), style: hintStyle),
           ];
+          content = options;
         }
       case MediaToolMode.extractAudio:
         content = _withSpacing(<Widget>[

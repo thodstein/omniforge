@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/providers.dart';
@@ -406,6 +407,117 @@ void main() {
       expect(input['horizontal'], isFalse);
       expect(
         File(p.join(h.sandbox.path, 'a_stitched_v.png')).existsSync(),
+        isTrue,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await h.dispose(tester);
+    });
+
+    testWidgets('разрезание на сетку и коррекция изображения', (tester) async {
+      _setSurface(tester, const Size(900, 1500));
+      final h = (await tester.runAsync(_ImageToolsHarness.create))!;
+      final source = File(p.join(h.sandbox.path, 'photo.png'));
+      await tester.runAsync(() async {
+        final image = img.Image(width: 40, height: 20, numChannels: 3);
+        for (var y = 0; y < 20; y++) {
+          for (var x = 0; x < 40; x++) {
+            image.setPixelRgb(x, y, 120, 60, 200);
+          }
+        }
+        await source.writeAsBytes(img.encodePng(image), flush: true);
+      });
+
+      await tester.pumpWidget(
+        h.app(ImageToolsScreen(initialFiles: <String>[source.path])),
+      );
+      await tester.pumpAndSettle();
+
+      final runLabel = find.text('Запустить обработку (1)');
+      Future<void> tapRun() async {
+        await tester.ensureVisible(runLabel);
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await tester.tap(runLabel);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        });
+        await tester.pump();
+      }
+
+      // Разрезание: валидация сетки 1×1.
+      await tester.tap(find.text('Разрезать'));
+      await tester.pumpAndSettle();
+      await tester.enterText(_field('Строк'), '1');
+      await tester.enterText(_field('Колонок'), '1');
+      await tapRun();
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Сетка должна быть от 1×1 до 20×20 (не 1×1).'),
+        findsOneWidget,
+      );
+      expect(await tester.runAsync(() => h.db.recentJobs()), isEmpty);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // Корректная сетка 2×2 создаёт 4 фрагмента.
+      await tester.enterText(_field('Строк'), '2');
+      await tester.enterText(_field('Колонок'), '2');
+      await tapRun();
+      final splitJobs = await _waitForJobs(
+        tester,
+        h.db,
+        (items) => items.length == 1 && items.single.status == JobStatus.done,
+      );
+      await tester.pumpAndSettle();
+      expect(splitJobs.single.kind, 'image.split');
+      final splitInput =
+          jsonDecode(splitJobs.single.inputJson) as Map<String, dynamic>;
+      expect(splitInput['rows'], 2);
+      expect(splitInput['columns'], 2);
+      expect(splitInput['format'], 'keep');
+      for (final row in <int>[1, 2]) {
+        for (final column in <int>[1, 2]) {
+          expect(
+            File(p.join(h.sandbox.path, 'photo_split_r${row}_c$column.png'))
+                .existsSync(),
+            isTrue,
+            reason: 'r$row c$column',
+          );
+        }
+      }
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // Коррекция: без фильтра и параметров запуск блокируется.
+      await tester.tap(find.text('Коррекция и фильтры'));
+      await tester.pumpAndSettle();
+      await tapRun();
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Выберите фильтр или задайте хотя бы один параметр коррекции.',
+        ),
+        findsOneWidget,
+      );
+      expect(await tester.runAsync(() => h.db.recentJobs()), hasLength(1));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(_field('Яркость (−100…100)'), '15');
+      await tapRun();
+      final adjustJobs = await _waitForJobs(
+        tester,
+        h.db,
+        (items) => items.length == 2 && items.first.status == JobStatus.done,
+      );
+      await tester.pumpAndSettle();
+      expect(adjustJobs.first.kind, 'image.adjust');
+      final adjustInput =
+          jsonDecode(adjustJobs.first.inputJson) as Map<String, dynamic>;
+      expect(adjustInput['preset'], 'none');
+      expect(adjustInput['brightness'], 15);
+      expect(
+        File(p.join(h.sandbox.path, 'photo_adjusted.png')).existsSync(),
         isTrue,
       );
       await tester.pump(const Duration(seconds: 5));

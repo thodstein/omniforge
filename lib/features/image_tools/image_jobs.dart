@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../../core/error/app_exception.dart';
+import '../../core/image/image_adjustments.dart';
+import '../../core/image/image_encoding.dart';
+import '../../core/image/image_grid_splitter.dart';
 import '../../core/image/jpeg_exif_editor.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
@@ -45,6 +48,8 @@ void registerImageJobHandlers(JobQueueService queue, ImageEngine engine) {
     'image.contactSheet',
     (context) => _contactSheet(context, engine),
   );
+  queue.registerHandler('image.split', (context) => _split(context));
+  queue.registerHandler('image.adjust', (context) => _adjust(context));
 }
 
 Future<File> _requireSource(JobRunContext context) async {
@@ -859,6 +864,341 @@ Future<JobOutcome> _contactSheet(
       'count': inputs.length,
       'columns': columns,
       'tile_size': tileSize,
+    },
+  );
+}
+
+int _requireIntOption(
+  JobRunContext context,
+  String key, {
+  required String missingMessage,
+  required String invalidMessage,
+}) {
+  final raw = context.input[key];
+  if (raw == null || (raw is String && raw.trim().isEmpty)) {
+    throw EngineException(missingMessage);
+  }
+  if (raw is int) return raw;
+  if (raw is num) {
+    if (!raw.isFinite || raw != raw.roundToDouble()) {
+      throw EngineException(invalidMessage);
+    }
+    return raw.toInt();
+  }
+  final parsed = int.tryParse('$raw'.trim());
+  if (parsed == null) {
+    throw EngineException(invalidMessage);
+  }
+  return parsed;
+}
+
+int? _optionalQuality(JobRunContext context) {
+  final raw = context.input['quality'];
+  if (raw == null) return null;
+  if (raw is String && raw.trim().isEmpty) return null;
+  int? value;
+  if (raw is int) {
+    value = raw;
+  } else if (raw is num) {
+    if (!raw.isFinite || raw != raw.roundToDouble()) {
+      throw const EngineException(
+        'Качество должно быть целым числом в диапазоне 1–100.',
+      );
+    }
+    value = raw.toInt();
+  } else {
+    value = int.tryParse('$raw'.trim());
+  }
+  if (value == null) {
+    throw const EngineException(
+      'Качество должно быть целым числом в диапазоне 1–100.',
+    );
+  }
+  _validateQuality(value);
+  return value;
+}
+
+double? _optionalNumberOption(JobRunContext context, String key, String label) {
+  final raw = context.input[key];
+  if (raw == null) return null;
+  if (raw is num) {
+    if (!raw.isFinite) {
+      throw EngineException(
+        'Параметр «$label» должен быть числом в допустимом диапазоне.',
+      );
+    }
+    return raw.toDouble();
+  }
+  final text = '$raw'.trim();
+  if (text.isEmpty) return null;
+  final parsed = double.tryParse(text.replaceAll(',', '.'));
+  if (parsed == null || !parsed.isFinite) {
+    throw EngineException(
+      'Параметр «$label» должен быть числом в допустимом диапазоне.',
+    );
+  }
+  return parsed;
+}
+
+List<double>? _optionalPercentages(JobRunContext context, String key) {
+  final raw = context.input[key];
+  if (raw == null) return null;
+  if (raw is List) {
+    if (raw.isEmpty) return null;
+    final values = <double>[];
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is num) {
+        values.add(item.toDouble());
+      } else if (item is String) {
+        final parsed = double.tryParse(item.trim().replaceAll(',', '.'));
+        if (parsed == null) {
+          throw EngineException(
+            'Элемент ${i + 1} поля «$key» должен быть числом.',
+          );
+        }
+        values.add(parsed);
+      } else {
+        throw EngineException(
+          'Элемент ${i + 1} поля «$key» должен быть числом.',
+        );
+      }
+    }
+    return values;
+  }
+  if (raw is String) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final values = <double>[];
+    for (final part in text.split(RegExp(r'[/;,\s]+'))) {
+      final token = part.trim();
+      if (token.isEmpty) continue;
+      final parsed = double.tryParse(token);
+      if (parsed == null) {
+        throw EngineException(
+          'Поле «$key» содержит некорректное число «$token».',
+        );
+      }
+      values.add(parsed);
+    }
+    return values.isEmpty ? null : values;
+  }
+  throw EngineException('Поле «$key» должно быть списком чисел.');
+}
+
+Future<JobOutcome> _split(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final rows = _requireIntOption(
+    context,
+    'rows',
+    missingMessage: 'Не указано число строк (rows).',
+    invalidMessage: 'Число строк (rows) должно быть целым числом.',
+  );
+  final columns = _requireIntOption(
+    context,
+    'columns',
+    missingMessage: 'Не указано число колонок (columns).',
+    invalidMessage: 'Число колонок (columns) должно быть целым числом.',
+  );
+  ImageGridSplitter.validateGrid(rows, columns);
+  final rowPercentages = _optionalPercentages(context, 'rowPercentages');
+  final columnPercentages = _optionalPercentages(context, 'columnPercentages');
+  ImageGridSplitter.validatePercentages(
+    rowPercentages,
+    expectedCount: rows,
+    key: 'rowPercentages',
+    partLabel: 'строк',
+  );
+  ImageGridSplitter.validatePercentages(
+    columnPercentages,
+    expectedCount: columns,
+    key: 'columnPercentages',
+    partLabel: 'колонок',
+  );
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final sourceExt = _sourceExtension(source, fallback: '');
+  resolveImageOutputFormat(sourceExtension: sourceExt, requested: formatRaw);
+  context.log(
+    'info',
+    'Разрезание ${p.basename(source.path)}: сетка $rows×$columns'
+        '${formatRaw == 'keep' ? '' : ' → $formatRaw'}',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final inputBytes = await source.readAsBytes();
+  context.cancel.throwIfCancelled();
+  context.progress(0.15, stage: 'Разрезание на фрагменты');
+  final result = await OffloadTasks.imageSplit(
+    context.offload,
+    imageBytes: inputBytes,
+    sourceExtension: sourceExt,
+    rows: rows,
+    columns: columns,
+    rowPercentages: rowPercentages,
+    columnPercentages: columnPercentages,
+    format: formatRaw,
+    quality: quality,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final outputDir = context.stringOption('outputDir');
+  final outputs = <String>[];
+  final tileSizes = <String>[];
+  var bytesOut = 0;
+  var index = 0;
+  for (final tile in result.tiles) {
+    context.cancel.throwIfCancelled();
+    index++;
+    final targetPath = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDir,
+      extension: '.${result.extension}',
+      suffix: '_split_r${tile.row}_c${tile.column}',
+    );
+    final staged = File(
+      context.workspace.resolveInside(
+        context.workspace.outputDir,
+        'split_r${tile.row}_c${tile.column}.${result.extension}',
+      ),
+    );
+    await staged.writeAsBytes(tile.bytes, flush: true);
+    final committed = await _commitResult(
+      context,
+      staged: staged,
+      targetPath: targetPath,
+    );
+    outputs.add(committed);
+    bytesOut += await File(committed).length();
+    tileSizes.add('${tile.width}x${tile.height}');
+    context.progress(
+      0.25 + 0.7 * (index / result.tiles.length),
+      stage: 'Сохранение фрагмента $index/${result.tiles.length}',
+    );
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'tiles': result.tiles.length,
+      'rows': rows,
+      'columns': columns,
+      'format': result.format,
+      'extension': result.extension,
+      'quality': quality,
+      'source_width': result.sourceWidth,
+      'source_height': result.sourceHeight,
+      'widths': result.columnWidths,
+      'heights': result.rowHeights,
+      'tile_sizes': tileSizes,
+    },
+  );
+}
+
+Future<JobOutcome> _adjust(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final preset =
+      context.stringOption('preset') ?? ImageAdjustments.neutralPreset;
+  final brightness = _optionalNumberOption(context, 'brightness', 'Яркость');
+  final contrast = _optionalNumberOption(context, 'contrast', 'Контрастность');
+  final saturation = _optionalNumberOption(
+    context,
+    'saturation',
+    'Насыщенность',
+  );
+  final gamma = _optionalNumberOption(context, 'gamma', 'Гамма');
+  final exposure = _optionalNumberOption(context, 'exposure', 'Экспозиция');
+  final hue = _optionalNumberOption(context, 'hue', 'Оттенок');
+  final normalizedPreset = ImageAdjustments.validate(
+    preset: preset,
+    brightness: brightness,
+    contrast: contrast,
+    saturation: saturation,
+    gamma: gamma,
+    exposure: exposure,
+    hue: hue,
+  );
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final sourceExt = _sourceExtension(source, fallback: '');
+  resolveImageOutputFormat(sourceExtension: sourceExt, requested: formatRaw);
+  final manualSummary = <String>[
+    if (brightness != null && brightness != 0) 'яркость $brightness',
+    if (contrast != null && contrast != 0) 'контраст $contrast',
+    if (saturation != null && saturation != 1) 'насыщенность $saturation',
+    if (gamma != null && gamma != 1) 'гамма $gamma',
+    if (exposure != null && exposure != 0) 'экспозиция $exposure',
+    if (hue != null && hue != 0) 'оттенок $hue°',
+  ];
+  context.log(
+    'info',
+    'Коррекция ${p.basename(source.path)}: '
+        '${<String>[if (normalizedPreset != ImageAdjustments.neutralPreset) normalizedPreset, ...manualSummary].join(', ')}',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final inputBytes = await source.readAsBytes();
+  context.cancel.throwIfCancelled();
+  context.progress(0.2, stage: 'Обработка изображения');
+  final result = await OffloadTasks.imageAdjust(
+    context.offload,
+    imageBytes: inputBytes,
+    sourceExtension: sourceExt,
+    preset: normalizedPreset,
+    brightness: brightness,
+    contrast: contrast,
+    saturation: saturation,
+    gamma: gamma,
+    exposure: exposure,
+    hue: hue,
+    format: formatRaw,
+    quality: quality,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.${result.extension}',
+    suffix: '_adjusted',
+  );
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'adjusted.${result.extension}',
+    ),
+  );
+  await staged.writeAsBytes(result.bytes, flush: true);
+  context.cancel.throwIfCancelled();
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  context.cancel.throwIfCancelled();
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'preset': normalizedPreset,
+      'format': result.format,
+      'extension': result.extension,
+      'quality': quality,
+      'width': result.width,
+      'height': result.height,
+      'brightness': brightness,
+      'contrast': contrast,
+      'saturation': saturation,
+      'gamma': gamma,
+      'exposure': exposure,
+      'hue': hue,
     },
   );
 }

@@ -364,4 +364,70 @@ void main() {
       await h2.dispose(tester);
     },
   );
+
+  testWidgets(
+    'Медиа: расширенные опции конвертации видео — кодек, CRF, потоки',
+    (tester) async {
+      stage5SetSurface(tester, const Size(900, 2200));
+      final h = (await tester.runAsync(() async {
+        final harness = await Stage5Harness.create();
+        await harness.writeFile('clip.mp4');
+        return harness;
+      }))!;
+      final video = p.join(h.sandbox.path, 'clip.mp4');
+
+      await tester.pumpWidget(
+        h.app(MediaToolsScreen(initialFiles: <String>[video])),
+      );
+      await stage5PumpAsync(tester);
+
+      expect(find.text('Видео'), findsOneWidget);
+      await stage5SelectDropdown(tester, 'Целевой формат', 'MKV');
+      await stage5SelectDropdown(tester, 'Видеокодек', 'H.265/HEVC (libx265)');
+      await stage5EnterText(tester, 'CRF (качество)', '23');
+      await stage5EnterText(tester, 'Ширина, px', '640');
+      await stage5EnterText(tester, 'Высота, px', '360');
+      await stage5TapText(tester, 'Копировать аудио без пережатия');
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForEnqueued(tester, h, 1);
+
+      final job = h.enqueued.single;
+      expect(job.kind, 'convert.file');
+      expect(job.input['targetFormat'], 'mkv');
+      expect(job.input['videoCodec'], 'libx265');
+      expect(job.input['crf'], 23);
+      expect(job.input['width'], 640);
+      expect(job.input['height'], 360);
+      expect(job.input['copyAudio'], isTrue);
+      expect(job.input['copyVideo'], isFalse);
+      expect(job.input['fastStart'], isTrue);
+      expect(job.input.containsKey('audioCodec'), isFalse);
+      expect(job.input.containsKey('preset'), isFalse);
+      await stage5DismissSnackBar(tester);
+
+      // Некорректная ширина блокирует запуск.
+      await stage5EnterText(tester, 'Ширина, px', '0');
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForText(
+        tester,
+        'Ширина и высота должны быть от 1 до 16384 px.',
+      );
+      expect(h.enqueued, hasLength(1));
+      await stage5DismissSnackBar(tester);
+
+      // Копирование видео скрывает кодек/CRF и передаёт copyVideo = true.
+      await stage5EnterText(tester, 'Ширина, px', '640');
+      await stage5TapText(tester, 'Копировать видео без пережатия');
+      expect(stage5Dropdown('Видеокодек'), findsNothing);
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForEnqueued(tester, h, 2);
+      final copied = h.enqueued.last;
+      expect(copied.kind, 'convert.file');
+      expect(copied.input['copyVideo'], isTrue);
+      expect(copied.input.containsKey('videoCodec'), isFalse);
+      expect(copied.input.containsKey('crf'), isFalse);
+      expect(copied.input.containsKey('preset'), isFalse);
+      await h.dispose(tester);
+    },
+  );
 }

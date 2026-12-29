@@ -303,6 +303,7 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     archiveEngine: ref.watch(archiveEngineProvider),
     whisperEngine: ref.watch(whisperEngineProvider),
     pdfEngine: ref.watch(pdfEngineProvider),
+    imageEngine: ref.watch(imageEngineProvider),
   );
   registerPipelineJobHandlers(queue, pdfEngine: ref.watch(pdfEngineProvider));
   await queue.recoverInterrupted();

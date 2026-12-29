@@ -323,10 +323,55 @@ void main() {
     },
   );
 
+  testWidgets('Пайплайны: дублирование создаёт уникальную копию', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(800, 1800));
+    final h = (await tester.runAsync(_PipelinesHarness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+
+    await tester.pumpWidget(h.app(const PipelinesScreen()));
+    await _waitForText(tester, 'Пайплайнов пока нет');
+
+    await _tapAsync(tester, find.text('Создать из шаблона').first);
+    await _waitForText(tester, 'Пайплайн создан из шаблона');
+    await _waitFor(
+      tester,
+      () => find.text('OCR в Searchable PDF').evaluate().isNotEmpty,
+      reason: 'Созданный пайплайн не появился в списке',
+    );
+    await _dismissSnackBar(tester);
+
+    await _tapAsync(tester, find.text('Дублировать').first);
+    await _waitForText(tester, 'Пайплайн продублирован');
+    await _waitFor(
+      tester,
+      () => find.text('OCR в Searchable PDF (копия)').evaluate().isNotEmpty,
+      reason: 'Копия пайплайна не появилась в списке',
+    );
+    final pipelines = await tester.runAsync(() => h.db.listPipelines());
+    expect(pipelines, hasLength(2));
+    expect(pipelines!.map((item) => item.id).toSet(), <String>{
+      'ocr-searchable-pdf',
+      'ocr-searchable-pdf-copy',
+    });
+    final original = pipelines.firstWhere(
+      (item) => item.id == 'ocr-searchable-pdf',
+    );
+    final copy = pipelines.firstWhere(
+      (item) => item.id == 'ocr-searchable-pdf-copy',
+    );
+    expect(copy.name, 'OCR в Searchable PDF (копия)');
+    expect(copy.graphJson, original.graphJson);
+    await _dismissSnackBar(tester);
+  });
+
   testWidgets(
     'Редактор: узлы, параметры, связи, валидация, сохранение и изменение',
     (tester) async {
-      _setSurface(tester, const Size(1000, 2600));
+      _setSurface(tester, const Size(1000, 3000));
       final h = (await tester.runAsync(_PipelinesHarness.create))!;
       addTearDown(() async {
         await h.dispose(tester);

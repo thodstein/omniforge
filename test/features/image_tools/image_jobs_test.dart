@@ -1,7 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:omniforge/core/error/app_exception.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/process_runner.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
@@ -11,6 +15,67 @@ import 'package:omniforge/features/image_tools/image_jobs.dart';
 import 'package:path/path.dart' as p;
 
 import '../../support/fake_image_engine.dart';
+
+/// Исполнитель, который отменяет токен сразу после фоновой задачи
+/// (проверяет, что обработчик не коммитит результат после отмены).
+class _CancelAfterExecutor implements CpuExecutor {
+  _CancelAfterExecutor(this.token);
+
+  final CancellationToken token;
+  static const InlineCpuExecutor _delegate = InlineCpuExecutor();
+
+  @override
+  Future<R> run<R>(
+    String task,
+    Object? args, {
+    CancellationToken? cancel,
+  }) async {
+    final result = await _delegate.run<R>(task, args);
+    token.cancel('Отмена после обработки');
+    return result;
+  }
+
+  @override
+  void dispose() {}
+}
+
+List<int> _rgbAt(img.Image image, int x, int y) {
+  final pixel = image.getPixel(x, y);
+  return <int>[pixel.r.toInt(), pixel.g.toInt(), pixel.b.toInt()];
+}
+
+img.Image _quadrantPixels() {
+  final image = img.Image(width: 4, height: 4, numChannels: 3);
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      if (y < 2 && x < 2) {
+        image.setPixelRgb(x, y, 200, 30, 40);
+      } else if (y < 2) {
+        image.setPixelRgb(x, y, 20, 180, 50);
+      } else if (x < 2) {
+        image.setPixelRgb(x, y, 30, 50, 200);
+      } else {
+        image.setPixelRgb(x, y, 220, 220, 210);
+      }
+    }
+  }
+  return image;
+}
+
+img.Image _gradientPixels(int width, int height) {
+  final image = img.Image(width: width, height: height, numChannels: 3);
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      image.setPixelRgb(x, y, x * 10, y * 20, 128);
+    }
+  }
+  return image;
+}
+
+Map<String, Object?> _metricsOf(Job job) {
+  final decoded = jsonDecode(job.outputJson!) as Map<String, dynamic>;
+  return (decoded['metrics'] as Map<String, dynamic>).cast<String, Object?>();
+}
 
 Future<Job> _awaitFinished(AppDatabase database, String jobId) async {
   final deadline = DateTime.now().add(const Duration(seconds: 10));
@@ -422,6 +487,560 @@ void main() {
       final tooFew = await _awaitFinished(database, tooFewId);
       expect(tooFew.status, JobStatus.failed);
       expect(tooFew.error, contains('не менее 2'));
+    });
+  });
+
+  group('image.split', () {
+    test(
+      'режет 4×4 на 2×2: имена, квадранты, метрики, исходник не тронут',
+      () async {
+        final source = await makeImage(
+          'sheet.png',
+          bytes: img.encodePng(_quadrantPixels()),
+        );
+        final sourceBytes = await source.readAsBytes();
+        final id = await enqueue('image.split', <String, Object?>{
+          'source': source.path,
+          'rows': 2,
+          'columns': 2,
+          'format': 'png',
+        });
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.done, reason: job.error);
+        final outputs = outputsFromJobOutput(job.outputJson);
+        expect(outputs.map((path) => p.basename(path)).toList(), <String>[
+          'sheet_split_r1_c1.png',
+          'sheet_split_r1_c2.png',
+          'sheet_split_r2_c1.png',
+          'sheet_split_r2_c2.png',
+        ]);
+        final expectedColors = <List<int>>[
+          <int>[200, 30, 40],
+          <int>[20, 180, 50],
+          <int>[30, 50, 200],
+          <int>[220, 220, 210],
+        ];
+        var totalOut = 0;
+        for (var i = 0; i < outputs.length; i++) {
+          final file = File(outputs[i]);
+          expect(file.existsSync(), isTrue);
+          totalOut += await file.length();
+          final decoded = img.decodeImage(await file.readAsBytes())!;
+          expect(decoded.width, 2);
+          expect(decoded.height, 2);
+          for (var y = 0; y < 2; y++) {
+            for (var x = 0; x < 2; x++) {
+              expect(_rgbAt(decoded, x, y), expectedColors[i]);
+            }
+          }
+        }
+        expect(await source.readAsBytes(), sourceBytes);
+        expect(job.bytesIn, sourceBytes.length);
+        expect(job.bytesOut, totalOut);
+        final metrics = _metricsOf(job);
+        expect(metrics['tiles'], 4);
+        expect(metrics['rows'], 2);
+        expect(metrics['columns'], 2);
+        expect(metrics['format'], 'png');
+        expect(metrics['extension'], 'png');
+        expect(metrics['source_width'], 4);
+        expect(metrics['source_height'], 4);
+        expect(metrics['widths'], <int>[2, 2]);
+        expect(metrics['heights'], <int>[2, 2]);
+        expect(metrics['tile_sizes'], <String>['2x2', '2x2', '2x2', '2x2']);
+        expect(tempManager.rootDir.listSync(), isEmpty);
+      },
+    );
+
+    test('повторный запуск не перезаписывает существующие фрагменты', () async {
+      final source = await makeImage(
+        'sheet.png',
+        bytes: img.encodePng(_quadrantPixels()),
+      );
+      final firstId = await enqueue('image.split', <String, Object?>{
+        'source': source.path,
+        'rows': 2,
+        'columns': 2,
+        'format': 'png',
+      });
+      final first = await _awaitFinished(database, firstId);
+      expect(first.status, JobStatus.done, reason: first.error);
+      final firstOutputs = outputsFromJobOutput(first.outputJson);
+      final firstBytes = <List<int>>[
+        for (final path in firstOutputs) await File(path).readAsBytes(),
+      ];
+
+      final secondId = await enqueue('image.split', <String, Object?>{
+        'source': source.path,
+        'rows': 2,
+        'columns': 2,
+        'format': 'png',
+      });
+      final second = await _awaitFinished(database, secondId);
+      expect(second.status, JobStatus.done, reason: second.error);
+      final secondOutputs = outputsFromJobOutput(second.outputJson);
+      expect(secondOutputs.map((path) => p.basename(path)).toList(), <String>[
+        'sheet_split_r1_c1_2.png',
+        'sheet_split_r1_c2_2.png',
+        'sheet_split_r2_c1_2.png',
+        'sheet_split_r2_c2_2.png',
+      ]);
+      for (var i = 0; i < firstOutputs.length; i++) {
+        expect(await File(firstOutputs[i]).readAsBytes(), firstBytes[i]);
+        expect(File(secondOutputs[i]).existsSync(), isTrue);
+      }
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('нечётные размеры, проценты и outputDir', () async {
+      final source = await makeImage(
+        'odd.png',
+        bytes: img.encodePng(_gradientPixels(10, 5)),
+      );
+      final outputDir = p.join(sandbox.path, 'out', 'split');
+      final id = await enqueue('image.split', <String, Object?>{
+        'source': source.path,
+        'rows': 2,
+        'columns': 3,
+        'rowPercentages': <double>[40, 60],
+        'columnPercentages': <double>[20, 30, 50],
+        'format': 'png',
+        'outputDir': outputDir,
+      });
+      final job = await _awaitFinished(database, id);
+      expect(job.status, JobStatus.done, reason: job.error);
+      final outputs = outputsFromJobOutput(job.outputJson);
+      expect(outputs, hasLength(6));
+      final expectedNames = <String>[
+        'odd_split_r1_c1.png',
+        'odd_split_r1_c2.png',
+        'odd_split_r1_c3.png',
+        'odd_split_r2_c1.png',
+        'odd_split_r2_c2.png',
+        'odd_split_r2_c3.png',
+      ];
+      final expectedSizes = <(int, int)>[
+        (2, 2),
+        (3, 2),
+        (5, 2),
+        (2, 3),
+        (3, 3),
+        (5, 3),
+      ];
+      for (var i = 0; i < outputs.length; i++) {
+        expect(p.dirname(outputs[i]), Directory(outputDir).absolute.path);
+        expect(p.basename(outputs[i]), expectedNames[i]);
+        final decoded = img.decodeImage(await File(outputs[i]).readAsBytes())!;
+        expect(decoded.width, expectedSizes[i].$1);
+        expect(decoded.height, expectedSizes[i].$2);
+      }
+      final metrics = _metricsOf(job);
+      expect(metrics['widths'], <int>[2, 3, 5]);
+      expect(metrics['heights'], <int>[2, 3]);
+      expect(metrics['tiles'], 6);
+      // Исходник рядом с собой не создал лишних файлов.
+      expect(
+        inputDir.listSync().map((entity) => p.basename(entity.path)).toList(),
+        <String>['odd.png'],
+      );
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('jpg + quality: расширение и валидный JPEG', () async {
+      final source = await makeImage(
+        'photo.png',
+        bytes: img.encodePng(_gradientPixels(16, 16)),
+      );
+      final id = await enqueue('image.split', <String, Object?>{
+        'source': source.path,
+        'rows': 2,
+        'columns': 2,
+        'format': 'jpg',
+        'quality': 80,
+      });
+      final job = await _awaitFinished(database, id);
+      expect(job.status, JobStatus.done, reason: job.error);
+      final outputs = outputsFromJobOutput(job.outputJson);
+      expect(outputs, hasLength(4));
+      expect(outputs.map((path) => p.basename(path)).toList(), <String>[
+        'photo_split_r1_c1.jpg',
+        'photo_split_r1_c2.jpg',
+        'photo_split_r2_c1.jpg',
+        'photo_split_r2_c2.jpg',
+      ]);
+      final bytes = await File(outputs.first).readAsBytes();
+      expect(bytes.sublist(0, 3), <int>[0xFF, 0xD8, 0xFF]);
+      final decoded = img.decodeImage(bytes)!;
+      expect(decoded.width, 8);
+      expect(decoded.height, 8);
+      final metrics = _metricsOf(job);
+      expect(metrics['format'], 'jpg');
+      expect(metrics['quality'], 80);
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('валидация параметров и понятные ошибки', () async {
+      final source = await makeImage(
+        'pic.png',
+        bytes: img.encodePng(_gradientPixels(8, 8)),
+      );
+      final broken = await makeImage('broken.png', bytes: <int>[1, 2, 3, 4]);
+      final cases = <(Map<String, Object?>, String)>[
+        (<String, Object?>{'source': source.path, 'columns': 2}, 'строк'),
+        (
+          <String, Object?>{'source': source.path, 'rows': 1, 'columns': 1},
+          'одновременно',
+        ),
+        (
+          <String, Object?>{'source': source.path, 'rows': 21, 'columns': 2},
+          '1–20',
+        ),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'rows': 2,
+            'columns': 2,
+            'rowPercentages': <double>[50],
+          },
+          'rowPercentages',
+        ),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'rows': 2,
+            'columns': 2,
+            'columnPercentages': <double>[0, 100],
+          },
+          'положительными',
+        ),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'rows': 2,
+            'columns': 2,
+            'format': 'bmp',
+          },
+          'не поддерживается',
+        ),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'rows': 2,
+            'columns': 2,
+            'quality': 150,
+          },
+          'Качество',
+        ),
+        (
+          <String, Object?>{
+            'source': p.join(inputDir.path, 'missing.png'),
+            'rows': 2,
+            'columns': 2,
+          },
+          'не найден',
+        ),
+        (
+          <String, Object?>{'source': broken.path, 'rows': 2, 'columns': 2},
+          'декодировать',
+        ),
+      ];
+      for (var i = 0; i < cases.length; i++) {
+        final (input, expectedMessage) = cases[i];
+        final id = await enqueue('image.split', input);
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.failed, reason: 'случай $i');
+        expect(job.error, contains(expectedMessage), reason: 'случай $i');
+      }
+      expect(
+        inputDir.listSync().map((entity) => p.basename(entity.path)).toSet(),
+        <String>{'pic.png', 'broken.png'},
+      );
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('отмена до обработки и после offload не оставляет файлов', () async {
+      final source = await makeImage(
+        'cancel.png',
+        bytes: img.encodePng(_quadrantPixels()),
+      );
+      final preCancelled = CancellationToken()..cancel('Тестовая отмена');
+      await expectLater(
+        queue.runInline('image.split', <String, Object?>{
+          'source': source.path,
+          'rows': 2,
+          'columns': 2,
+          'format': 'png',
+        }, cancel: preCancelled),
+        throwsA(isA<CancelledException>()),
+      );
+
+      final token = CancellationToken();
+      final cancelQueue = JobQueueService(
+        database: database,
+        tempFileManager: tempManager,
+        maxConcurrent: 1,
+        cpuExecutor: _CancelAfterExecutor(token),
+      );
+      addTearDown(cancelQueue.dispose);
+      registerImageJobHandlers(cancelQueue, engine);
+      await expectLater(
+        cancelQueue.runInline('image.split', <String, Object?>{
+          'source': source.path,
+          'rows': 2,
+          'columns': 2,
+          'format': 'png',
+        }, cancel: token),
+        throwsA(isA<CancelledException>()),
+      );
+      expect(
+        inputDir.listSync().map((entity) => p.basename(entity.path)).toList(),
+        <String>['cancel.png'],
+      );
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+  });
+
+  group('image.adjust', () {
+    test(
+      'invert: результат, уникальное имя, метрики, исходник не тронут',
+      () async {
+        final source = await makeImage(
+          'photo.png',
+          bytes: img.encodePng(_quadrantPixels()),
+        );
+        final sourceBytes = await source.readAsBytes();
+        final id = await enqueue('image.adjust', <String, Object?>{
+          'source': source.path,
+          'preset': 'invert',
+          'format': 'png',
+        });
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.done, reason: job.error);
+        final outputs = outputsFromJobOutput(job.outputJson);
+        expect(outputs, hasLength(1));
+        expect(p.basename(outputs.single), 'photo_adjusted.png');
+        final decoded = img.decodeImage(
+          await File(outputs.single).readAsBytes(),
+        )!;
+        expect(decoded.width, 4);
+        expect(decoded.height, 4);
+        expect(_rgbAt(decoded, 0, 0), <int>[55, 225, 215]);
+        expect(_rgbAt(decoded, 3, 0), <int>[235, 75, 205]);
+        expect(await source.readAsBytes(), sourceBytes);
+        expect(job.bytesIn, sourceBytes.length);
+        expect(job.bytesOut, await File(outputs.single).length());
+        final metrics = _metricsOf(job);
+        expect(metrics['preset'], 'invert');
+        expect(metrics['format'], 'png');
+        expect(metrics['extension'], 'png');
+        expect(metrics['width'], 4);
+        expect(metrics['height'], 4);
+        expect(metrics['brightness'], isNull);
+        expect(tempManager.rootDir.listSync(), isEmpty);
+
+        final secondId = await enqueue('image.adjust', <String, Object?>{
+          'source': source.path,
+          'preset': 'grayscale',
+        });
+        final second = await _awaitFinished(database, secondId);
+        expect(second.status, JobStatus.done, reason: second.error);
+        final secondOutput = outputsFromJobOutput(second.outputJson).single;
+        expect(p.basename(secondOutput), 'photo_adjusted_2.png');
+        final firstBytes = await File(outputs.single).readAsBytes();
+        expect(img.decodeImage(firstBytes)!.getPixel(0, 0).r.toInt(), 55);
+        final secondDecoded = img.decodeImage(
+          await File(secondOutput).readAsBytes(),
+        )!;
+        final pixel = secondDecoded.getPixel(0, 0);
+        expect(pixel.r, pixel.g);
+        expect(pixel.g, pixel.b);
+        expect(tempManager.rootDir.listSync(), isEmpty);
+      },
+    );
+
+    test('ручные параметры, keep для JPEG и явный webp', () async {
+      final source = await makeImage(
+        'manual.png',
+        bytes: img.encodePng(_gradientPixels(16, 16)),
+      );
+      final id = await enqueue('image.adjust', <String, Object?>{
+        'source': source.path,
+        'brightness': 25,
+        'contrast': -10,
+        'saturation': 0,
+        'gamma': 0.8,
+        'exposure': 0.5,
+        'hue': 15,
+        'format': 'png',
+      });
+      final job = await _awaitFinished(database, id);
+      expect(job.status, JobStatus.done, reason: job.error);
+      final output = outputsFromJobOutput(job.outputJson).single;
+      expect(p.basename(output), 'manual_adjusted.png');
+      final decoded = img.decodeImage(await File(output).readAsBytes())!;
+      expect(_rgbAt(decoded, 5, 5), isNot(<int>[50, 100, 128]));
+      final metrics = _metricsOf(job);
+      expect(metrics['preset'], 'none');
+      expect(metrics['brightness'], 25);
+      expect(metrics['contrast'], -10);
+      expect(metrics['saturation'], 0);
+      expect(metrics['gamma'], 0.8);
+      expect(metrics['exposure'], 0.5);
+      expect(metrics['hue'], 15);
+      expect(metrics['format'], 'png');
+
+      final jpegSource = await makeImage(
+        'photo.jpg',
+        bytes: img.encodeJpg(_gradientPixels(16, 16), quality: 90),
+      );
+      final keepId = await enqueue('image.adjust', <String, Object?>{
+        'source': jpegSource.path,
+        'preset': 'grayscale',
+        'format': 'keep',
+      });
+      final keepJob = await _awaitFinished(database, keepId);
+      expect(keepJob.status, JobStatus.done, reason: keepJob.error);
+      final keepOutput = outputsFromJobOutput(keepJob.outputJson).single;
+      expect(p.basename(keepOutput), 'photo_adjusted.jpg');
+      final keepBytes = await File(keepOutput).readAsBytes();
+      expect(keepBytes.sublist(0, 3), <int>[0xFF, 0xD8, 0xFF]);
+      expect(img.decodeImage(keepBytes)!.width, 16);
+      final keepMetrics = _metricsOf(keepJob);
+      expect(keepMetrics['format'], 'jpg');
+      expect(keepMetrics['extension'], 'jpg');
+
+      final webpId = await enqueue('image.adjust', <String, Object?>{
+        'source': source.path,
+        'preset': 'sepia',
+        'format': 'webp',
+        'quality': 75,
+      });
+      final webpJob = await _awaitFinished(database, webpId);
+      expect(webpJob.status, JobStatus.done, reason: webpJob.error);
+      final webpOutput = outputsFromJobOutput(webpJob.outputJson).single;
+      expect(p.basename(webpOutput), 'manual_adjusted.webp');
+      final webpBytes = await File(webpOutput).readAsBytes();
+      expect(String.fromCharCodes(webpBytes.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(webpBytes.sublist(8, 12)), 'WEBP');
+      expect(img.decodeImage(webpBytes)!.height, 16);
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('валидация пресета, диапазонов, формата и исходника', () async {
+      final source = await makeImage(
+        'pic.png',
+        bytes: img.encodePng(_gradientPixels(8, 8)),
+      );
+      final broken = await makeImage('broken.png', bytes: <int>[1, 2, 3]);
+      final psdNamed = await makeImage(
+        'scan.psd',
+        bytes: img.encodePng(_gradientPixels(4, 4)),
+      );
+      final cases = <(Map<String, Object?>, String)>[
+        (<String, Object?>{'source': source.path}, 'Не заданы параметры'),
+        (<String, Object?>{'source': source.path, 'preset': 'disco'}, 'пресет'),
+        (
+          <String, Object?>{'source': source.path, 'brightness': 150},
+          'Яркость',
+        ),
+        (
+          <String, Object?>{'source': source.path, 'contrast': 101},
+          'Контрастность',
+        ),
+        (
+          <String, Object?>{'source': source.path, 'saturation': -0.5},
+          'Насыщенность',
+        ),
+        (<String, Object?>{'source': source.path, 'gamma': 0.01}, 'Гамма'),
+        (<String, Object?>{'source': source.path, 'exposure': 3}, 'Экспозиция'),
+        (<String, Object?>{'source': source.path, 'hue': 200}, 'Оттенок'),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'preset': 'invert',
+            'quality': 0,
+          },
+          'Качество',
+        ),
+        (
+          <String, Object?>{
+            'source': source.path,
+            'preset': 'invert',
+            'format': 'bmp',
+          },
+          'не поддерживается',
+        ),
+        (
+          <String, Object?>{
+            'source': psdNamed.path,
+            'preset': 'invert',
+            'format': 'keep',
+          },
+          'psd',
+        ),
+        (
+          <String, Object?>{'source': broken.path, 'preset': 'invert'},
+          'декодировать',
+        ),
+        (
+          <String, Object?>{
+            'source': p.join(inputDir.path, 'missing.png'),
+            'preset': 'invert',
+          },
+          'не найден',
+        ),
+      ];
+      for (var i = 0; i < cases.length; i++) {
+        final (input, expectedMessage) = cases[i];
+        final id = await enqueue('image.adjust', input);
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.failed, reason: 'случай $i');
+        expect(job.error, contains(expectedMessage), reason: 'случай $i');
+      }
+      expect(
+        inputDir.listSync().map((entity) => p.basename(entity.path)).toSet(),
+        <String>{'pic.png', 'broken.png', 'scan.psd'},
+      );
+      expect(tempManager.rootDir.listSync(), isEmpty);
+    });
+
+    test('отмена до обработки и после offload не оставляет файлов', () async {
+      final source = await makeImage(
+        'cancel.png',
+        bytes: img.encodePng(_quadrantPixels()),
+      );
+      final preCancelled = CancellationToken()..cancel('Тестовая отмена');
+      await expectLater(
+        queue.runInline('image.adjust', <String, Object?>{
+          'source': source.path,
+          'preset': 'invert',
+          'format': 'png',
+        }, cancel: preCancelled),
+        throwsA(isA<CancelledException>()),
+      );
+
+      final token = CancellationToken();
+      final cancelQueue = JobQueueService(
+        database: database,
+        tempFileManager: tempManager,
+        maxConcurrent: 1,
+        cpuExecutor: _CancelAfterExecutor(token),
+      );
+      addTearDown(cancelQueue.dispose);
+      registerImageJobHandlers(cancelQueue, engine);
+      await expectLater(
+        cancelQueue.runInline('image.adjust', <String, Object?>{
+          'source': source.path,
+          'preset': 'invert',
+          'format': 'png',
+        }, cancel: token),
+        throwsA(isA<CancelledException>()),
+      );
+      expect(
+        inputDir.listSync().map((entity) => p.basename(entity.path)).toList(),
+        <String>['cancel.png'],
+      );
+      expect(tempManager.rootDir.listSync(), isEmpty);
     });
   });
 

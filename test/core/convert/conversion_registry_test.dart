@@ -278,4 +278,153 @@ void main() {
     expect(ConversionRegistry.categoryFor('docx', 'zip'), isNull);
     expect(ConversionRegistry.targetsFor('unknown'), isEmpty);
   });
+
+  test('изображения: маршруты image, категория и алиасы', () {
+    expect(ConverterIds.image, 'image');
+    expect(ConversionCategory.image.titleKey, 'convert.category.image');
+    const inputs = <String>[
+      'jpg',
+      'png',
+      'webp',
+      'bmp',
+      'tiff',
+      'gif',
+      'avif',
+      'heic',
+      'heif',
+      'jxl',
+      'ico',
+      'tga',
+      'ppm',
+      'pgm',
+      'pbm',
+    ];
+    const targets = <String>[
+      'jpg',
+      'png',
+      'webp',
+      'avif',
+      'tiff',
+      'bmp',
+      'gif',
+      'ico',
+      'jxl',
+    ];
+    for (final input in inputs) {
+      final available = ConversionRegistry.targetsFor(input);
+      expect(
+        available,
+        containsAll(targets.where((target) => target != input)),
+        reason: input,
+      );
+      expect(available, isNot(contains(input)), reason: '$input→$input');
+      for (final target in targets) {
+        if (target == input) continue;
+        final routes = ConversionRegistry.routesFor(input, target);
+        expect(routes, hasLength(1), reason: '$input→$target');
+        expect(routes.single.converterId, ConverterIds.image);
+        expect(routes.single.category, ConversionCategory.image);
+      }
+    }
+    expect(ConversionRegistry.normalizeExtension('JPEG'), 'jpg');
+    expect(ConversionRegistry.normalizeExtension('TIF'), 'tiff');
+    expect(
+      ConversionRegistry.routesFor('jpeg', 'png').single.converterId,
+      ConverterIds.image,
+    );
+    expect(
+      ConversionRegistry.routesFor('tif', 'webp').single.converterId,
+      ConverterIds.image,
+    );
+    // Изображение → PDF остаётся за чистым Dart-конвертером image-pdf.
+    expect(
+      ConversionRegistry.routesFor('jpg', 'pdf').single.converterId,
+      ConverterIds.imagePdf,
+    );
+    expect(
+      ConversionRegistry.routesFor('jpg', 'pdf').single.category,
+      ConversionCategory.document,
+    );
+    expect(
+      ConversionRegistry.categoryFor('jpg', 'webp'),
+      ConversionCategory.image,
+    );
+    expect(
+      ConversionRegistry.inputExtensions,
+      containsAll(<String>['jpg', 'png', 'avif', 'heic', 'tga', 'ppm']),
+    );
+    expect(
+      ConversionRegistry.outputExtensions,
+      containsAll(<String>['avif', 'ico', 'jxl']),
+    );
+  });
+
+  test('медиа: новые контейнеры и аудиоформаты FFmpeg', () {
+    for (final target in <String>[
+      'wmv',
+      'flv',
+      'ts',
+      'm4v',
+      'mpg',
+      'mpeg',
+      '3gp',
+      'm2ts',
+      'ogv',
+      '3g2',
+    ]) {
+      expect(
+        ConversionRegistry.targetsFor('mp4'),
+        contains(target),
+        reason: 'mp4→$target',
+      );
+      expect(
+        ConversionRegistry.routesFor('mp4', target).single.converterId,
+        ConverterIds.ffmpeg,
+        reason: 'mp4→$target',
+      );
+    }
+    for (final input in <String>['mts', 'm2ts', '3g2', 'ogv', 'wmv']) {
+      expect(
+        ConversionRegistry.routesFor(input, 'mp4'),
+        isNotEmpty,
+        reason: '$input→mp4',
+      );
+      expect(
+        ConversionRegistry.targetsFor(input),
+        contains('h266.mp4'),
+        reason: '$input→h266.mp4',
+      );
+    }
+    for (final input in <String>['mpeg', 'mpg', 'ogv', 'm4v']) {
+      expect(
+        ConversionRegistry.targetsFor('mp4'),
+        contains(input),
+        reason: 'mp4→$input',
+      );
+    }
+    for (final target in <String>['aiff', 'oga', 'wma', 'amr']) {
+      expect(
+        ConversionRegistry.targetsFor('mp3'),
+        contains(target),
+        reason: 'mp3→$target',
+      );
+      expect(
+        ConversionRegistry.routesFor('mp3', target).single.converterId,
+        ConverterIds.ffmpeg,
+        reason: 'mp3→$target',
+      );
+    }
+    expect(ConversionRegistry.normalizeExtension('aif'), 'aiff');
+    expect(ConversionRegistry.targetsFor('wav'), contains('aiff'));
+    expect(ConversionRegistry.targetsFor('aiff'), isNot(contains('aiff')));
+    expect(ConversionRegistry.targetsFor('aiff'), contains('mp3'));
+    expect(
+      ConversionRegistry.routesFor('oga', 'mp3').single.converterId,
+      ConverterIds.ffmpeg,
+    );
+    expect(
+      ConversionRegistry.routesFor('ogv', 'h265.mkv').single.converterId,
+      ConverterIds.ffmpeg,
+    );
+  });
 }

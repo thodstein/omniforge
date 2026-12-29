@@ -606,4 +606,312 @@ void main() {
       expect(ocr.calls, isEmpty);
     },
   );
+
+  test('ocr.recognize: layout multi_para читает колонки по очереди, неизвестный режим — ошибка', () async {
+    final source = await copyFixture(
+      p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+      name: 'columns.png',
+    );
+    ocr.resultBuilder = (file, options) => const OcrPageResult(
+      width: 400,
+      height: 200,
+      blocks: <OcrTextBlock>[
+        OcrTextBlock(
+          text: 'Левая колонка первая строка',
+          left: 10,
+          top: 40,
+          right: 180,
+          bottom: 60,
+          score: 0.9,
+        ),
+        OcrTextBlock(
+          text: 'Правая колонка первая строка',
+          left: 220,
+          top: 40,
+          right: 390,
+          bottom: 60,
+          score: 0.9,
+        ),
+        OcrTextBlock(
+          text: 'Левая колонка вторая строка',
+          left: 10,
+          top: 64,
+          right: 170,
+          bottom: 84,
+          score: 0.9,
+        ),
+        OcrTextBlock(
+          text: 'Правая колонка вторая строка',
+          left: 220,
+          top: 64,
+          right: 380,
+          bottom: 84,
+          score: 0.9,
+        ),
+      ],
+    );
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'layout': 'multi_para',
+      'index': false,
+      'extractRequisites': false,
+    });
+    final outputs = _outputs(job);
+    final txtPath = outputs.firstWhere((path) => path.endsWith('_ocr.txt'));
+    final mdPath = outputs.firstWhere((path) => path.endsWith('_ocr.md'));
+    final txt = await File(txtPath).readAsString();
+    expect(
+      txt,
+      contains('Левая колонка первая строка Левая колонка вторая строка'),
+    );
+    expect(
+      txt.indexOf('Левая колонка вторая строка'),
+      lessThan(txt.indexOf('Правая колонка первая строка')),
+    );
+    final md = await File(mdPath).readAsString();
+    expect(
+      md.indexOf('Левая колонка вторая строка'),
+      lessThan(md.indexOf('Правая колонка первая строка')),
+    );
+
+    final bad = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'layout': 'bogus',
+    }, expectDone: false);
+    expect(bad.status, JobStatus.failed);
+    expect(bad.error ?? '', contains('Неизвестный режим раскладки'));
+    expect(bad.error ?? '', contains('multi_para'));
+    expect(ocr.calls, hasLength(1));
+  });
+
+  test(
+    'ocr.recognize: ignoreTopPercent убирает заголовок из TXT/MD/sidecar/FTS',
+    () async {
+      final source = await copyFixture(
+        p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+        name: 'ignored_top.png',
+      );
+      const headerText = 'Заголовок договора 999 от 01.01.2020';
+      ocr.resultBuilder = (file, options) => const OcrPageResult(
+        width: 400,
+        height: 200,
+        blocks: <OcrTextBlock>[
+          OcrTextBlock(
+            text: headerText,
+            left: 10,
+            top: 10,
+            right: 390,
+            bottom: 40,
+            score: 0.95,
+          ),
+          OcrTextBlock(
+            text: 'ИНН 7707083893, КПП 770701001, БИК 044525225',
+            left: 10,
+            top: 80,
+            right: 390,
+            bottom: 110,
+            score: 0.95,
+          ),
+          OcrTextBlock(
+            text: 'Сумма 12 500,00 руб.',
+            left: 10,
+            top: 120,
+            right: 250,
+            bottom: 150,
+            score: 0.95,
+          ),
+        ],
+      );
+      final job = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'ignoreTopPercent': 20,
+        'index': true,
+        'extractRequisites': true,
+      });
+      final outputs = _outputs(job);
+      final txtPath = outputs.firstWhere((path) => path.endsWith('_ocr.txt'));
+      final mdPath = outputs.firstWhere((path) => path.endsWith('_ocr.md'));
+      final jsonPath = outputs.firstWhere(
+        (path) => path.endsWith('.omniforge.json'),
+      );
+      final txt = await File(txtPath).readAsString();
+      expect(txt, isNot(contains('Заголовок')));
+      expect(txt, contains('ИНН 7707083893'));
+      final md = await File(mdPath).readAsString();
+      expect(md, isNot(contains('Заголовок')));
+      expect(md, contains('ИНН'));
+
+      final sidecar = jsonDecode(await File(jsonPath).readAsString()) as Map;
+      final ocrSection = sidecar['ocr'] as Map;
+      expect(ocrSection['full_text_snippet'], isNot(contains('Заголовок')));
+      expect(ocrSection['blocks'], 2);
+      final entities = sidecar['extracted_entities'] as Map;
+      expect(jsonEncode(entities), isNot(contains('2020')));
+      expect((entities['bank_details'] as Map)['inn'], contains('7707083893'));
+
+      final metrics = _metrics(job);
+      expect(metrics['ignored_blocks'], 1);
+      expect(metrics['blocks'], 2);
+
+      expect(await database.searchOcrDocuments('заголовок'), isEmpty);
+      final hits = await database.searchOcrDocuments('7707083893');
+      expect(hits, hasLength(1));
+    },
+  );
+
+  test(
+    'ocr.recognize: ignoreRegions удаляет только полностью попавшие блоки',
+    () async {
+      final source = await copyFixture(
+        p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+        name: 'ignored_regions.png',
+      );
+      ocr.resultBuilder = (file, options) => const OcrPageResult(
+        width: 400,
+        height: 200,
+        blocks: <OcrTextBlock>[
+          OcrTextBlock(
+            text: 'Заголовок верхний',
+            left: 10,
+            top: 0,
+            right: 200,
+            bottom: 30,
+            score: 0.95,
+          ),
+          OcrTextBlock(
+            text: 'Частично пересекает границу',
+            left: 10,
+            top: 40,
+            right: 350,
+            bottom: 80,
+            score: 0.95,
+          ),
+          OcrTextBlock(
+            text: 'Тело документа',
+            left: 10,
+            top: 120,
+            right: 350,
+            bottom: 150,
+            score: 0.95,
+          ),
+        ],
+      );
+      final job = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'ignoreRegions': <Object?>[
+          <String, Object?>{'x0': 0, 'y0': 0, 'x1': 1, 'y1': 0.25},
+        ],
+        'index': true,
+        'extractRequisites': true,
+      });
+      final outputs = _outputs(job);
+      final txtPath = outputs.firstWhere((path) => path.endsWith('_ocr.txt'));
+      final mdPath = outputs.firstWhere((path) => path.endsWith('_ocr.md'));
+      final jsonPath = outputs.firstWhere(
+        (path) => path.endsWith('.omniforge.json'),
+      );
+      final txt = await File(txtPath).readAsString();
+      expect(txt, isNot(contains('Заголовок верхний')));
+      expect(txt, contains('Частично пересекает границу'));
+      expect(txt, contains('Тело документа'));
+      final md = await File(mdPath).readAsString();
+      expect(md, isNot(contains('Заголовок верхний')));
+      expect(md, contains('Частично пересекает границу'));
+      final sidecar = jsonDecode(await File(jsonPath).readAsString()) as Map;
+      final ocrSection = sidecar['ocr'] as Map;
+      expect(
+        ocrSection['full_text_snippet'],
+        isNot(contains('Заголовок верхний')),
+      );
+      expect(_metrics(job)['ignored_blocks'], 1);
+      expect(_metrics(job)['blocks'], 2);
+      expect(await database.searchOcrDocuments('верхний'), isEmpty);
+      final hits = await database.searchOcrDocuments('частично');
+      expect(hits, hasLength(1));
+    },
+  );
+
+  test(
+    'OCR: невалидные ignoreRegions и проценты — failed без вызова OCR',
+    () async {
+      final source = await copyFixture(
+        p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+        name: 'bad_ignore.png',
+      );
+      final badFormat = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'ignoreRegions': <Object?>[
+          <Object?>[0, 0, 1],
+        ],
+      }, expectDone: false);
+      expect(badFormat.status, JobStatus.failed);
+      expect(badFormat.error ?? '', contains('ignoreRegions'));
+      expect(badFormat.error ?? '', contains('4 числа'));
+
+      final badRange = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'ignoreRegions': <Object?>[
+          <Object?>[0, 0, 1.5, 1],
+        ],
+      }, expectDone: false);
+      expect(badRange.status, JobStatus.failed);
+      expect(badRange.error ?? '', contains('0…1'));
+
+      final badTop = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'ignoreTopPercent': 50,
+      }, expectDone: false);
+      expect(badTop.status, JobStatus.failed);
+      expect(badTop.error ?? '', contains('ignoreTopPercent'));
+      expect(badTop.error ?? '', contains('0…40'));
+
+      final badBottom = await runJob('ocr.searchablePdf', <String, Object?>{
+        'source': source.path,
+        'ignoreBottomPercent': -1,
+      }, expectDone: false);
+      expect(badBottom.status, JobStatus.failed);
+      expect(badBottom.error ?? '', contains('ignoreBottomPercent'));
+      expect(ocr.calls, isEmpty);
+    },
+  );
+
+  test('PDF: ignoreRegions применяется к текстовому слою', () async {
+    final source = File(p.join(inputDir.path, 'text_layer_ignore.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n fake layer\n'));
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Заголовок цифрового слоя',
+        x: 40,
+        y: 10,
+        width: 300,
+        height: 10,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Основной текст документа для проверки области',
+        x: 40,
+        y: 200,
+        width: 400,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'ignoreTopPercent': 10,
+      'index': false,
+      'extractRequisites': false,
+    });
+    final txtPath = _outputs(job)
+        .firstWhere((path) => path.endsWith('_ocr.txt'));
+    final txt = await File(txtPath).readAsString();
+    expect(txt, isNot(contains('Заголовок цифрового слоя')));
+    expect(txt, contains('Основной текст документа'));
+    expect(_metrics(job)['ignored_blocks'], 1);
+    expect(_metrics(job)['blocks'], 1);
+    expect(ocr.calls, isEmpty);
+  });
 }

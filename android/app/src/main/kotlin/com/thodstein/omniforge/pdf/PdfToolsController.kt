@@ -48,7 +48,9 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.CCITTFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
@@ -187,6 +189,33 @@ class PdfToolsController(
                 "extractImages",
                 "listAttachments",
                 "extractAttachment",
+                "readMetadata",
+                "updateMetadata",
+                "flattenPdf",
+            )
+
+        private val METADATA_FIELDS =
+            setOf(
+                "title",
+                "author",
+                "subject",
+                "keywords",
+                "creator",
+                "producer",
+                "creationDate",
+                "modDate",
+            )
+
+        private val METADATA_COS_KEYS =
+            mapOf(
+                "title" to COSName.TITLE,
+                "author" to COSName.AUTHOR,
+                "subject" to COSName.SUBJECT,
+                "keywords" to COSName.KEYWORDS,
+                "creator" to COSName.CREATOR,
+                "producer" to COSName.PRODUCER,
+                "creationDate" to COSName.CREATION_DATE,
+                "modDate" to COSName.MOD_DATE,
             )
     }
 
@@ -262,6 +291,9 @@ class PdfToolsController(
                             "extractImages" -> extractImages(args, cancelFlag)
                             "listAttachments" -> listAttachments(args, cancelFlag)
                             "extractAttachment" -> extractAttachment(args, cancelFlag)
+                            "readMetadata" -> readMetadata(args, cancelFlag)
+                            "updateMetadata" -> updateMetadata(args, cancelFlag)
+                            "flattenPdf" -> flattenPdf(args, cancelFlag)
                             else -> throw UnsupportedPdfFeatureException("Метод ${call.method} не поддерживается")
                         }
                     resultPoster { result.success(value) }
@@ -331,25 +363,7 @@ class PdfToolsController(
         val doc = loadDocument(file, password)
         try {
             checkCancelFlag(cancel)
-            val metadata = linkedMapOf<String, String>()
-            val info = doc.documentInformation
-            val cosInfo = info.cosObject
-
-            fun putIfNotEmpty(
-                key: String,
-                value: String?,
-            ) {
-                val trimmed = value?.trim()
-                if (!trimmed.isNullOrEmpty()) metadata[key] = trimmed
-            }
-            putIfNotEmpty("title", info.title)
-            putIfNotEmpty("author", info.author)
-            putIfNotEmpty("subject", info.subject)
-            putIfNotEmpty("keywords", info.keywords)
-            putIfNotEmpty("creator", info.creator)
-            putIfNotEmpty("producer", info.producer)
-            putIfNotEmpty("creationDate", cosInfo.getString(COSName.CREATION_DATE))
-            putIfNotEmpty("modDate", cosInfo.getString(COSName.MOD_DATE))
+            val metadata = readMetadataMap(doc)
             val version = readPdfHeaderVersion(file) ?: String.format(Locale.US, "%.1f", doc.version)
             return mapOf(
                 "pageCount" to doc.numberOfPages,
@@ -360,6 +374,29 @@ class PdfToolsController(
         } finally {
             doc.close()
         }
+    }
+
+    private fun readMetadataMap(doc: PDDocument): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        val infoDict =
+            doc.document.trailer.getDictionaryObject(COSName.INFO) as? COSDictionary ?: return result
+
+        fun putIfNotEmpty(
+            key: String,
+            value: String?,
+        ) {
+            val trimmed = value?.trim()
+            if (!trimmed.isNullOrEmpty()) result[key] = trimmed
+        }
+        putIfNotEmpty("title", infoDict.getString(COSName.TITLE))
+        putIfNotEmpty("author", infoDict.getString(COSName.AUTHOR))
+        putIfNotEmpty("subject", infoDict.getString(COSName.SUBJECT))
+        putIfNotEmpty("keywords", infoDict.getString(COSName.KEYWORDS))
+        putIfNotEmpty("creator", infoDict.getString(COSName.CREATOR))
+        putIfNotEmpty("producer", infoDict.getString(COSName.PRODUCER))
+        putIfNotEmpty("creationDate", infoDict.getString(COSName.CREATION_DATE))
+        putIfNotEmpty("modDate", infoDict.getString(COSName.MOD_DATE))
+        return result
     }
 
     private fun readPdfHeaderVersion(file: File): String? {
@@ -1589,6 +1626,206 @@ class PdfToolsController(
         return targetPath
     }
 
+    private fun readMetadata(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): Map<String, Any?> {
+        val file = requirePdfFile(args.str("path"))
+        val password = args.password()
+        checkCancelFlag(cancel)
+        val doc = loadDocument(file, password)
+        try {
+            checkCancelFlag(cancel)
+            return mapOf(
+                "metadata" to readMetadataMap(doc),
+                "hasXmp" to doc.documentCatalog.cosObject.containsKey(COSName.METADATA),
+            )
+        } finally {
+            doc.close()
+        }
+    }
+
+    private fun updateMetadata(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): String {
+        val sourceFile = requirePdfFile(args.str("source"))
+        val targetPath = args.str("target")
+        val target = File(targetPath)
+        ensureTargetNotSource(target, sourceFile)
+        val password = args.password()
+        val stripAll = args.optBool("stripAll", false)
+        val removeAtt = args.optBool("removeAttachments", false)
+        val fields = linkedMapOf<String, String>()
+        val rawFields = args["fields"]
+        if (rawFields != null) {
+            if (rawFields !is Map<*, *>) {
+                throw IllegalArgumentException("Поле fields должно быть объектом метаданных PDF")
+            }
+            for ((key, value) in rawFields) {
+                val name =
+                    key as? String
+                        ?: throw IllegalArgumentException("Некорректное имя поля метаданных")
+                if (name !in METADATA_FIELDS) {
+                    throw IllegalArgumentException("Неизвестное поле метаданных: $name")
+                }
+                val text =
+                    value as? String
+                        ?: throw IllegalArgumentException("Значение поля метаданных «$name» должно быть строкой")
+                if (text.length > 4096) {
+                    throw IllegalArgumentException(
+                        "Значение поля метаданных «$name» слишком длинное (максимум 4096 символов)",
+                    )
+                }
+                fields[name] = text
+            }
+        }
+        if (!stripAll && !removeAtt && fields.isEmpty()) {
+            throw IllegalArgumentException("Не заданы изменения метаданных PDF")
+        }
+        checkCancelFlag(cancel)
+        val doc = loadDocument(sourceFile, password)
+        try {
+            doc.setAllSecurityToBeRemoved(true)
+            val touchesMetadata = stripAll || fields.isNotEmpty()
+            val info: PDDocumentInformation
+            if (stripAll) {
+                clearMetadata(doc, removeAttachments = removeAtt, removeJavaScript = false)
+                info = PDDocumentInformation()
+            } else {
+                if (removeAtt) removeAttachmentsOnly(doc)
+                info = doc.documentInformation
+            }
+            if (touchesMetadata) {
+                val infoDict = info.cosObject
+                for ((name, rawValue) in fields) {
+                    val cosKey = METADATA_COS_KEYS.getValue(name)
+                    val value = rawValue.trim()
+                    if (value.isEmpty()) {
+                        infoDict.removeItem(cosKey)
+                    } else {
+                        infoDict.setString(cosKey, value)
+                    }
+                }
+                if (infoDict.size() > 0) {
+                    doc.documentInformation = info
+                } else {
+                    doc.document.trailer.removeItem(COSName.INFO)
+                }
+                val merged = readMetadataMap(doc)
+                val catalog = doc.documentCatalog
+                if (merged.isEmpty()) {
+                    catalog.setMetadata(null)
+                    catalog.cosObject.removeItem(COSName.METADATA)
+                } else {
+                    val metadata = PDMetadata(doc)
+                    metadata.importXMPMetadata(buildMetadataXmp(merged).toByteArray(Charsets.UTF_8))
+                    catalog.setMetadata(metadata)
+                    catalog.cosObject.setItem(COSName.METADATA, metadata.cosObject)
+                }
+            }
+            checkCancelFlag(cancel)
+            saveDocument(doc, target)
+        } finally {
+            doc.close()
+        }
+        return targetPath
+    }
+
+    private fun removeAttachmentsOnly(doc: PDDocument) {
+        val catalog = doc.documentCatalog
+        val names = catalog.names
+        if (names != null) {
+            names.cosObject.removeItem(COSName.EMBEDDED_FILES)
+            if (names.cosObject.size() == 0) catalog.cosObject.removeItem(COSName.NAMES)
+        }
+        catalog.cosObject.removeItem(COSName.getPDFName("AF"))
+        for (page in doc.pages) {
+            page.cosObject.removeItem(COSName.getPDFName("AF"))
+        }
+    }
+
+    private fun xmlEscape(value: String): String {
+        val cleaned = StringBuilder(value.length)
+        for (ch in value) {
+            val code = ch.code
+            if (code < 0x20 && code != 0x09 && code != 0x0A && code != 0x0D) continue
+            if (code == 0xFFFE || code == 0xFFFF) continue
+            cleaned.append(ch)
+        }
+        return cleaned
+            .toString()
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    private fun buildMetadataXmp(metadata: Map<String, String>): String {
+        fun value(key: String): String? = metadata[key]?.trim()?.takeIf { it.isNotEmpty() }
+        val title = value("title")
+        val author = value("author")
+        val subject = value("subject")
+        val keywords = value("keywords")
+        val creator = value("creator")
+        val producer = value("producer")
+        val creationDate = value("creationDate")
+        val modDate = value("modDate")
+        val xml = StringBuilder()
+        xml.append("<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>")
+        xml.append("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">")
+        xml.append("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">")
+        xml.append(
+            "<rdf:Description rdf:about=\"\" " +
+                "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
+                "xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" " +
+                "xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">",
+        )
+        if (title != null) {
+            xml.append("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">")
+            xml.append(xmlEscape(title))
+            xml.append("</rdf:li></rdf:Alt></dc:title>")
+        }
+        if (author != null) {
+            xml.append("<dc:creator><rdf:Seq><rdf:li>")
+            xml.append(xmlEscape(author))
+            xml.append("</rdf:li></rdf:Seq></dc:creator>")
+        }
+        if (subject != null) {
+            xml.append("<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">")
+            xml.append(xmlEscape(subject))
+            xml.append("</rdf:li></rdf:Alt></dc:description>")
+        }
+        if (keywords != null) {
+            xml.append("<pdf:Keywords>")
+            xml.append(xmlEscape(keywords))
+            xml.append("</pdf:Keywords>")
+        }
+        if (creator != null) {
+            xml.append("<xmp:CreatorTool>")
+            xml.append(xmlEscape(creator))
+            xml.append("</xmp:CreatorTool>")
+        }
+        if (producer != null) {
+            xml.append("<pdf:Producer>")
+            xml.append(xmlEscape(producer))
+            xml.append("</pdf:Producer>")
+        }
+        if (creationDate != null) {
+            xml.append("<xmp:CreateDate>")
+            xml.append(xmlEscape(creationDate))
+            xml.append("</xmp:CreateDate>")
+        }
+        if (modDate != null) {
+            xml.append("<xmp:ModifyDate>")
+            xml.append(xmlEscape(modDate))
+            xml.append("</xmp:ModifyDate>")
+        }
+        xml.append("</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>")
+        return xml.toString()
+    }
+
     private fun linearize(
         args: Map<*, *>,
         cancel: AtomicBoolean?,
@@ -2345,6 +2582,213 @@ class PdfToolsController(
         }
     }
 
+    // ------------------------------------------------------------ flatten
+
+    private fun flattenPdf(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): String {
+        val sourceFile = requirePdfFile(args.str("source"))
+        val targetPath = args.str("target")
+        val target = File(targetPath)
+        ensureTargetNotSource(target, sourceFile)
+        val password = args.password()
+        val annotations = args.optBool("annotations", true)
+        val forms = args.optBool("forms", true)
+        val removeAnnotations = args.optBool("removeAnnotations", false)
+        val flattenAnnotations = annotations && !removeAnnotations
+        if (!flattenAnnotations && !forms && !removeAnnotations) {
+            throw IllegalArgumentException(
+                "Не выбрано действие: включите объединение аннотаций/форм или удаление аннотаций",
+            )
+        }
+        checkCancelFlag(cancel)
+        val doc = loadDocument(sourceFile, password)
+        try {
+            doc.setAllSecurityToBeRemoved(true)
+            for (page in doc.pages) {
+                checkCancelFlag(cancel)
+                if (removeAnnotations) {
+                    deleteNonWidgetAnnotations(page, cancel)
+                } else if (flattenAnnotations) {
+                    flattenPageAnnotations(doc, page, cancel)
+                }
+            }
+            if (forms) flattenFormFields(doc, cancel)
+            checkCancelFlag(cancel)
+            saveDocument(doc, target)
+        } finally {
+            doc.close()
+        }
+        return targetPath
+    }
+
+    private fun deleteNonWidgetAnnotations(
+        page: PDPage,
+        cancel: AtomicBoolean?,
+    ) {
+        val annotations = page.annotations
+        if (annotations.isEmpty()) return
+        val kept = ArrayList<PDAnnotation>(annotations.size)
+        var changed = false
+        for (annotation in annotations) {
+            checkCancelFlag(cancel)
+            if (annotation is PDAnnotationWidget) kept.add(annotation) else changed = true
+        }
+        if (changed) page.setAnnotations(kept)
+    }
+
+    private fun flattenPageAnnotations(
+        doc: PDDocument,
+        page: PDPage,
+        cancel: AtomicBoolean?,
+    ) {
+        val annotations = page.annotations
+        if (annotations.isEmpty()) return
+        val remaining = ArrayList<PDAnnotation>(annotations.size)
+        var contentStream: PDPageContentStream? = null
+        try {
+            for (annotation in annotations) {
+                checkCancelFlag(cancel)
+                if (annotation is PDAnnotationWidget) {
+                    remaining.add(annotation)
+                    continue
+                }
+                if (annotation.subtype == "Popup") continue
+                var appearance = safeNormalAppearanceStream(annotation)
+                if (appearance == null) {
+                    try {
+                        annotation.constructAppearances(doc)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Не удалось построить внешний вид аннотации: ${error.message}")
+                    }
+                    appearance = safeNormalAppearanceStream(annotation)
+                }
+                if (appearance == null) continue
+                val bounds = transformedAppearanceBounds(appearance)
+                val rect = annotation.rectangle
+                if (bounds == null || rect == null || rect.width <= 0f || rect.height <= 0f) {
+                    continue
+                }
+                try {
+                    val stream =
+                        contentStream
+                            ?: PDPageContentStream(
+                                doc,
+                                page,
+                                PDPageContentStream.AppendMode.APPEND,
+                                true,
+                                true,
+                            ).also { contentStream = it }
+                    val form = PDFormXObject(appearance.cosObject)
+                    stream.saveGraphicsState()
+                    stream.transform(annotationAppearanceMatrix(rect, bounds))
+                    stream.drawForm(form)
+                    stream.restoreGraphicsState()
+                } catch (error: IOException) {
+                    throw PdfEngineException(
+                        "Не удалось объединить аннотацию PDF: ${error.message ?: "ошибка PDFBox"}",
+                        error,
+                    )
+                }
+            }
+        } finally {
+            if (contentStream != null) {
+                try {
+                    contentStream.close()
+                } catch (error: IOException) {
+                    Log.w(TAG, "Не удалось закрыть поток содержимого страницы: ${error.message}")
+                }
+            }
+        }
+        page.setAnnotations(remaining)
+    }
+
+    private fun safeNormalAppearanceStream(annotation: PDAnnotation): PDAppearanceStream? =
+        try {
+            annotation.normalAppearanceStream
+        } catch (error: Exception) {
+            Log.w(TAG, "Внешний вид аннотации недоступен: ${error.message}")
+            null
+        }
+
+    private fun transformedAppearanceBounds(appearance: PDAppearanceStream): AppearanceBounds? {
+        val bbox = appearance.getBBox() ?: return null
+        val matrix = appearance.matrix
+        val a = matrix?.scaleX ?: 1f
+        val b = matrix?.shearY ?: 0f
+        val c = matrix?.shearX ?: 0f
+        val d = matrix?.scaleY ?: 1f
+        val e = matrix?.translateX ?: 0f
+        val f = matrix?.translateY ?: 0f
+        val xs = floatArrayOf(bbox.lowerLeftX, bbox.upperRightX, bbox.lowerLeftX, bbox.upperRightX)
+        val ys = floatArrayOf(bbox.lowerLeftY, bbox.lowerLeftY, bbox.upperRightY, bbox.upperRightY)
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (index in 0 until 4) {
+            val x = xs[index] * a + ys[index] * c + e
+            val y = xs[index] * b + ys[index] * d + f
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        val width = maxX - minX
+        val height = maxY - minY
+        if (!(width > 0f) || !(height > 0f) || !width.isFinite() || !height.isFinite()) return null
+        return AppearanceBounds(minX, minY, width, height)
+    }
+
+    private fun annotationAppearanceMatrix(
+        rect: PDRectangle,
+        bounds: AppearanceBounds,
+    ): PdfMatrix {
+        val matrix = PdfMatrix()
+        matrix.translate(rect.lowerLeftX, rect.lowerLeftY)
+        matrix.scale(rect.width / bounds.width, rect.height / bounds.height)
+        matrix.translate(-bounds.left, -bounds.bottom)
+        return matrix
+    }
+
+    private fun flattenFormFields(
+        doc: PDDocument,
+        cancel: AtomicBoolean?,
+    ) {
+        val form = doc.documentCatalog.acroForm ?: return
+        if (form.xfaIsDynamic()) {
+            throw UnsupportedPdfFeatureException(
+                "Динамические XFA-формы не поддерживаются объединением (flatten)",
+            )
+        }
+        val fields = form.fieldTree.toList()
+        if (fields.isEmpty()) {
+            doc.documentCatalog.acroForm = null
+            return
+        }
+        for (field in fields) {
+            checkCancelFlag(cancel)
+            try {
+                form.refreshAppearances(listOf(field))
+            } catch (error: Exception) {
+                Log.w(TAG, "Не удалось обновить внешний вид поля формы: ${error.message}")
+            }
+        }
+        checkCancelFlag(cancel)
+        try {
+            form.flatten(fields, false)
+        } catch (error: IOException) {
+            throw PdfEngineException(
+                "Не удалось объединить поля формы PDF: ${error.message ?: "ошибка PDFBox"}",
+                error,
+            )
+        }
+        if (form.fields.isEmpty()) {
+            doc.documentCatalog.acroForm = null
+        }
+    }
+
     // -------------------------------------------------- resource extraction
 
     /**
@@ -2829,6 +3273,13 @@ private data class PageGeometry(
     val rotation: Int,
     val displayWidth: Double,
     val displayHeight: Double,
+)
+
+private data class AppearanceBounds(
+    val left: Float,
+    val bottom: Float,
+    val width: Float,
+    val height: Float,
 )
 
 private data class AttachmentEntry(

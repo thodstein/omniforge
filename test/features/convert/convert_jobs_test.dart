@@ -742,6 +742,347 @@ void main() {
     });
   });
 
+  group('convert.file: медиа-опции FFmpeg', () {
+    Map<String, Object?> lastConvertCall() =>
+        h.media.calls.lastWhere((call) => call['operation'] == 'convert');
+
+    test(
+      'кодеки, CRF, пресет, масштаб, битрейт и контейнеры пробрасываются',
+      () async {
+        final mov = await h.writeFile('video.mov', <int>[1, 2, 3]);
+        final job = await h.runJob('convert.file', <String, Object?>{
+          'source': mov.path,
+          'targetFormat': 'mp4',
+          'videoCodec': 'h265',
+          'audioCodec': 'aac',
+          'crf': 24,
+          'preset': 'fast',
+          'width': 1280,
+          'height': 720,
+          'audioBitrateKbps': 128,
+          'fastStart': true,
+        });
+        expect(p.basename(jobOutputs(job).single), 'video.mp4');
+        final call = lastConvertCall();
+        expect(call['videoCodec'], 'libx265');
+        expect(call['audioCodec'], 'aac');
+        expect(call['crf'], 24);
+        expect(call['preset'], 'fast');
+        expect(call['width'], 1280);
+        expect(call['height'], 720);
+        expect(call['audioBitrateKbps'], 128);
+        expect(call['copyVideo'], false);
+        expect(call['copyAudio'], false);
+        expect(call['fastStart'], true);
+        final metrics = jobMetrics(job);
+        expect(metrics['converter'], 'ffmpeg');
+        expect(metrics['video_codec'], 'libx265');
+        expect(metrics['audio_codec'], 'aac');
+        expect(metrics['crf'], 24);
+        expect(metrics['preset'], 'fast');
+        expect(metrics['audio_bitrate_kbps'], 128);
+        expect(metrics['width'], 1280);
+        expect(metrics['height'], 720);
+        expect(metrics['copy_video'], false);
+        expect(metrics['copy_audio'], false);
+        expect(metrics['fast_start'], true);
+
+        // Псевдо-цель h266.mp4: числовой пресет нормализуется под libvvenc.
+        final h266 = await h.runJob('convert.file', <String, Object?>{
+          'source': mov.path,
+          'targetFormat': 'h266.mp4',
+          'preset': '2',
+          'crf': 30,
+          'audioCodec': 'aac',
+          'audioBitrateKbps': 64,
+        });
+        expect(p.basename(jobOutputs(h266).single), 'video.h266.mp4');
+        final h266Call = lastConvertCall();
+        expect(h266Call['pseudoCodec'], 'h266');
+        expect(h266Call['preset'], 'medium');
+        expect(h266Call['crf'], 30);
+        expect(h266Call['audioCodec'], 'aac');
+        expect(h266Call['audioBitrateKbps'], 64);
+
+        // Новые аудио/видео контейнеры из реестра доходят до движка.
+        final wav = await h.writeFile('call.wav', <int>[4, 5]);
+        final aiff = await h.runJob('convert.file', <String, Object?>{
+          'source': wav.path,
+          'targetFormat': 'aiff',
+        });
+        expect(p.basename(jobOutputs(aiff).single), 'call.aiff');
+        expect(lastConvertCall()['extension'], 'aiff');
+        expect(lastConvertCall()['is3cx'], false);
+        final wma = await h.runJob('convert.file', <String, Object?>{
+          'source': wav.path,
+          'targetFormat': 'wma',
+          'audioBitrateKbps': 128,
+        });
+        expect(p.basename(jobOutputs(wma).single), 'call.wma');
+        expect(lastConvertCall()['extension'], 'wma');
+        expect(lastConvertCall()['audioBitrateKbps'], 128);
+        final wmv = await h.runJob('convert.file', <String, Object?>{
+          'source': mov.path,
+          'targetFormat': 'wmv',
+        });
+        expect(p.basename(jobOutputs(wmv).single), 'video.wmv');
+        expect(lastConvertCall()['extension'], 'wmv');
+        h.expectTempCleaned();
+      },
+    );
+
+    test('копирование потоков, fastStart=false и start/duration', () async {
+      final mov = await h.writeFile('copy.mov', <int>[1, 2, 3]);
+      final job = await h.runJob('convert.file', <String, Object?>{
+        'source': mov.path,
+        'targetFormat': 'mkv',
+        'copyVideo': true,
+        'copyAudio': true,
+        'fastStart': false,
+        'startSeconds': 1.5,
+        'durationSeconds': 2,
+      });
+      expect(p.basename(jobOutputs(job).single), 'copy.mkv');
+      final call = lastConvertCall();
+      expect(call['copyVideo'], true);
+      expect(call['copyAudio'], true);
+      expect(call['fastStart'], false);
+      expect(call['startMs'], 1500);
+      expect(call['durationMs'], 2000);
+      expect(call['videoCodec'], isNull);
+      expect(call['audioCodec'], isNull);
+      expect(call['crf'], isNull);
+      expect(call['preset'], isNull);
+      final metrics = jobMetrics(job);
+      expect(metrics['start_ms'], 1500);
+      expect(metrics['duration_ms'], 2000);
+      expect(metrics['copy_video'], true);
+      expect(metrics['copy_audio'], true);
+      expect(metrics['fast_start'], false);
+      h.expectTempCleaned();
+    });
+
+    test(
+      'ошибки валидации опций: CRF, пресет, кодеки, масштаб, конфликты',
+      () async {
+        final mov = await h.writeFile('bad.mov', <int>[1, 2, 3]);
+        Future<String> failMessage(Map<String, Object?> extra) async {
+          final job = await h.runJob('convert.file', <String, Object?>{
+            'source': mov.path,
+            'targetFormat': 'mp4',
+            ...extra,
+          }, expectDone: false);
+          expect(job.status, JobStatus.failed);
+          return job.error ?? '';
+        }
+
+        expect(
+          await failMessage(<String, Object?>{'crf': 52}),
+          contains('CRF'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'preset': 'turbo'}),
+          contains('пресет'),
+        );
+        expect(
+          await failMessage(<String, Object?>{
+            'videoCodec': 'h266',
+            'preset': 'veryfast',
+          }),
+          contains('пресет'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'videoCodec': 'copy'}),
+          contains('copyVideo'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'width': 0}),
+          contains('Ширина'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'audioBitrateKbps': 4}),
+          contains('Битрейт аудио'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'copyVideo': true, 'crf': 20}),
+          contains('copyVideo'),
+        );
+        expect(
+          await failMessage(<String, Object?>{
+            'copyAudio': true,
+            'audioCodec': 'aac',
+          }),
+          contains('copyAudio'),
+        );
+        expect(
+          await failMessage(<String, Object?>{
+            'copyAudio': true,
+            'audioBitrateKbps': 128,
+          }),
+          contains('copyAudio'),
+        );
+        expect(
+          await failMessage(<String, Object?>{
+            'videoCodec': 'nonsense123',
+            'crf': 'abc',
+          }),
+          contains('crf'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'startSeconds': -1}),
+          contains('отрицательным'),
+        );
+        expect(
+          await failMessage(<String, Object?>{'durationSeconds': 0}),
+          contains('больше нуля'),
+        );
+
+        final h265 = await h.runJob('convert.file', <String, Object?>{
+          'source': mov.path,
+          'targetFormat': 'h265.mp4',
+          'videoCodec': 'h264',
+        }, expectDone: false);
+        expect(h265.status, JobStatus.failed);
+        expect(h265.error ?? '', contains('конфликтует'));
+
+        final wav = await h.writeFile('audio.wav', <int>[1, 2]);
+        final audioBad = await h.runJob('convert.file', <String, Object?>{
+          'source': wav.path,
+          'targetFormat': 'mp3',
+          'videoCodec': 'h264',
+        }, expectDone: false);
+        expect(audioBad.status, JobStatus.failed);
+        expect(audioBad.error ?? '', contains('не применимы'));
+        h.expectTempCleaned();
+      },
+    );
+  });
+
+  group('convert.file: изображения', () {
+    Map<String, Object?> lastConvertCall() =>
+        h.image.calls.lastWhere((call) => call['operation'] == 'convert');
+
+    test('JPEG → PNG/WebP: опции качества, масштаба, метаданных и grayscale', () async {
+      final source = await h.writeFile('photo.jpeg', <int>[1, 2, 3, 4]);
+      final original = await source.readAsBytes();
+      final toPng = await h.runJob('convert.file', <String, Object?>{
+        'source': source.path,
+        'targetFormat': 'png',
+        'quality': 80,
+        'maxWidth': 800,
+        'maxHeight': 600,
+        'stripMetadata': true,
+        'grayscale': true,
+      });
+      final pngPath = jobOutputs(toPng).single;
+      expect(p.basename(pngPath), 'photo.png');
+      expect(await File(pngPath).exists(), isTrue);
+      expect(await source.readAsBytes(), original);
+      final pngCall = lastConvertCall();
+      expect(pngCall['maxWidth'], 800);
+      expect(pngCall['maxHeight'], 600);
+      expect(pngCall['quality'], 80);
+      expect(pngCall['strip'], true);
+      expect(pngCall['grayscale'], true);
+      expect(pngCall['autoOrient'], true);
+      expect(pngCall['target'], endsWith('staged.png'));
+      final metrics = jobMetrics(toPng);
+      expect(metrics['converter'], 'image');
+      expect(metrics['input_format'], 'jpg');
+      expect(metrics['output_format'], 'png');
+      expect(metrics['quality'], 80);
+      expect(metrics['max_width'], 800);
+      expect(metrics['max_height'], 600);
+      expect(metrics['strip_metadata'], true);
+      expect(metrics['grayscale'], true);
+
+      // width/height — алиасы maxWidth/maxHeight, strip — алиас stripMetadata.
+      final toWebp = await h.runJob('convert.file', <String, Object?>{
+        'source': source.path,
+        'targetFormat': 'WEBP',
+        'quality': 65,
+        'width': 640,
+        'height': 480,
+        'strip': true,
+        'autoOrient': false,
+      });
+      final webpPath = jobOutputs(toWebp).single;
+      expect(p.basename(webpPath), 'photo.webp');
+      final webpCall = lastConvertCall();
+      expect(webpCall['maxWidth'], 640);
+      expect(webpCall['maxHeight'], 480);
+      expect(webpCall['quality'], 65);
+      expect(webpCall['strip'], true);
+      expect(webpCall['grayscale'], false);
+      expect(webpCall['autoOrient'], false);
+      expect(webpCall['target'], endsWith('staged.webp'));
+      h.expectTempCleaned();
+    });
+
+    test(
+      'неподдерживаемый формат, ошибки опций и недоступный движок',
+      () async {
+        final source = await h.writeFile('photo.jpg', <int>[1, 2, 3]);
+
+        // Цель есть в реестре (TIFF), но тестовый движок умеет только jpg/png/webp.
+        final unsupportedTarget = await h.runJob(
+          'convert.file',
+          <String, Object?>{'source': source.path, 'targetFormat': 'tiff'},
+          expectDone: false,
+        );
+        expect(unsupportedTarget.status, JobStatus.failed);
+        expect(unsupportedTarget.error ?? '', contains('Движок изображений'));
+        expect(unsupportedTarget.error ?? '', contains('tiff'));
+
+        final badQuality = await h.runJob('convert.file', <String, Object?>{
+          'source': source.path,
+          'targetFormat': 'png',
+          'quality': 0,
+        }, expectDone: false);
+        expect(badQuality.status, JobStatus.failed);
+        expect(badQuality.error ?? '', contains('Качество'));
+
+        final badWidth = await h.runJob('convert.file', <String, Object?>{
+          'source': source.path,
+          'targetFormat': 'png',
+          'width': 0,
+        }, expectDone: false);
+        expect(badWidth.status, JobStatus.failed);
+        expect(badWidth.error ?? '', contains('Ширина'));
+
+        final badHeight = await h.runJob('convert.file', <String, Object?>{
+          'source': source.path,
+          'targetFormat': 'png',
+          'maxHeight': -5,
+        }, expectDone: false);
+        expect(badHeight.status, JobStatus.failed);
+        expect(badHeight.error ?? '', contains('Высота'));
+
+        final badNumber = await h.runJob('convert.file', <String, Object?>{
+          'source': source.path,
+          'targetFormat': 'png',
+          'quality': 'высокое',
+        }, expectDone: false);
+        expect(badNumber.status, JobStatus.failed);
+        expect(badNumber.error ?? '', contains('Некорректное целое'));
+
+        h.image.installed = false;
+        final noEngine = await h.runJob('convert.file', <String, Object?>{
+          'source': source.path,
+          'targetFormat': 'png',
+        }, expectDone: false);
+        expect(noEngine.status, JobStatus.failed);
+        expect(noEngine.error ?? '', contains('Движок изображений'));
+        expect(noEngine.error ?? '', contains('недоступен'));
+        expect(
+          File(p.join(h.inputDir.path, 'photo.png')).existsSync(),
+          isFalse,
+        );
+        h.expectTempCleaned();
+      },
+    );
+  });
+
   group('text.encoding', () {
     test(
       'UTF-8 → Windows-1251 + CRLF, уникализация и неизменный исходник',

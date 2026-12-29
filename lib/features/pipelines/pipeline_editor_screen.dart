@@ -240,6 +240,7 @@ class _PipelineEditorScreenState extends ConsumerState<PipelineEditorScreen> {
         await db.setPipelineFavorite(_pipelineId, _favorite);
       }
       if (!mounted) return;
+      _dirty = false;
       Navigator.of(context).pop(true);
     } on Object catch (error) {
       if (!mounted) return;
@@ -428,6 +429,43 @@ class _PipelineEditorScreenState extends ConsumerState<PipelineEditorScreen> {
     );
   }
 
+  Future<void> _onWillPop(Object? result) async {
+    if (!mounted || _busy) return;
+    if (!_dirty) {
+      Navigator.of(context).pop(result);
+      return;
+    }
+    final l10n = AppLocalizations.of(context);
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('pipelines.editor.unsavedTitle')),
+        content: Text(l10n.tr('pipelines.editor.unsavedBody')),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.tr('common.cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('discard'),
+            child: Text(l10n.tr('pipelines.editor.discard')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop('save'),
+            child: Text(l10n.tr('pipelines.editor.save')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'discard') {
+      _dirty = false;
+      Navigator.of(context).pop();
+    } else if (choice == 'save') {
+      await _save();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -435,214 +473,233 @@ class _PipelineEditorScreenState extends ConsumerState<PipelineEditorScreen> {
     final canvas = _canvasSize();
     final selectedNode = _selectedNode;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          l10n.tr(
-            _isNew ? 'pipelines.editor.newTitle' : 'pipelines.editor.editTitle',
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _onWillPop(result);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            l10n.tr(
+              _isNew
+                  ? 'pipelines.editor.newTitle'
+                  : 'pipelines.editor.editTitle',
+            ),
           ),
         ),
-      ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1100),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-              children: <Widget>[
-                if (_decodeError != null) ...<Widget>[
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1100),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                children: <Widget>[
+                  if (_decodeError != null) ...<Widget>[
+                    Card(
+                      color: theme.colorScheme.errorContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          l10n.tr(
+                            'pipelines.editor.graphDecodeError',
+                            params: <String, String>{
+                              'error': _decodeError ?? '',
+                            },
+                          ),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   Card(
-                    color: theme.colorScheme.errorContainer,
                     child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Text(
-                        l10n.tr(
-                          'pipelines.editor.graphDecodeError',
-                          params: <String, String>{'error': _decodeError ?? ''},
-                        ),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onErrorContainer,
-                        ),
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          TextField(
+                            controller: _nameController,
+                            enabled: !_busy,
+                            decoration: InputDecoration(
+                              labelText: l10n.tr('pipelines.editor.name'),
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                            ),
+                            onChanged: (_) => _dirty = true,
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _descriptionController,
+                            enabled: !_busy,
+                            maxLines: 2,
+                            decoration: InputDecoration(
+                              labelText: l10n.tr(
+                                'pipelines.editor.description',
+                              ),
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                            ),
+                            onChanged: (_) => _dirty = true,
+                          ),
+                          const SizedBox(height: 8),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(l10n.tr('pipelines.editor.favorite')),
+                            value: _favorite,
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() {
+                                    _favorite = value;
+                                    _dirty = true;
+                                  }),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: <Widget>[
+                              FilledButton.icon(
+                                onPressed: _busy ? null : _save,
+                                icon: const Icon(Icons.save_outlined),
+                                label: Text(l10n.tr('pipelines.editor.save')),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _check,
+                                icon: const Icon(Icons.fact_check_outlined),
+                                label: Text(l10n.tr('pipelines.editor.check')),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _run,
+                                icon: const Icon(Icons.play_arrow_outlined),
+                                label: Text(l10n.tr('pipelines.editor.run')),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
-                ],
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        TextField(
-                          controller: _nameController,
-                          enabled: !_busy,
-                          decoration: InputDecoration(
-                            labelText: l10n.tr('pipelines.editor.name'),
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                          ),
-                          onChanged: (_) => _dirty = true,
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _descriptionController,
-                          enabled: !_busy,
-                          maxLines: 2,
-                          decoration: InputDecoration(
-                            labelText: l10n.tr('pipelines.editor.description'),
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                          ),
-                          onChanged: (_) => _dirty = true,
-                        ),
-                        const SizedBox(height: 8),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(l10n.tr('pipelines.editor.favorite')),
-                          value: _favorite,
-                          onChanged: _busy
-                              ? null
-                              : (value) => setState(() {
-                                  _favorite = value;
-                                  _dirty = true;
-                                }),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: <Widget>[
-                            FilledButton.icon(
-                              onPressed: _busy ? null : _save,
-                              icon: const Icon(Icons.save_outlined),
-                              label: Text(l10n.tr('pipelines.editor.save')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy ? null : _check,
-                              icon: const Icon(Icons.fact_check_outlined),
-                              label: Text(l10n.tr('pipelines.editor.check')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy ? null : _run,
-                              icon: const Icon(Icons.play_arrow_outlined),
-                              label: Text(l10n.tr('pipelines.editor.run')),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: <Widget>[
-                            Text(
-                              l10n.tr(
-                                'pipelines.editor.nodes',
-                                params: <String, String>{
-                                  'count': '${_graph.nodes.length}',
-                                },
-                              ),
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy ? null : _addNode,
-                              icon: const Icon(Icons.add_box_outlined),
-                              label: Text(l10n.tr('pipelines.editor.addNode')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy ? null : _addEdge,
-                              icon: const Icon(Icons.timeline),
-                              label: Text(l10n.tr('pipelines.editor.addEdge')),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          l10n.tr('pipelines.editor.canvasHint'),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: canvas.height,
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SizedBox(
-                              width: canvas.width,
-                              height: canvas.height,
-                              child: Stack(
-                                children: <Widget>[
-                                  Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: _PipelineEdgesPainter(
-                                        edges: _graph.edges,
-                                        positions: _positions,
-                                        color: theme.colorScheme.outline,
-                                        labelStyle:
-                                            theme.textTheme.labelSmall ??
-                                            const TextStyle(fontSize: 11),
-                                      ),
-                                    ),
-                                  ),
-                                  for (final node in _graph.nodes)
-                                    _buildNodeCard(node, l10n, theme),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (_errors.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 12),
                   Card(
-                    color: theme.colorScheme.errorContainer,
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Text(
-                            l10n.tr('pipelines.editor.graphErrors'),
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: theme.colorScheme.onErrorContainer,
-                            ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: <Widget>[
+                              Text(
+                                l10n.tr(
+                                  'pipelines.editor.nodes',
+                                  params: <String, String>{
+                                    'count': '${_graph.nodes.length}',
+                                  },
+                                ),
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _addNode,
+                                icon: const Icon(Icons.add_box_outlined),
+                                label: Text(
+                                  l10n.tr('pipelines.editor.addNode'),
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _addEdge,
+                                icon: const Icon(Icons.timeline),
+                                label: Text(
+                                  l10n.tr('pipelines.editor.addEdge'),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 6),
-                          for (final error in _errors)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Text(
-                                error,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onErrorContainer,
+                          Text(
+                            l10n.tr('pipelines.editor.canvasHint'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: canvas.height,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: SizedBox(
+                                width: canvas.width,
+                                height: canvas.height,
+                                child: Stack(
+                                  children: <Widget>[
+                                    Positioned.fill(
+                                      child: CustomPaint(
+                                        painter: _PipelineEdgesPainter(
+                                          edges: _graph.edges,
+                                          positions: _positions,
+                                          color: theme.colorScheme.outline,
+                                          labelStyle:
+                                              theme.textTheme.labelSmall ??
+                                              const TextStyle(fontSize: 11),
+                                        ),
+                                      ),
+                                    ),
+                                    for (final node in _graph.nodes)
+                                      _buildNodeCard(node, l10n, theme),
+                                  ],
                                 ),
                               ),
                             ),
+                          ),
                         ],
                       ),
                     ),
                   ),
+                  if (_errors.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Card(
+                      color: theme.colorScheme.errorContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              l10n.tr('pipelines.editor.graphErrors'),
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: theme.colorScheme.onErrorContainer,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            for (final error in _errors)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  error,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  _buildInspector(l10n, theme, selectedNode),
+                  const SizedBox(height: 12),
+                  _buildEdgesCard(l10n, theme),
                 ],
-                const SizedBox(height: 12),
-                _buildInspector(l10n, theme, selectedNode),
-                const SizedBox(height: 12),
-                _buildEdgesCard(l10n, theme),
-              ],
+              ),
             ),
           ),
         ),
@@ -1174,12 +1231,14 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
   String _type = PipelineNodeTypes.transform;
   String? _operationId;
   String? _error;
+  bool _idEdited = false;
 
   @override
   void initState() {
     super.initState();
     final operations = PipelineCatalog.operationsForType(_type);
     _operationId = operations.isEmpty ? null : operations.first.id;
+    _idController.text = _suggestId(_type, _operationId);
   }
 
   @override
@@ -1190,6 +1249,28 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
 
   List<PipelineOperationSpec> get _operations =>
       PipelineCatalog.operationsForType(_type);
+
+  String _suggestId(String type, String? operationId) {
+    final raw = (operationId ?? type).split('.').last;
+    var base = raw
+        .replaceAll(RegExp(r'[^A-Za-z0-9_]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '')
+        .toLowerCase();
+    if (base.isEmpty) base = 'node';
+    var candidate = base;
+    var suffix = 2;
+    while (widget.existingIds.contains(candidate)) {
+      candidate = '${base}_$suffix';
+      suffix++;
+    }
+    return candidate;
+  }
+
+  void _refreshSuggestedId() {
+    if (_idEdited) return;
+    _idController.text = _suggestId(_type, _operationId);
+  }
 
   void _submit() {
     final l10n = AppLocalizations.of(context);
@@ -1255,6 +1336,7 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
                   isDense: true,
                   border: const OutlineInputBorder(),
                 ),
+                onChanged: (_) => _idEdited = true,
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
@@ -1280,6 +1362,7 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
                     final next = PipelineCatalog.operationsForType(value);
                     _operationId = next.isEmpty ? null : next.first.id;
                     _error = null;
+                    _refreshSuggestedId();
                   });
                 },
               ),
@@ -1309,6 +1392,7 @@ class _AddNodeDialogState extends State<_AddNodeDialog> {
                 onChanged: (value) => setState(() {
                   _operationId = value;
                   _error = null;
+                  _refreshSuggestedId();
                 }),
               ),
               if (operation != null) ...<Widget>[

@@ -9,6 +9,8 @@ import '../books/mobi_reader.dart';
 import '../data/structured_data.dart';
 import '../data/text_encoding.dart';
 import '../error/app_exception.dart';
+import '../image/image_adjustments.dart';
+import '../image/image_grid_splitter.dart';
 import '../image/image_pdf.dart';
 import '../mail/eml_parser.dart';
 import '../mail/msg_parser.dart';
@@ -41,6 +43,12 @@ abstract final class IsolateTaskNames {
 
   /// Визуальное сравнение двух PNG (байты → `ImageDiffBytesResult`).
   static const String imageDiff = 'image.diff';
+
+  /// Разрезание изображения на сетку (байты → `ImageGridSplitResult`).
+  static const String imageSplit = 'image.split';
+
+  /// Коррекция изображения пресетом/параметрами (байты → `ImageAdjustmentResult`).
+  static const String imageAdjust = 'image.adjust';
 
   /// Разбор письма EML/MSG (байты → `EmailMessage`).
   static const String emailParse = 'email.parse';
@@ -76,6 +84,8 @@ final Map<String, IsolateTaskHandler> defaultIsolateTasks =
       IsolateTaskNames.xlsxMerge: _xlsxMergeTask,
       IsolateTaskNames.imagePdf: _imagePdfTask,
       IsolateTaskNames.imageDiff: _imageDiffTask,
+      IsolateTaskNames.imageSplit: _imageSplitTask,
+      IsolateTaskNames.imageAdjust: _imageAdjustTask,
       IsolateTaskNames.emailParse: _emailParseTask,
       IsolateTaskNames.booksConvert: _booksConvertTask,
       IsolateTaskNames.textDiff: _textDiffTask,
@@ -183,6 +193,66 @@ FutureOr<Object?> _imageDiffTask(Object? args) {
     'totalPixels': result.totalPixels,
     'removedPixels': result.removedPixels,
     'addedPixels': result.addedPixels,
+  };
+}
+
+FutureOr<Object?> _imageSplitTask(Object? args) {
+  const task = IsolateTaskNames.imageSplit;
+  final map = _argsMap(args, task);
+  final result = ImageGridSplitter.splitBytes(
+    _requireBytes(map, 'bytes'),
+    sourceExtension: _requireString(map, 'sourceExtension'),
+    rows: _requireInt(map, 'rows'),
+    columns: _requireInt(map, 'columns'),
+    rowPercentages: _optionalDoubleList(map, 'rowPercentages'),
+    columnPercentages: _optionalDoubleList(map, 'columnPercentages'),
+    format: _optionalString(map, 'format') ?? 'keep',
+    quality: _optionalIntOrNull(map, 'quality'),
+  );
+  return <String, Object?>{
+    'sourceWidth': result.sourceWidth,
+    'sourceHeight': result.sourceHeight,
+    'rowHeights': result.rowHeights,
+    'columnWidths': result.columnWidths,
+    'format': result.format,
+    'extension': result.extension,
+    'tiles': <Object?>[
+      for (final tile in result.tiles)
+        <String, Object?>{
+          'row': tile.row,
+          'column': tile.column,
+          'x': tile.x,
+          'y': tile.y,
+          'width': tile.width,
+          'height': tile.height,
+          'bytes': packIsolateBytes(tile.bytes),
+        },
+    ],
+  };
+}
+
+FutureOr<Object?> _imageAdjustTask(Object? args) {
+  const task = IsolateTaskNames.imageAdjust;
+  final map = _argsMap(args, task);
+  final result = ImageAdjustments.applyBytes(
+    _requireBytes(map, 'bytes'),
+    sourceExtension: _requireString(map, 'sourceExtension'),
+    preset: _optionalString(map, 'preset') ?? 'none',
+    brightness: _optionalDoubleOrNull(map, 'brightness'),
+    contrast: _optionalDoubleOrNull(map, 'contrast'),
+    saturation: _optionalDoubleOrNull(map, 'saturation'),
+    gamma: _optionalDoubleOrNull(map, 'gamma'),
+    exposure: _optionalDoubleOrNull(map, 'exposure'),
+    hue: _optionalDoubleOrNull(map, 'hue'),
+    format: _optionalString(map, 'format') ?? 'keep',
+    quality: _optionalIntOrNull(map, 'quality'),
+  );
+  return <String, Object?>{
+    'bytes': packIsolateBytes(result.bytes),
+    'width': result.width,
+    'height': result.height,
+    'format': result.format,
+    'extension': result.extension,
   };
 }
 
@@ -430,6 +500,99 @@ abstract final class OffloadTasks {
     );
   }
 
+  static Future<ImageGridSplitResult> imageSplit(
+    CpuExecutor executor, {
+    required List<int> imageBytes,
+    required String sourceExtension,
+    required int rows,
+    required int columns,
+    List<double>? rowPercentages,
+    List<double>? columnPercentages,
+    String format = 'keep',
+    int? quality,
+    CancellationToken? cancel,
+  }) async {
+    const task = IsolateTaskNames.imageSplit;
+    final raw = await executor.run<Object?>(task, <String, Object?>{
+      'bytes': packIsolateBytes(_toBytes(imageBytes)),
+      'sourceExtension': sourceExtension,
+      'rows': rows,
+      'columns': columns,
+      'rowPercentages': rowPercentages,
+      'columnPercentages': columnPercentages,
+      'format': format,
+      'quality': quality,
+    }, cancel: cancel);
+    final map = _resultMap(raw, task);
+    final rawTiles = map['tiles'];
+    if (rawTiles is! List) {
+      throw EngineException('Задача «$task» не вернула список фрагментов.');
+    }
+    final tiles = <ImageSplitTile>[];
+    for (var i = 0; i < rawTiles.length; i++) {
+      final tileMap = _resultMap(rawTiles[i], task);
+      tiles.add(
+        ImageSplitTile(
+          row: _resultInt(tileMap, 'row', task),
+          column: _resultInt(tileMap, 'column', task),
+          x: _resultInt(tileMap, 'x', task),
+          y: _resultInt(tileMap, 'y', task),
+          width: _resultInt(tileMap, 'width', task),
+          height: _resultInt(tileMap, 'height', task),
+          bytes: unpackIsolateBytes(tileMap['bytes'], name: 'tiles[$i].bytes'),
+        ),
+      );
+    }
+    return ImageGridSplitResult(
+      sourceWidth: _resultInt(map, 'sourceWidth', task),
+      sourceHeight: _resultInt(map, 'sourceHeight', task),
+      rowHeights: _resultIntList(map, 'rowHeights', task),
+      columnWidths: _resultIntList(map, 'columnWidths', task),
+      format: _resultString(map, 'format', task),
+      extension: _resultString(map, 'extension', task),
+      tiles: tiles,
+    );
+  }
+
+  static Future<ImageAdjustmentResult> imageAdjust(
+    CpuExecutor executor, {
+    required List<int> imageBytes,
+    required String sourceExtension,
+    String preset = 'none',
+    double? brightness,
+    double? contrast,
+    double? saturation,
+    double? gamma,
+    double? exposure,
+    double? hue,
+    String format = 'keep',
+    int? quality,
+    CancellationToken? cancel,
+  }) async {
+    const task = IsolateTaskNames.imageAdjust;
+    final raw = await executor.run<Object?>(task, <String, Object?>{
+      'bytes': packIsolateBytes(_toBytes(imageBytes)),
+      'sourceExtension': sourceExtension,
+      'preset': preset,
+      'brightness': brightness,
+      'contrast': contrast,
+      'saturation': saturation,
+      'gamma': gamma,
+      'exposure': exposure,
+      'hue': hue,
+      'format': format,
+      'quality': quality,
+    }, cancel: cancel);
+    final map = _resultMap(raw, task);
+    return ImageAdjustmentResult(
+      bytes: unpackIsolateBytes(map['bytes'], name: 'байты результата'),
+      width: _resultInt(map, 'width', task),
+      height: _resultInt(map, 'height', task),
+      format: _resultString(map, 'format', task),
+      extension: _resultString(map, 'extension', task),
+    );
+  }
+
   static Future<EmailMessage> emailParse(
     CpuExecutor executor, {
     required List<int> bytes,
@@ -568,6 +731,28 @@ int _resultInt(Map<Object?, Object?> map, String key, String task) {
   throw EngineException('Задача «$task» не вернула числовое поле «$key».');
 }
 
+String _resultString(Map<Object?, Object?> map, String key, String task) {
+  final value = map[key];
+  if (value is String) return value;
+  throw EngineException('Задача «$task» не вернула строковое поле «$key».');
+}
+
+List<int> _resultIntList(Map<Object?, Object?> map, String key, String task) {
+  final value = map[key];
+  if (value is! List) {
+    throw EngineException('Задача «$task» не вернула список «$key».');
+  }
+  return <int>[
+    for (final item in value)
+      if (item is num)
+        item.toInt()
+      else
+        throw EngineException(
+          'Задача «$task» вернула некорректный список «$key».',
+        ),
+  ];
+}
+
 List<Uint8List> _resultBytesList(Object? raw, String task) {
   if (raw is! List) {
     throw EngineException('Задача «$task» вернула неожиданный результат.');
@@ -615,6 +800,44 @@ int _optionalInt(Map<Object?, Object?> map, String key, {int fallback = 0}) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   throw ArgumentError('Поле «$key» должно быть целым числом.');
+}
+
+int _requireInt(Map<Object?, Object?> map, String key) {
+  final value = _optionalIntOrNull(map, key);
+  if (value == null) {
+    throw ArgumentError('Не передано обязательное поле «$key».');
+  }
+  return value;
+}
+
+int? _optionalIntOrNull(Map<Object?, Object?> map, String key) {
+  final value = map[key];
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  throw ArgumentError('Поле «$key» должно быть целым числом.');
+}
+
+double? _optionalDoubleOrNull(Map<Object?, Object?> map, String key) {
+  final value = map[key];
+  if (value == null) return null;
+  if (value is num) return value.toDouble();
+  throw ArgumentError('Поле «$key» должно быть числом.');
+}
+
+List<double>? _optionalDoubleList(Map<Object?, Object?> map, String key) {
+  final value = map[key];
+  if (value == null) return null;
+  if (value is! List) {
+    throw ArgumentError('Поле «$key» должно быть списком чисел.');
+  }
+  return <double>[
+    for (var i = 0; i < value.length; i++)
+      if (value[i] is num)
+        (value[i] as num).toDouble()
+      else
+        throw ArgumentError('Элемент $i поля «$key» должен быть числом.'),
+  ];
 }
 
 double _optionalDouble(

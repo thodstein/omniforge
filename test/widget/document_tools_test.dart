@@ -453,4 +453,54 @@ void main() {
       await h.dispose(tester);
     },
   );
+
+  testWidgets('Документы: конвертация изображений с опциями движка', (
+    tester,
+  ) async {
+    stage5SetSurface(tester, const Size(900, 1800));
+    final h = (await tester.runAsync(() async {
+      final harness = await Stage5Harness.create();
+      await harness.writeFile('photo.png', contents: 'png');
+      return harness;
+    }))!;
+    final image = p.join(h.sandbox.path, 'photo.png');
+
+    await tester.pumpWidget(
+      h.app(DocumentToolsScreen(initialFiles: <String>[image])),
+    );
+    await stage5PumpAsync(tester);
+
+    await stage5SelectDropdown(tester, 'Целевой формат', 'WEBP');
+    expect(
+      find.textContaining('Конвертер: Движок изображений'),
+      findsOneWidget,
+    );
+    expect(find.text('Параметры изображения'), findsOneWidget);
+    await stage5EnterText(tester, 'Качество (1–100)', '85');
+    await stage5EnterText(tester, 'Максимальная ширина, px', '1280');
+    await stage5TapText(tester, 'Удалить метаданные (EXIF/IPTC/XMP)');
+    await stage5TapText(tester, 'В оттенки серого');
+    await stage5Tap(tester, find.text('Конвертировать'));
+    await stage5WaitForEnqueued(tester, h, 1);
+
+    final job = h.enqueued.single;
+    expect(job.kind, 'convert.file');
+    expect(job.input['source'], image);
+    expect(job.input['targetFormat'], 'webp');
+    expect(job.input['quality'], 85);
+    expect(job.input['maxWidth'], 1280);
+    expect(job.input['stripMetadata'], isTrue);
+    expect(job.input['grayscale'], isTrue);
+    expect(job.input['autoOrient'], isTrue);
+    await stage5DismissSnackBar(tester);
+
+    await stage5EnterText(tester, 'Качество (1–100)', '150');
+    await stage5Tap(tester, find.text('Конвертировать'));
+    await stage5WaitForText(
+      tester,
+      'Качество должно быть целым числом от 1 до 100.',
+    );
+    expect(h.enqueued, hasLength(1));
+    await h.dispose(tester);
+  });
 }

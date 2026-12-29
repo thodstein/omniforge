@@ -115,6 +115,8 @@ class FakeImageEngine implements ImageEngine {
     CancellationToken? cancel,
   }) {
     _record('convert', <String, Object?>{
+      'source': source.path,
+      'target': target.path,
       'maxWidth': maxWidth,
       'maxHeight': maxHeight,
       'quality': quality,

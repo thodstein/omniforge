@@ -137,6 +137,7 @@ void main() {
         'gh-proxy.org',
         'ghfile.geekertao.top',
         // XML-неймспейсы и схемы (не сетевые запросы).
+        'ns.adobe.com',
         'omniforge.local',
         'purl.org',
         'schemas.openxmlformats.org',

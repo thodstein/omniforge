@@ -20,6 +20,149 @@ class PdfInfo {
   final String? version;
 }
 
+/// Метаданные PDF-документа (Info-словарь и признак наличия XMP-потока).
+class PdfMetadata {
+  const PdfMetadata({
+    this.title,
+    this.author,
+    this.subject,
+    this.keywords,
+    this.creator,
+    this.producer,
+    this.creationDate,
+    this.modDate,
+    this.hasXmp = false,
+  });
+
+  /// Создаёт модель из карты полей (`title`, `author`, `subject`, `keywords`,
+  /// `creator`, `producer`, `creationDate`, `modDate`); пустые строки
+  /// отбрасываются, значения обрезаются по краям.
+  factory PdfMetadata.fromMap(Map<String, String> raw, {bool hasXmp = false}) {
+    String? read(String key) {
+      final value = raw[key]?.trim();
+      return value == null || value.isEmpty ? null : value;
+    }
+
+    return PdfMetadata(
+      title: read('title'),
+      author: read('author'),
+      subject: read('subject'),
+      keywords: read('keywords'),
+      creator: read('creator'),
+      producer: read('producer'),
+      creationDate: read('creationDate'),
+      modDate: read('modDate'),
+      hasXmp: hasXmp,
+    );
+  }
+
+  final String? title;
+  final String? author;
+  final String? subject;
+
+  /// Ключевые слова строкой (как в Info/Keywords и XMP pdf:Keywords).
+  final String? keywords;
+  final String? creator;
+  final String? producer;
+  final String? creationDate;
+  final String? modDate;
+
+  /// В документе присутствует поток XMP (`/Metadata` каталога).
+  final bool hasXmp;
+
+  /// Ключевые слова, разобранные по разделителям `,`, `;` и переводам строк.
+  List<String> get keywordList {
+    final raw = keywords;
+    if (raw == null) return const <String>[];
+    return raw
+        .split(RegExp(r'[,;\r\n]+'))
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Map<String, String> toMap() => <String, String>{
+    'title': ?title,
+    'author': ?author,
+    'subject': ?subject,
+    'keywords': ?keywords,
+    'creator': ?creator,
+    'producer': ?producer,
+    'creationDate': ?creationDate,
+    'modDate': ?modDate,
+  };
+
+  bool get isEmpty => toMap().isEmpty;
+}
+
+/// Изменения метаданных PDF.
+///
+/// Для каждого поля `null` означает «не менять», пустая строка — «очистить»,
+/// непустая строка — «установить значение». При [stripAll] Info и XMP
+/// очищаются полностью, после чего применяются непустые значения полей.
+class PdfMetadataUpdate {
+  const PdfMetadataUpdate({
+    this.title,
+    this.author,
+    this.subject,
+    this.keywords,
+    this.creator,
+    this.producer,
+    this.creationDate,
+    this.modDate,
+    this.stripAll = false,
+    this.removeAttachments = false,
+  });
+
+  static const List<String> fieldNames = <String>[
+    'title',
+    'author',
+    'subject',
+    'keywords',
+    'creator',
+    'producer',
+    'creationDate',
+    'modDate',
+  ];
+
+  final String? title;
+  final String? author;
+  final String? subject;
+  final String? keywords;
+  final String? creator;
+  final String? producer;
+  final String? creationDate;
+  final String? modDate;
+  final bool stripAll;
+  final bool removeAttachments;
+
+  /// Только заданные поля (значение может быть пустой строкой для очистки).
+  Map<String, String> get changedFields => <String, String>{
+    'title': ?title,
+    'author': ?author,
+    'subject': ?subject,
+    'keywords': ?keywords,
+    'creator': ?creator,
+    'producer': ?producer,
+    'creationDate': ?creationDate,
+    'modDate': ?modDate,
+  };
+
+  bool get hasFieldChanges =>
+      title != null ||
+      author != null ||
+      subject != null ||
+      keywords != null ||
+      creator != null ||
+      producer != null ||
+      creationDate != null ||
+      modDate != null;
+
+  bool get touchesMetadata => stripAll || hasFieldChanges;
+
+  bool get hasAnyAction => touchesMetadata || removeAttachments;
+}
+
 /// Геометрия страницы PDF (точки, 1/72 дюйма).
 class PdfPageGeometry {
   const PdfPageGeometry({
@@ -462,6 +605,38 @@ abstract class PdfEngine implements ProcessingEngineAdapter {
     File target, {
     String? password,
     CancellationToken? cancel,
+  });
+
+  /// Чтение метаданных PDF (Info-словарь и признак XMP).
+  Future<PdfMetadata> readMetadata(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  });
+
+  /// Согласованное обновление Info-словаря и XMP-потока.
+  Future<File> updateMetadata(
+    File source,
+    File target, {
+    required PdfMetadataUpdate update,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  });
+
+  /// Объединение аннотаций и/или полей AcroForm с содержимым страниц либо
+  /// удаление аннотаций. Если [removeAnnotations] задан, обычные (не-виджет)
+  /// аннотации удаляются вместо объединения; поля формы обрабатываются по
+  /// флагу [forms].
+  Future<File> flatten(
+    File source,
+    File target, {
+    bool annotations = true,
+    bool forms = true,
+    bool removeAnnotations = false,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
   });
 
   Future<File> linearize(

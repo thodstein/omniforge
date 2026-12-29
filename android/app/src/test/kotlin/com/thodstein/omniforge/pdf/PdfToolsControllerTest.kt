@@ -14,6 +14,9 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationSquareCircle
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -487,6 +490,268 @@ class PdfToolsControllerTest {
         } finally {
             doc.close()
         }
+    }
+
+    @Test
+    fun readMetadataUpdateMetadataStripAndRemoveAttachments() {
+        val source =
+            createPdf("metadata-src.pdf", PageSpec(100f, 200f)) { doc ->
+                val info = PDDocumentInformation()
+                info.title = "Исходный заголовок"
+                info.author = "Старый автор"
+                info.creator = "OldCreator"
+                doc.documentInformation = info
+                val metadata = PDMetadata(doc)
+                metadata.importXMPMetadata("<x:xmpmeta><old/></x:xmpmeta>".toByteArray(Charsets.UTF_8))
+                doc.documentCatalog.metadata = metadata
+            }
+        val read = call("readMetadata", mapOf("path" to source.absolutePath))
+        assertNull(read.errorMessage, read.errorCode)
+        val readPayload = read.successValue as Map<*, *>
+        assertEquals(true, readPayload["hasXmp"])
+        val readMeta = readPayload["metadata"] as Map<*, *>
+        assertEquals("Исходный заголовок", readMeta["title"])
+        assertEquals("Старый автор", readMeta["author"])
+        assertEquals("OldCreator", readMeta["creator"])
+
+        val updated = File(dir, "metadata-updated.pdf")
+        val update =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to updated.absolutePath,
+                    "fields" to
+                        mapOf(
+                            "title" to "Новый заголовок",
+                            "author" to "",
+                            "subject" to "Тема",
+                            "keywords" to "альфа, бета",
+                            "modDate" to "D:20261229120000Z",
+                        ),
+                ),
+            )
+        assertNull(update.errorMessage, update.errorCode)
+        val doc = PDDocument.load(updated, "")
+        try {
+            assertFalse(doc.isEncrypted)
+            assertEquals("Новый заголовок", doc.documentInformation.title)
+            assertNull(doc.documentInformation.author)
+            assertEquals("Тема", doc.documentInformation.subject)
+            assertEquals("альфа, бета", doc.documentInformation.keywords)
+            assertEquals("OldCreator", doc.documentInformation.creator)
+            assertEquals(
+                "D:20261229120000Z",
+                doc.documentInformation.cosObject.getString(COSName.MOD_DATE),
+            )
+            val xmp = doc.documentCatalog.metadata
+            assertNotNull(xmp)
+            val xmpText = xmp!!.exportXMPMetadata().use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue(xmpText.contains("dc:title"))
+            assertTrue(xmpText.contains("Новый заголовок"))
+            assertTrue(xmpText.contains("pdf:Keywords"))
+            assertFalse(xmpText.contains("Старый автор"))
+        } finally {
+            doc.close()
+        }
+        val readUpdated = call("readMetadata", mapOf("path" to updated.absolutePath))
+        assertNull(readUpdated.errorMessage, readUpdated.errorCode)
+        val updatedPayload = readUpdated.successValue as Map<*, *>
+        val updatedMeta = updatedPayload["metadata"] as Map<*, *>
+        assertEquals("Новый заголовок", updatedMeta["title"])
+        assertFalse(updatedMeta.containsKey("author"))
+        assertEquals("Тема", updatedMeta["subject"])
+
+        val stripped = File(dir, "metadata-stripped.pdf")
+        val strip =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to updated.absolutePath,
+                    "target" to stripped.absolutePath,
+                    "stripAll" to true,
+                    "fields" to mapOf("title" to "Только заголовок"),
+                ),
+            )
+        assertNull(strip.errorMessage, strip.errorCode)
+        val stripDoc = PDDocument.load(stripped, "")
+        try {
+            assertEquals("Только заголовок", stripDoc.documentInformation.title)
+            assertNull(stripDoc.documentInformation.subject)
+            assertNull(stripDoc.documentInformation.creator)
+            assertNotNull(stripDoc.documentCatalog.metadata)
+        } finally {
+            stripDoc.close()
+        }
+
+        val empty = File(dir, "metadata-empty.pdf")
+        val stripAll =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to updated.absolutePath,
+                    "target" to empty.absolutePath,
+                    "stripAll" to true,
+                ),
+            )
+        assertNull(stripAll.errorMessage, stripAll.errorCode)
+        val emptyDoc = PDDocument.load(empty, "")
+        try {
+            assertNull(emptyDoc.documentInformation.title)
+            assertNull(emptyDoc.documentCatalog.metadata)
+        } finally {
+            emptyDoc.close()
+        }
+        val readEmpty = call("readMetadata", mapOf("path" to empty.absolutePath))
+        assertNull(readEmpty.errorMessage, readEmpty.errorCode)
+        val emptyPayload = readEmpty.successValue as Map<*, *>
+        assertEquals(false, emptyPayload["hasXmp"])
+        assertTrue((emptyPayload["metadata"] as Map<*, *>).isEmpty())
+
+        val withAttachments = createResourcesPdf("metadata-attachments.pdf")
+        val noAttachments = File(dir, "metadata-no-attachments.pdf")
+        val removeAtt =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to withAttachments.absolutePath,
+                    "target" to noAttachments.absolutePath,
+                    "removeAttachments" to true,
+                ),
+            )
+        assertNull(removeAtt.errorMessage, removeAtt.errorCode)
+        val listed = call("listAttachments", mapOf("path" to noAttachments.absolutePath))
+        assertNull(listed.errorMessage, listed.errorCode)
+        assertTrue((listed.successValue as List<*>).isEmpty())
+
+        val badField =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to File(dir, "bad.pdf").absolutePath,
+                    "fields" to mapOf("unknown" to "x"),
+                ),
+            )
+        assertEquals("BAD_ARGS", badField.errorCode)
+        val noAction =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to File(dir, "noop.pdf").absolutePath,
+                ),
+            )
+        assertEquals("BAD_ARGS", noAction.errorCode)
+        val sameTarget =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to source.absolutePath,
+                    "stripAll" to true,
+                ),
+            )
+        assertEquals("BAD_ARGS", sameTarget.errorCode)
+    }
+
+    @Test
+    fun flattenAnnotationsFormsAndRemoveAnnotations() {
+        val annotated = File(dir, "flatten-annotations.pdf")
+        val sourceDoc = PDDocument()
+        try {
+            val page = PDPage(PDRectangle(0f, 0f, 200f, 200f))
+            sourceDoc.addPage(page)
+            val square = PDAnnotationSquareCircle(PDAnnotationSquareCircle.SUB_TYPE_SQUARE)
+            square.rectangle = PDRectangle(20f, 20f, 120f, 120f)
+            page.annotations = listOf<PDAnnotation>(square)
+            sourceDoc.save(annotated)
+        } finally {
+            sourceDoc.close()
+        }
+        val flat = File(dir, "flattened-annotations.pdf")
+        val result =
+            call(
+                "flattenPdf",
+                mapOf(
+                    "source" to annotated.absolutePath,
+                    "target" to flat.absolutePath,
+                    "annotations" to true,
+                    "forms" to false,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(flat, "")
+        try {
+            assertEquals(1, doc.numberOfPages)
+            val page = doc.getPage(0)
+            assertTrue(page.annotations.isEmpty())
+            assertTrue(page.hasContents())
+            assertNotNull(page.resources)
+        } finally {
+            doc.close()
+        }
+
+        val mixed = File(dir, "flatten-mixed.pdf")
+        val mixedDoc = PDDocument()
+        try {
+            val page = PDPage(PDRectangle(0f, 0f, 200f, 200f))
+            mixedDoc.addPage(page)
+            val square = PDAnnotationSquareCircle(PDAnnotationSquareCircle.SUB_TYPE_SQUARE)
+            square.rectangle = PDRectangle(20f, 20f, 120f, 120f)
+            val widget = PDAnnotationWidget()
+            widget.rectangle = PDRectangle(20f, 140f, 120f, 160f)
+            page.annotations = listOf<PDAnnotation>(square, widget)
+            mixedDoc.save(mixed)
+        } finally {
+            mixedDoc.close()
+        }
+        val removed = File(dir, "flatten-removed.pdf")
+        val removedResult =
+            call(
+                "flattenPdf",
+                mapOf(
+                    "source" to mixed.absolutePath,
+                    "target" to removed.absolutePath,
+                    "annotations" to false,
+                    "forms" to false,
+                    "removeAnnotations" to true,
+                ),
+            )
+        assertNull(removedResult.errorMessage, removedResult.errorCode)
+        val removedDoc = PDDocument.load(removed, "")
+        try {
+            val annotations = removedDoc.getPage(0).annotations
+            assertEquals(1, annotations.size)
+            assertEquals(PDAnnotationWidget.SUB_TYPE, annotations[0].subtype)
+        } finally {
+            removedDoc.close()
+        }
+
+        // Объединение AcroForm в JVM-тесте не проверяем: PDFBox-Android
+        // подгружает Standard 14 AFM из Android assets, недоступных на JVM
+        // (см. комментарий ниже). Оно покрыто тестами Windows/Android-канала.
+
+        val none =
+            call(
+                "flattenPdf",
+                mapOf(
+                    "source" to annotated.absolutePath,
+                    "target" to File(dir, "flatten-none.pdf").absolutePath,
+                    "annotations" to false,
+                    "forms" to false,
+                ),
+            )
+        assertEquals("BAD_ARGS", none.errorCode)
+        val same =
+            call(
+                "flattenPdf",
+                mapOf(
+                    "source" to annotated.absolutePath,
+                    "target" to annotated.absolutePath,
+                ),
+            )
+        assertEquals("BAD_ARGS", same.errorCode)
     }
 
     @Test

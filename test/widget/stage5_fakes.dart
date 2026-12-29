@@ -17,6 +17,8 @@ import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/engines/speech/whisper_engine.dart';
 import 'package:path/path.dart' as p;
 
+import '../support/fake_image_engine.dart';
+
 /// Виды заданий Этапа 5, для которых тестовая очередь регистрирует обработчик.
 const List<String> stage5JobKinds = <String>[
   'convert.file',
@@ -421,6 +423,7 @@ class Stage5Harness {
     required this.pandoc,
     required this.djvu,
     required this.media,
+    required this.image,
     required this.archive,
     required this.whisper,
     required this.queue,
@@ -433,6 +436,7 @@ class Stage5Harness {
   final FakeDocumentConvertEngine pandoc;
   final FakeDocumentConvertEngine djvu;
   final FakeMediaEngine media;
+  final FakeImageEngine image;
   final FakeArchiveEngine archive;
   final FakeWhisperEngine whisper;
   final Stage5JobQueue queue;
@@ -477,6 +481,7 @@ class Stage5Harness {
         installed: djvuInstalled,
       ),
       media: FakeMediaEngine(installed: mediaInstalled),
+      image: FakeImageEngine(installed: mediaInstalled),
       archive: FakeArchiveEngine(
         installed: archiveInstalled,
         listResult: listResult,
@@ -513,6 +518,7 @@ class Stage5Harness {
         pandocEngineProvider.overrideWithValue(pandoc),
         djvuEngineProvider.overrideWithValue(djvu),
         mediaEngineProvider.overrideWithValue(media),
+        imageEngineProvider.overrideWithValue(image),
         archiveEngineProvider.overrideWithValue(archive),
         whisperEngineProvider.overrideWithValue(whisper),
         jobQueueProvider.overrideWith((ref) async => queue),

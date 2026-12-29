@@ -313,6 +313,48 @@ void main() {
       expect(isLosslessAudioCodec('flac'), isTrue);
       expect(isLosslessAudioCodec('aac'), isFalse);
     });
+
+    test('новые контейнеры и аудиоформаты распознаются и имеют кодеки', () {
+      expect(
+        kMediaAudioContainers,
+        containsAll(<String>['aiff', 'aif', 'oga', 'wma', 'amr']),
+      );
+      expect(defaultVideoCodecForExtension('ogv'), 'libtheora');
+      expect(defaultAudioCodecForExtension('aiff'), 'pcm_s16be');
+      expect(defaultAudioCodecForExtension('aif'), 'pcm_s16be');
+      expect(defaultAudioCodecForExtension('oga'), 'libvorbis');
+      expect(defaultAudioCodecForExtension('wma'), 'wmav2');
+      expect(defaultAudioCodecForExtension('amr'), 'libopencore_amrnb');
+      expect(defaultAudioCodecForExtension('mpg'), 'libmp3lame');
+      expect(defaultAudioCodecForExtension('mpeg'), 'libmp3lame');
+      expect(isLosslessAudioCodec('pcm_s16be'), isTrue);
+      for (final ext in <String>[
+        'wmv',
+        'flv',
+        'ts',
+        'mts',
+        'm2ts',
+        '3gp',
+        '3g2',
+        'mpg',
+        'mpeg',
+        'ogv',
+        'm4v',
+      ]) {
+        final spec = MediaTargetSpec.parse(File('/tmp/out.$ext'));
+        expect(spec.isVideoContainer, isTrue, reason: ext);
+        expect(spec.isKnown, isTrue, reason: ext);
+      }
+      for (final ext in <String>['aiff', 'aif', 'oga', 'wma', 'amr']) {
+        final spec = MediaTargetSpec.parse(File('/tmp/out.$ext'));
+        expect(spec.isAudioContainer, isTrue, reason: ext);
+        expect(spec.isKnown, isTrue, reason: ext);
+      }
+      final pseudo = MediaTargetSpec.parse(File('/tmp/out.h266.mkv'));
+      expect(pseudo.pseudoCodec, 'h266');
+      final threeCx = MediaTargetSpec.parse(File('/tmp/voice.3cx.wav'));
+      expect(threeCx.is3cx, isTrue);
+    });
   });
 
   group('buildFfprobeArgs', () {
@@ -767,6 +809,121 @@ void main() {
         ),
         throwsA(isA<EngineException>()),
       );
+    });
+
+    test('новые контейнеры: кодеки по умолчанию, AMR и ошибки', () {
+      final wma = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\song.wma',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.wma')),
+        audioBitrateKbps: 128,
+      );
+      expect(
+        wma,
+        containsAllInOrder(<String>['-vn', '-c:a', 'wmav2', '-b:a', '128k']),
+      );
+
+      final aiff = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\song.aiff',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.aiff')),
+      );
+      expect(aiff, containsAllInOrder(<String>['-vn', '-c:a', 'pcm_s16be']));
+      expect(aiff, isNot(contains('-b:a')));
+
+      final oga = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\song.oga',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.oga')),
+      );
+      expect(oga, containsAllInOrder(<String>['-c:a', 'libvorbis']));
+
+      final amr = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\voice.amr',
+        target: MediaTargetSpec.parse(File(r'C:\out\voice.amr')),
+        audioBitrateKbps: 12,
+      );
+      expect(
+        amr,
+        containsAllInOrder(<String>[
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '8000',
+          '-c:a',
+          'libopencore_amrnb',
+          '-b:a',
+          '12k',
+        ]),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(video: false),
+          source: source,
+          outputPath: r'C:\out\voice.amr',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.amr')),
+          copyAudio: true,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(video: false),
+          source: source,
+          outputPath: r'C:\out\voice.amr',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.amr')),
+          audioCodec: 'aac',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(video: false),
+          source: source,
+          outputPath: r'C:\out\voice.amr',
+          target: MediaTargetSpec.parse(File(r'C:\out\voice.amr')),
+          audioBitrateKbps: 128,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+
+      final ogv = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\clip.ogv',
+        target: MediaTargetSpec.parse(File(r'C:\out\clip.ogv')),
+      );
+      expect(
+        ogv,
+        containsAllInOrder(<String>['-c:v', 'libtheora', '-c:a', 'libvorbis']),
+      );
+
+      final mpg = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\clip.mpg',
+        target: MediaTargetSpec.parse(File(r'C:\out\clip.mpg')),
+      );
+      expect(
+        mpg,
+        containsAllInOrder(<String>['-c:v', 'libx264', '-c:a', 'libmp3lame']),
+      );
+
+      final m2ts = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\clip.m2ts',
+        target: MediaTargetSpec.parse(File(r'C:\out\clip.m2ts')),
+      );
+      expect(m2ts, containsAllInOrder(<String>['-c:v', 'libx264']));
+      expect(m2ts, containsAllInOrder(<String>['-c:a', 'aac']));
+      expect(m2ts, isNot(contains('-movflags')));
     });
 
     test('масштабирование только по одной стороне', () {

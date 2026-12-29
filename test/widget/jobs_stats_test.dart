@@ -307,9 +307,9 @@ void main() {
       expect(_tileValue(tester, 'success'), '28.6%');
       expect(find.text('На паузе: 1'), findsOneWidget);
 
-      // История задач не сломана: типы заданий отображаются в списке.
-      expect(find.text('ocr'), findsOneWidget);
-      expect(find.text('pdf.compress'), findsOneWidget);
+      // История задач не сломана: типы заданий локализованы в списке.
+      expect(find.text('OCR: распознавание'), findsOneWidget);
+      expect(find.text('PDF: сжатие'), findsOneWidget);
 
       // Кнопка обновления перечитывает статистику из БД.
       await _runWithPump(tester, () async {

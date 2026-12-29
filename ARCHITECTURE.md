@@ -1377,3 +1377,55 @@ publish=false` передал строку `'false'`, условие `inputs.pub
   переносятся), PDF→MD — текстовый экспорт; пользовательская OCR-модель — PP-OCR rec и без Android-инференса на
   устройстве; физическое Android-устройство и интерактивный Windows-трей/меню недоступны; PDF/A — структурный
   экспорт без veraPDF.
+
+### 14.13. Шестой проход /max (2026-12-30): PDF-метаданные/экспорт/flatten, изображения, OCR-раскладка, медиа-опции и UI-кластер
+
+- **PDF-студия.** `PdfEngine` расширен `PdfMetadata`/`PdfMetadataUpdate`, `readMetadata`, `updateMetadata`,
+  `flatten`. Windows: `mutool show trailer/Info` + `qpdf` (пароль) для чтения; запись Info+XMP через `mutool run`
+  (`newString`, ASCII-entity XMP), удаление вложений `qpdf`, `doc.bake(annots, widgets)` + удаление не-виджет
+  аннотаций. Android (`PdfToolsController.kt`): `readMetadata`/`updateMetadata`/`flattenPdf` на PDFBox
+  `PDDocumentInformation`/XMP, `PDAcroForm.flatten` + `refreshAppearances`, ручное объединение аннотаций через
+  appearance-потоки (BBox/Matrix/Rect); XFA → `UNSUPPORTED`. Задания: `pdf.metadata` (поля Info/XMP, `readOnly`,
+  `stripAll`, `removeAttachments`; `*_metadata.pdf` или метрики), `pdf.toImages` (`pages` `1-3,5`/`all`, DPI
+  72–600, PNG/JPG, качество, grayscale; `<base>-page-NNN.<ext>`, лимиты 1000 стр./80 Мп, PNG passthrough),
+  `pdf.flatten` (`annotations`, `forms`, `removeAnnotations`; `*_flattened.pdf`). UI: режимы «Метаданные документа»,
+  «PDF → изображения», «Объединить аннотации и формы»; параметры и секретный `password` — в `PipelineCatalog`.
+- **Изображения.** `lib/core/image/image_encoding.dart` (форматы `keep/jpg/png/webp`, качество, `package:image`),
+  `image_grid_splitter.dart` (`ImageGridSplitter`: равномерные и процентные доли, клампы без потери пикселей,
+  `_split_rR_cC`), `image_adjustments.dart` (`ImageAdjustments`: 14 пресетов + brightness/contrast/saturation/
+  gamma/exposure/hue, порядок «пресет → ручные»). `OffloadTasks.imageSplit`/`imageAdjust` в `IsolatePool`
+  (`TransferableTypedData`, отмена kill/пересоздание); обработчики `image.split`/`image.adjust` коммитят
+  результаты через SHA-256. UI `ImageToolsScreen`: режимы «Разрезать» и «Коррекция и фильтры».
+- **OCR.** `OcrTextLayoutMode` (8 режимов Umi-OCR, `auto` → `singlePara`) в `text_layout.dart`: X-Y cut `GapTree`,
+  повёрнутые `polygon`, `reflowWithMode`/`layoutGroups`; `MarkdownWriter` учитывает раскладку (колонки, строки,
+  fenced-код, без переносов). `ocr_regions.dart`: `OcrIgnoreRegion` (валидация/нормализация 0..1),
+  `parseOcrIgnoreRegions` (list/map/JSON-строка), `parseOcrIgnorePercent` 0..40, `buildOcrIgnoreRegions`; фильтр
+  блоков в `ocr_jobs.dart` до раскладки, таблиц, реквизитов, FTS и searchable PDF (`ignored_blocks` в метриках).
+  Поля `layout`/`ignoreRegions`/`ignoreTopPercent`/`ignoreBottomPercent` — во всех 4 OCR-задачах, каталоге и UI.
+- **Конвертер.** `ConversionRegistry`: `ConversionCategory.image`, `ConverterIds.image`, алиас `aif→aiff`,
+  маршруты изображений (`jpg/png/webp/bmp/tiff/gif/avif/heic/heif/jxl/ico/tga/ppm/pgm/pbm` → `jpg/png/webp/avif/
+tiff/bmp/gif/ico/jxl`), новые медиа-контейнеры (`mts/m2ts/3g2/ogv/wmv/flv/ts/m4v/mpg/mpeg/3gp`, аудио `oga/
+aiff/wma/amr`) и AMR-ветка FFmpeg (mono 8 кГц, `libopencore_amrnb`, 5–13 кбит/с). `convert.file`: опции
+  изображений (`quality`, `maxWidth`/`maxHeight`, `stripMetadata`, `grayscale`, `autoOrient`) через `ImageEngine`;
+  медиа-опции (`videoCodec`, `audioCodec`, `crf`, `preset`, `width`, `height`, `audioBitrateKbps`, `copyVideo`,
+  `copyAudio`, `fastStart`, `startSeconds`, `durationSeconds`) с валидацией до FFmpeg. UI:
+  `DocumentToolsScreen` (движок изображений и опции), `MediaToolsScreen` (секции Видео/Аудио, кодеки, пресеты,
+  CRF, потоки, Fast Start, фрагмент).
+- **UI-кластер.** `tool_catalog.dart` (единый реестр инструментов: id/иконка/ru-en-ключи/категория/ключевые
+  слова); `ToolsHomeScreen`: поиск, категории-чипы, избранное и недавние в Drift (`ui.favoriteTools`/`ui.recentTools`),
+  переход без ожидания записи; `CommandPalette` (`Ctrl+K`, поиск по вкладкам и инструментам, Enter/Esc) и
+  `Ctrl+1…4` в `AppShell`; `DashboardScreen`: «Открыть в…» для файлов и блок «Как начать»; `JobsScreen`:
+  локализованные виды (`job_kind_labels.dart`), поиск/фильтры, ETA, отмена/повтор, копирование путей/ошибок/логов,
+  подтверждение очистки; `PipelineEditorScreen`: PopScope-guard несохранённых изменений + автогенерация id узла;
+  `PipelinesScreen`: дублирование пайплайна. Ключи ru/en синхронны (`l10n_test`).
+- **Проверки.** `dart format lib test` — 0 изменений; `flutter analyze --no-pub` — 0 issues; `flutter test -j 1`:
+  core+security 724, features+integration 339, engines 280, widget+platform 187; стресс 2/2; Kotlin
+  `:app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1 --no-daemon` — `BUILD SUCCESSFUL in 5m37s`,
+  187 JVM-тестов (0 failures); Windows release — `omniforge.exe` 224 256 Б (132 с); `of-guard all` 6/6;
+  Zero Telemetry аудит разрешает XML-неймспейс `ns.adobe.com` (XMP). Ограничения: Android PDFBox/XMP/flatten —
+  компиляция + JVM-тесты (AcroForm-часть JVM без AFM-ассетов) без устройства; метаданные зашифрованного PDF
+  сохраняются без шифрования; XMP-маркеры PDF/A `pdfaid` не сохраняются; Windows-flatten удаляет аннотации без
+  appearance; XFA не поддерживается; `pdf.toImages` только PNG/JPG; `image.split/adjust` не переносят EXIF,
+  keep-форматы ограничены кодеками `package:image`, анимированные GIF/WebP — пофреймово; `image.split` держит
+  фрагменты в памяти (до 20×20); OCR-игнор удаляет блок только целиком, поворот — при polygon; `single_none`/
+  `multi_none` склеивают строки разделителем; `ogv`/`mpg` с явным CRF/пресетом ограничены кодеками.

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/ocr/ocr_models.dart';
 import 'package:omniforge/core/ocr/text_layout.dart';
@@ -219,6 +221,261 @@ void main() {
       expect(
         TextLayoutEngine.normalizeParagraphs(raw),
         'Значение -5.2 и версия 1.2.3 остаются текстом.',
+      );
+    });
+  });
+
+  group('OcrTextLayoutMode', () {
+    test('parse/tryParse: идентификаторы Umi, auto и неизвестные', () {
+      expect(OcrTextLayoutMode.tryParse('none'), OcrTextLayoutMode.none);
+      expect(
+        OcrTextLayoutMode.tryParse('multi_para'),
+        OcrTextLayoutMode.multiPara,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('multi-line'),
+        OcrTextLayoutMode.multiLine,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('MULTI_NONE'),
+        OcrTextLayoutMode.multiNone,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('single_para'),
+        OcrTextLayoutMode.singlePara,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('single_line'),
+        OcrTextLayoutMode.singleLine,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('single_none'),
+        OcrTextLayoutMode.singleNone,
+      );
+      expect(
+        OcrTextLayoutMode.tryParse('single_code'),
+        OcrTextLayoutMode.singleCode,
+      );
+      expect(OcrTextLayoutMode.tryParse('auto'), OcrTextLayoutMode.singlePara);
+      expect(OcrTextLayoutMode.tryParse(''), OcrTextLayoutMode.singlePara);
+      expect(OcrTextLayoutMode.tryParse(null), OcrTextLayoutMode.singlePara);
+      expect(OcrTextLayoutMode.tryParse('unknown'), isNull);
+      expect(
+        () => OcrTextLayoutMode.parse('unknown'),
+        throwsA(isA<FormatException>()),
+      );
+      expect(OcrTextLayoutMode.values.map((mode) => mode.id).toList(), <String>[
+        'none',
+        'multi_para',
+        'multi_line',
+        'multi_none',
+        'single_para',
+        'single_line',
+        'single_none',
+        'single_code',
+      ]);
+    });
+
+    test('multi_para: левая колонка целиком, затем правая', () {
+      final page = _page(<OcrTextBlock>[
+        _block(
+          'Левая колонка первая строка',
+          left: 40,
+          top: 100,
+          right: 440,
+          bottom: 125,
+        ),
+        _block(
+          'Правая колонка первая строка',
+          left: 560,
+          top: 100,
+          right: 960,
+          bottom: 125,
+        ),
+        _block(
+          'Левая колонка вторая строка',
+          left: 40,
+          top: 130,
+          right: 430,
+          bottom: 155,
+        ),
+        _block(
+          'Правая колонка вторая строка',
+          left: 560,
+          top: 130,
+          right: 950,
+          bottom: 155,
+        ),
+      ]);
+
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.multiPara),
+        'Левая колонка первая строка Левая колонка вторая строка\n\n'
+        'Правая колонка первая строка Правая колонка вторая строка',
+      );
+    });
+
+    test('multi_line и multi_none сохраняют порядок колонок', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Левая один', left: 40, top: 100, right: 200, bottom: 125),
+        _block('Правая один', left: 560, top: 100, right: 720, bottom: 125),
+        _block('Левая два', left: 40, top: 140, right: 200, bottom: 165),
+        _block('Правая два', left: 560, top: 140, right: 720, bottom: 165),
+      ]);
+
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.multiLine),
+        'Левая один\nЛевая два\nПравая один\nПравая два',
+      );
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.multiNone),
+        'Левая один Левая два Правая один Правая два',
+      );
+    });
+
+    test('single_line: строки по y, фрагменты одной строки склеиваются', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Левая первая', left: 40, top: 40, right: 200, bottom: 65),
+        _block('Правая первая', left: 560, top: 40, right: 720, bottom: 65),
+        _block('Левая вторая', left: 40, top: 70, right: 200, bottom: 95),
+      ]);
+
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singleLine),
+        'Левая первая Правая первая\nЛевая вторая',
+      );
+    });
+
+    test('single_none: одна строка без переносов, дефис не отрывается', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Это из-', left: 40, top: 40, right: 130, bottom: 65),
+        _block('за теста', left: 40, top: 70, right: 160, bottom: 95),
+      ]);
+      final text = TextLayoutEngine.reflowWithMode(
+        page,
+        OcrTextLayoutMode.singleNone,
+      );
+      expect(text, 'Это из-за теста');
+      expect(text.contains('\n'), isFalse);
+    });
+
+    test('single_code сохраняет отступы по относительному x', () {
+      final page = _page(<OcrTextBlock>[
+        _block('void main() {', left: 40, top: 40, right: 180, bottom: 60),
+        _block("print('hi');", left: 80, top: 64, right: 180, bottom: 84),
+        _block('}', left: 40, top: 88, right: 60, bottom: 108),
+      ]);
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singleCode),
+        "void main() {\n  print('hi');\n}",
+      );
+    });
+
+    test('none: сырые блоки в исходном порядке', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Вторая строка', left: 40, top: 100, right: 200, bottom: 125),
+        _block('Первая строка', left: 40, top: 40, right: 200, bottom: 65),
+      ]);
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.none),
+        'Вторая строка\nПервая строка',
+      );
+      expect(
+        TextLayoutEngine.layoutGroups(
+          page,
+          OcrTextLayoutMode.none,
+        ).map((group) => group.text).toList(),
+        <String>['Вторая строка', 'Первая строка'],
+      );
+    });
+
+    test('single_para совпадает с текущим reflow', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Информа-', left: 40, top: 60, right: 160, bottom: 85),
+        _block('ция о документе', left: 40, top: 90, right: 320, bottom: 115),
+        _block('Второй абзац', left: 40, top: 190, right: 220, bottom: 215),
+      ]);
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singlePara),
+        TextLayoutEngine.reflow(page),
+      );
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singlePara),
+        'Информация о документе\n\nВторой абзац',
+      );
+    });
+
+    test('учитывает повёрнутые боксы (polygon) при сборке строк', () {
+      const angleDegrees = 8.0;
+      final angle = angleDegrees * math.pi / 180;
+      final cosA = math.cos(angle);
+      final sinA = math.sin(angle);
+      OcrPoint rotate(double dx, double dy) {
+        return OcrPoint(dx * cosA - dy * sinA, dx * sinA + dy * cosA);
+      }
+
+      OcrTextBlock rotatedBlock(
+        String text, {
+        required double originX,
+        required double originY,
+        required double width,
+        double height = 20,
+      }) {
+        final corners = <OcrPoint>[
+          rotate(0, 0),
+          rotate(width, 0),
+          rotate(width, height),
+          rotate(0, height),
+        ];
+        final polygon = corners
+            .map((point) => OcrPoint(point.x + originX, point.y + originY))
+            .toList();
+        var left = polygon.first.x;
+        var top = polygon.first.y;
+        var right = polygon.first.x;
+        var bottom = polygon.first.y;
+        for (final point in polygon.skip(1)) {
+          left = math.min(left, point.x);
+          top = math.min(top, point.y);
+          right = math.max(right, point.x);
+          bottom = math.max(bottom, point.y);
+        }
+        return OcrTextBlock(
+          text: text,
+          left: left,
+          top: top,
+          right: right,
+          bottom: bottom,
+          score: 0.9,
+          polygon: polygon,
+        );
+      }
+
+      final perpX = -sinA;
+      final perpY = cosA;
+      final first = rotatedBlock(
+        'Повёрнутая',
+        originX: 100,
+        originY: 200,
+        width: 120,
+      );
+      final second = rotatedBlock(
+        'строка',
+        originX: 100 + 130 * cosA,
+        originY: 200 + 130 * sinA,
+        width: 80,
+      );
+      final third = rotatedBlock(
+        'Вторая строка',
+        originX: 100 + 35 * perpX,
+        originY: 200 + 35 * perpY,
+        width: 140,
+      );
+      final page = _page(<OcrTextBlock>[third, second, first]);
+
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singleLine),
+        'Повёрнутая строка\nВторая строка',
       );
     });
   });

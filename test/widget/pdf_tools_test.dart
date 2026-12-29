@@ -148,6 +148,18 @@ Future<void> _clearSnack(WidgetTester tester) async {
 
 Future<void> _tapTool(WidgetTester tester, String title) async {
   final finder = find.text(title);
+  if (finder.evaluate().isEmpty) {
+    final sidebar = find.byType(ListView).first;
+    final scrollable = find
+        .descendant(of: sidebar, matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(scrollable).position;
+    position.jumpTo(position.minScrollExtent);
+    await tester.pumpAndSettle();
+    if (finder.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(finder, 120, scrollable: scrollable);
+    }
+  }
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
   await tester.tap(finder);
@@ -734,6 +746,143 @@ void main() {
       await h.dispose(tester);
     },
   );
+
+  testWidgets('метаданные, экспорт страниц в изображения и flatten', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(1400, 1200));
+    final h = (await tester.runAsync(() => _PdfHarness.create()))!;
+    final source = (await tester.runAsync(() => h.file('doc.pdf')))!;
+    await tester.pumpWidget(
+      h.app(
+        PdfToolsScreen(
+          initialFiles: <String>[source.path],
+          initialOutputDir: h.outputDir.path,
+          initialMode: PdfToolMode.metadata,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Метаданные: без полей и флагов запуск блокируется.
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-metadata')));
+    await _pumpAsync(tester, rounds: 3);
+    expect(
+      find.textContaining('Укажите хотя бы одно поле метаданных'),
+      findsOneWidget,
+    );
+    expect(await tester.runAsync(() => h.db.recentJobs()), isEmpty);
+    await _clearSnack(tester);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-metadata-title')),
+      'Договор',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-metadata-author')),
+      'Иванов',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-metadata-keywords')),
+      'акт, 2026',
+    );
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-metadata')));
+    var jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) => items.length == 1 && items.single.status == JobStatus.done,
+    );
+    expect(jobs.single.kind, 'pdf.metadata');
+    expect(_outputs(jobs.single).single.endsWith('_metadata.pdf'), isTrue);
+    final updateCall = h.engine.calls.lastWhere(
+      (call) => call['operation'] == 'updateMetadata',
+    );
+    expect(updateCall['fields'], <String, String>{
+      'title': 'Договор',
+      'author': 'Иванов',
+      'keywords': 'акт, 2026',
+    });
+    expect(updateCall['stripAll'], isFalse);
+    expect(updateCall['removeAttachments'], isFalse);
+    await _clearSnack(tester);
+
+    // PDF → изображения: страницы, DPI, качество и формат.
+    await _tapTool(tester, 'PDF → изображения');
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-to-images-pages')),
+      '1-2',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-to-images-dpi')),
+      '120',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('pdf-to-images-quality')),
+      '80',
+    );
+    await tester.tap(find.text('PNG'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('JPEG').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('В оттенки серого'));
+    await tester.pumpAndSettle();
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-to-images')));
+    jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) =>
+          items.length == 2 &&
+          items.where((job) => job.status == JobStatus.done).length == 2,
+    );
+    expect(jobs.first.kind, 'pdf.toImages');
+    expect(_outputs(jobs.first), hasLength(2));
+    final imageCall = h.engine.calls.lastWhere(
+      (call) => call['operation'] == 'renderPage',
+    );
+    expect(imageCall['dpi'], 120);
+    final imageInput = jsonDecode(jobs.first.inputJson) as Map<String, dynamic>;
+    expect(imageInput['pages'], '1-2');
+    expect(imageInput['format'], 'jpg');
+    expect(imageInput['quality'], 80);
+    expect(imageInput['grayscale'], isTrue);
+    await _clearSnack(tester);
+
+    // Flatten: без действий — ошибка валидации.
+    await _tapTool(tester, 'Объединить аннотации и формы');
+    await _tapAsync(tester, find.text('Объединить аннотации с содержимым'));
+    await _tapAsync(tester, find.text('Объединить поля форм (AcroForm)'));
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-flatten')));
+    await _pumpAsync(tester, rounds: 3);
+    expect(
+      find.textContaining('Выберите хотя бы одно действие'),
+      findsOneWidget,
+    );
+    expect(await tester.runAsync(() => h.db.recentJobs()), hasLength(2));
+    await _clearSnack(tester);
+
+    await _tapAsync(
+      tester,
+      find.text('Удалить обычные аннотации (не объединять)'),
+    );
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-flatten')));
+    jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) =>
+          items.length == 3 &&
+          items.where((job) => job.status == JobStatus.done).length == 3,
+    );
+    expect(jobs.first.kind, 'pdf.flatten');
+    expect(_outputs(jobs.first).single.endsWith('_flattened.pdf'), isTrue);
+    final flattenCall = h.engine.calls.lastWhere(
+      (call) => call['operation'] == 'flatten',
+    );
+    expect(flattenCall['annotations'], isFalse);
+    expect(flattenCall['forms'], isFalse);
+    expect(flattenCall['removeAnnotations'], isTrue);
+    await _clearSnack(tester);
+    await h.dispose(tester);
+  });
 
   testWidgets('карточки реквизитов: добавление, редактирование и удаление', (
     tester,

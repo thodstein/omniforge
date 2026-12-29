@@ -239,6 +239,10 @@ abstract final class PipelineCatalog {
         _ocrPreprocessParam,
         _ocrExtractRequisitesParam,
         _ocrIndexParam,
+        _ocrLayoutParam,
+        _ocrIgnoreTopParam,
+        _ocrIgnoreBottomParam,
+        _ocrIgnoreRegionsParam,
         _pdfSourcePasswordParam,
       ],
     ),
@@ -261,6 +265,10 @@ abstract final class PipelineCatalog {
         _ocrPreprocessParam,
         _ocrExtractRequisitesParam,
         _ocrIndexParam,
+        _ocrLayoutParam,
+        _ocrIgnoreTopParam,
+        _ocrIgnoreBottomParam,
+        _ocrIgnoreRegionsParam,
         _pdfSourcePasswordParam,
       ],
     ),
@@ -279,6 +287,10 @@ abstract final class PipelineCatalog {
         _ocrTimeoutParam,
         _ocrDpiParam,
         _ocrPreprocessParam,
+        _ocrLayoutParam,
+        _ocrIgnoreTopParam,
+        _ocrIgnoreBottomParam,
+        _ocrIgnoreRegionsParam,
         _pdfSourcePasswordParam,
       ],
     ),
@@ -298,6 +310,10 @@ abstract final class PipelineCatalog {
         _ocrTimeoutParam,
         _ocrDpiParam,
         _ocrPreprocessParam,
+        _ocrLayoutParam,
+        _ocrIgnoreTopParam,
+        _ocrIgnoreBottomParam,
+        _ocrIgnoreRegionsParam,
         _pdfSourcePasswordParam,
       ],
     ),
@@ -309,7 +325,9 @@ abstract final class PipelineCatalog {
       title: 'Конвертировать файл',
       description:
           'Конвертация по матрице ConversionRegistry: документы, книги, '
-          'таблицы, медиа, письма, контакты.',
+          'таблицы, изображения, медиа, письма, контакты. Для изображений '
+          'доступны качество, размер и очистка метаданных; для медиа — '
+          'кодеки, CRF, пресет, масштаб, копирование потоков и Fast Start.',
       jobKind: 'convert.file',
       multiOutput: true,
       params: <PipelineParamSpec>[
@@ -332,6 +350,125 @@ abstract final class PipelineCatalog {
           label: 'Извлекать вложения писем',
           kind: PipelineParamKind.boolean,
           defaultValue: true,
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество изображения (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+          description: 'Для конвертации изображений в JPEG/WebP.',
+        ),
+        PipelineParamSpec(
+          key: 'maxWidth',
+          label: 'Максимальная ширина изображения, px',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100000,
+        ),
+        PipelineParamSpec(
+          key: 'maxHeight',
+          label: 'Максимальная высота изображения, px',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100000,
+        ),
+        PipelineParamSpec(
+          key: 'stripMetadata',
+          label: 'Удалить метаданные изображения',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'grayscale',
+          label: 'Изображение в оттенки серого',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'autoOrient',
+          label: 'Автоповорот изображения по EXIF',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        PipelineParamSpec(
+          key: 'videoCodec',
+          label: 'Видеокодек',
+          kind: PipelineParamKind.string,
+          description: 'h264, h265, av1, svtav1, vp9, vp8, h266 (libvvenc); пусто — по формату.',
+        ),
+        PipelineParamSpec(
+          key: 'audioCodec',
+          label: 'Аудиокодек',
+          kind: PipelineParamKind.string,
+          description: 'aac, mp3, vorbis, opus, flac, pcm_s16le, wav; пусто — по формату.',
+        ),
+        PipelineParamSpec(
+          key: 'crf',
+          label: 'Качество видео (CRF, 0–63)',
+          kind: PipelineParamKind.integer,
+          min: 0,
+          max: 63,
+          description: 'Меньше — лучше качество; 0..51 для H.264/H.265.',
+        ),
+        PipelineParamSpec(
+          key: 'preset',
+          label: 'Пресет кодирования',
+          kind: PipelineParamKind.string,
+          description:
+              'ultrafast…placebo для H.264/H.265; faster…slower для H.266/VVC.',
+        ),
+        PipelineParamSpec(
+          key: 'width',
+          label: 'Ширина видео, px',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 16384,
+        ),
+        PipelineParamSpec(
+          key: 'height',
+          label: 'Высота видео, px',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 16384,
+        ),
+        PipelineParamSpec(
+          key: 'audioBitrateKbps',
+          label: 'Битрейт аудио, кбит/с',
+          kind: PipelineParamKind.integer,
+          min: 5,
+          max: 512,
+          description: '8–512; для AMR — 5–13.',
+        ),
+        PipelineParamSpec(
+          key: 'copyVideo',
+          label: 'Копировать видео без пережатия',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'copyAudio',
+          label: 'Копировать аудио без пережатия',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'fastStart',
+          label: 'Fast Start (индекс MP4 в начало)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        PipelineParamSpec(
+          key: 'startSeconds',
+          label: 'Начало фрагмента, с',
+          kind: PipelineParamKind.number,
+          min: 0,
+        ),
+        PipelineParamSpec(
+          key: 'durationSeconds',
+          label: 'Длительность фрагмента, с',
+          kind: PipelineParamKind.number,
+          min: 0.001,
         ),
       ],
     ),
@@ -573,6 +710,164 @@ abstract final class PipelineCatalog {
       description: 'Удаляет EXIF/IPTC/XMP (включая GPS-координаты).',
       jobKind: 'image.stripMetadata',
     ),
+    PipelineOperationSpec(
+      id: 'image.split',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Разрезать изображение на сетку',
+      description:
+          'Делит изображение на rows × columns фрагментов; доли строк и '
+          'колонок можно задать через / или запятую.',
+      jobKind: 'image.split',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'rows',
+          label: 'Строк (1–20)',
+          kind: PipelineParamKind.integer,
+          required: true,
+          min: 1,
+          max: 20,
+        ),
+        PipelineParamSpec(
+          key: 'columns',
+          label: 'Колонок (1–20)',
+          kind: PipelineParamKind.integer,
+          required: true,
+          min: 1,
+          max: 20,
+        ),
+        PipelineParamSpec(
+          key: 'rowPercentages',
+          label: 'Доли строк, %',
+          kind: PipelineParamKind.string,
+          description:
+              'Через /, ; или запятую (например: 30/70). Пусто — поровну.',
+        ),
+        PipelineParamSpec(
+          key: 'columnPercentages',
+          label: 'Доли колонок, %',
+          kind: PipelineParamKind.string,
+          description: 'Через /, ; или запятую; пусто — поровну.',
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат фрагментов',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+          description: 'Для JPEG/WebP; по умолчанию 90.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.adjust',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Коррекция и фильтры изображения',
+      description:
+          'Применяет фильтр (оттенки серого, сепия, размытие, пикселизация, '
+          'контуры и др.) и/или ручные поправки яркости, контраста, '
+          'насыщенности, гаммы, экспозиции и оттенка.',
+      jobKind: 'image.adjust',
+      validator: _validateImageAdjust,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'preset',
+          label: 'Фильтр',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'none',
+          options: <PipelineParamOption>[
+            PipelineParamOption('none', 'Без фильтра'),
+            PipelineParamOption('grayscale', 'Оттенки серого'),
+            PipelineParamOption('invert', 'Инверсия'),
+            PipelineParamOption('sepia', 'Сепия'),
+            PipelineParamOption('blur', 'Размытие'),
+            PipelineParamOption('pixelate', 'Пикселизация'),
+            PipelineParamOption('vignette', 'Виньетка'),
+            PipelineParamOption('solarize', 'Соляризация'),
+            PipelineParamOption('threshold', 'Порог (ч/б)'),
+            PipelineParamOption('sketch', 'Набросок'),
+            PipelineParamOption('sobel', 'Собель'),
+            PipelineParamOption('emboss', 'Рельеф'),
+            PipelineParamOption('auto', 'Автоконтраст'),
+            PipelineParamOption('normalize', 'Нормализация'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'brightness',
+          label: 'Яркость (−100…100)',
+          kind: PipelineParamKind.number,
+          min: -100,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'contrast',
+          label: 'Контраст (−100…100)',
+          kind: PipelineParamKind.number,
+          min: -100,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'saturation',
+          label: 'Насыщенность (0…2)',
+          kind: PipelineParamKind.number,
+          min: 0,
+          max: 2,
+        ),
+        PipelineParamSpec(
+          key: 'gamma',
+          label: 'Гамма (0.1…5)',
+          kind: PipelineParamKind.number,
+          min: 0.1,
+          max: 5,
+        ),
+        PipelineParamSpec(
+          key: 'exposure',
+          label: 'Экспозиция (0…2)',
+          kind: PipelineParamKind.number,
+          min: 0,
+          max: 2,
+        ),
+        PipelineParamSpec(
+          key: 'hue',
+          label: 'Оттенок (−180…180)',
+          kind: PipelineParamKind.number,
+          min: -180,
+          max: 180,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+          description: 'Для JPEG/WebP; по умолчанию 90.',
+        ),
+      ],
+    ),
 
     /* ---------------------------------------------------------------- PDF */
     PipelineOperationSpec(
@@ -731,6 +1026,167 @@ abstract final class PipelineCatalog {
       description: 'Готовит PDF к быстрому веб-просмотру (Fast Web View).',
       jobKind: 'pdf.linearize',
       params: <PipelineParamSpec>[_pdfSourcePasswordParam],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.metadata',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Метаданные PDF',
+      description:
+          'Читает или изменяет свойства документа (Info + XMP): заголовок, '
+          'автор, тема, ключевые слова, создатель, даты; умеет полностью '
+          'очищать метаданные и удалять вложенные файлы.',
+      jobKind: 'pdf.metadata',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'title',
+          label: 'Заголовок',
+          kind: PipelineParamKind.string,
+          description: 'Не указано — не менять; пустая строка — очистить.',
+        ),
+        PipelineParamSpec(
+          key: 'author',
+          label: 'Автор',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'subject',
+          label: 'Тема',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'keywords',
+          label: 'Ключевые слова',
+          kind: PipelineParamKind.string,
+          description: 'Через запятую или список в JSON-массиве.',
+        ),
+        PipelineParamSpec(
+          key: 'creator',
+          label: 'Создатель (программа)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'producer',
+          label: 'Производитель (PDF)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'creationDate',
+          label: 'Дата создания (PDF-строка)',
+          kind: PipelineParamKind.string,
+          description: 'Например: D:20261229120000+03\'00\'.',
+        ),
+        PipelineParamSpec(
+          key: 'modDate',
+          label: 'Дата изменения (PDF-строка)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'stripAll',
+          label: 'Очистить все метаданные (Info + XMP)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'removeAttachments',
+          label: 'Удалить вложенные файлы',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'readOnly',
+          label: 'Только прочитать (без создания файла)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+          description:
+              'Метаданные попадут в metrics задания (metadata, has_xmp, '
+              'keyword_list), результат-файл не создаётся.',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.toImages',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'PDF → изображения (PNG/JPG)',
+      description:
+          'Рендерит выбранные страницы PDF в PNG или JPEG с настройкой DPI, '
+          'качества и оттенков серого; исходные файлы не изменяются.',
+      jobKind: 'pdf.toImages',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'pages',
+          label: 'Страницы',
+          kind: PipelineParamKind.string,
+          defaultValue: 'all',
+          description: 'Диапазоны через запятую: 1-3,5; all или пусто — все.',
+        ),
+        PipelineParamSpec(
+          key: 'dpi',
+          label: 'DPI',
+          kind: PipelineParamKind.integer,
+          defaultValue: 150,
+          min: 72,
+          max: 600,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат изображений',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'png',
+          options: <PipelineParamOption>[
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('jpg', 'JPEG'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество JPEG (1–100)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 85,
+          min: 1,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'grayscale',
+          label: 'В оттенки серого',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.flatten',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Объединить аннотации и формы PDF',
+      description:
+          'Впечатывает аннотации и/или поля AcroForm в содержимое страниц '
+          'или удаляет обычные аннотации; результат — PDF без редактируемых '
+          'пометок (*_flattened.pdf).',
+      jobKind: 'pdf.flatten',
+      validator: _validatePdfFlatten,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'annotations',
+          label: 'Объединить аннотации с содержимым',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        PipelineParamSpec(
+          key: 'forms',
+          label: 'Объединить поля форм (AcroForm)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        PipelineParamSpec(
+          key: 'removeAnnotations',
+          label: 'Удалить обычные аннотации (не объединять)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        _pdfSourcePasswordParam,
+      ],
     ),
 
     /* ------------------------------------------------------------ archive */
@@ -1367,6 +1823,52 @@ const PipelineParamSpec _ocrIndexParam = PipelineParamSpec(
   defaultValue: true,
 );
 
+const PipelineParamSpec _ocrLayoutParam = PipelineParamSpec(
+  key: 'layout',
+  label: 'Раскладка текста',
+  kind: PipelineParamKind.enumeration,
+  defaultValue: 'auto',
+  description: 'Порядок склейки строк и колонок (как в Umi-OCR: single/multi).',
+  options: <PipelineParamOption>[
+    PipelineParamOption('auto', 'Авто (как раньше)'),
+    PipelineParamOption('none', 'Без обработки'),
+    PipelineParamOption('multi_para', 'Несколько колонок: абзацы'),
+    PipelineParamOption('multi_line', 'Несколько колонок: строки'),
+    PipelineParamOption('multi_none', 'Несколько колонок: без переносов'),
+    PipelineParamOption('single_para', 'Одна колонка: абзацы'),
+    PipelineParamOption('single_line', 'Одна колонка: строки'),
+    PipelineParamOption('single_none', 'Одна колонка: без переносов'),
+    PipelineParamOption('single_code', 'Код (сохранять отступы)'),
+  ],
+);
+
+const PipelineParamSpec _ocrIgnoreTopParam = PipelineParamSpec(
+  key: 'ignoreTopPercent',
+  label: 'Игнорировать верхнюю полосу, %',
+  kind: PipelineParamKind.integer,
+  defaultValue: 0,
+  min: 0,
+  max: 40,
+);
+
+const PipelineParamSpec _ocrIgnoreBottomParam = PipelineParamSpec(
+  key: 'ignoreBottomPercent',
+  label: 'Игнорировать нижнюю полосу, %',
+  kind: PipelineParamKind.integer,
+  defaultValue: 0,
+  min: 0,
+  max: 40,
+);
+
+const PipelineParamSpec _ocrIgnoreRegionsParam = PipelineParamSpec(
+  key: 'ignoreRegions',
+  label: 'Игнорируемые области (JSON)',
+  kind: PipelineParamKind.multiline,
+  description:
+      'Список прямоугольников [[x0, y0, x1, y1], ...] в долях 0…1 от '
+      'размера страницы, например: [[0, 0, 1, 0.12]].',
+);
+
 const PipelineParamSpec _pdfSourcePasswordParam = PipelineParamSpec(
   key: 'password',
   label: 'Пароль PDF',
@@ -1403,6 +1905,34 @@ const List<PipelineParamOption> _imageFormatOptions = <PipelineParamOption>[
 ];
 
 /* ---------------------------------------------------------- валидаторы */
+
+String? _validatePdfFlatten(Map<String, Object?> params) {
+  final annotations = _boolOf(params['annotations']) ?? true;
+  final forms = _boolOf(params['forms']) ?? true;
+  final removeAnnotations = _boolOf(params['removeAnnotations']) ?? false;
+  final flattenAnnotations = annotations && !removeAnnotations;
+  if (!flattenAnnotations && !forms && !removeAnnotations) {
+    return 'Выберите хотя бы одно действие: объединение аннотаций/форм '
+        'или удаление аннотаций.';
+  }
+  return null;
+}
+
+String? _validateImageAdjust(Map<String, Object?> params) {
+  final preset = _stringOf(params['preset']);
+  if (preset != null && preset != 'none') return null;
+  for (final key in const <String>[
+    'brightness',
+    'contrast',
+    'saturation',
+    'gamma',
+    'exposure',
+    'hue',
+  ]) {
+    if (_isPresent(params[key])) return null;
+  }
+  return 'Выберите фильтр или задайте хотя бы один параметр коррекции.';
+}
 
 int? _intOf(Object? raw) {
   if (raw is int) return raw;

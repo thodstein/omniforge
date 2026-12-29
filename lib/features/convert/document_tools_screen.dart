@@ -11,6 +11,7 @@ import '../../core/data/text_encoding.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
+import '../../engines/image/image_engine.dart';
 import '../../engines/media/media_engine.dart';
 import '../../engines/office/office_models.dart';
 import '../../engines/pdf/pdf_engine.dart';
@@ -88,6 +89,7 @@ typedef _Engines = ({
   DocumentConvertEngine djvu,
   MediaEngine media,
   PdfEngine pdf,
+  ImageEngine image,
 });
 
 /// Экран «Документы и данные» (Этап 5): универсальная конвертация по реестру,
@@ -115,6 +117,11 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       TextEditingController();
   final TextEditingController _mailMergeSheetController =
       TextEditingController();
+  final TextEditingController _convertQualityController =
+      TextEditingController();
+  final TextEditingController _convertWidthController = TextEditingController();
+  final TextEditingController _convertHeightController =
+      TextEditingController();
 
   final List<String> _files = <String>[];
   final Set<String> _fileKeys = <String>{};
@@ -124,6 +131,9 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
   String? _outputDir;
 
   String? _convertTarget;
+  bool _convertStripMetadata = false;
+  bool _convertGrayscale = false;
+  bool _convertAutoOrient = true;
   String _mailTarget = 'pdf';
   bool _mailExtractAttachments = true;
   String _commTarget = 'csv';
@@ -147,6 +157,9 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     _renameMetadataController.dispose();
     _mailMergeNameController.dispose();
     _mailMergeSheetController.dispose();
+    _convertQualityController.dispose();
+    _convertWidthController.dispose();
+    _convertHeightController.dispose();
     super.dispose();
   }
 
@@ -314,6 +327,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     djvu: ref.watch(djvuEngineProvider),
     media: ref.watch(mediaEngineProvider),
     pdf: ref.watch(pdfEngineProvider),
+    image: ref.watch(imageEngineProvider),
   );
 
   _Engines _readEngines() => (
@@ -322,13 +336,15 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     djvu: ref.read(djvuEngineProvider),
     media: ref.read(mediaEngineProvider),
     pdf: ref.read(pdfEngineProvider),
+    image: ref.read(imageEngineProvider),
   );
 
   bool _converterAvailable(
     String converterId,
     String targetFormat,
-    _Engines engines,
-  ) {
+    _Engines engines, {
+    String? inputExtension,
+  }) {
     if (converterId == ConverterIds.libreOffice) {
       return engines.libreOffice.isInstalled &&
           engines.libreOffice.supportsTarget(targetFormat);
@@ -343,6 +359,14 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     }
     if (converterId == ConverterIds.ffmpeg) {
       return engines.media.isInstalled;
+    }
+    if (converterId == ConverterIds.image) {
+      return engines.image.isInstalled &&
+          (inputExtension == null ||
+              engines.image.supportedInputExtensions.contains(
+                inputExtension,
+              )) &&
+          engines.image.canEncode(targetFormat);
     }
     if (converterId == ConverterIds.pdfText) {
       return engines.pdf.isInstalled;
@@ -371,7 +395,12 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       inputExtension,
       targetFormat,
     )) {
-      if (_converterAvailable(route.converterId, targetFormat, engines)) {
+      if (_converterAvailable(
+        route.converterId,
+        targetFormat,
+        engines,
+        inputExtension: inputExtension,
+      )) {
         return route;
       }
     }
@@ -384,6 +413,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       ConverterIds.pandoc,
       ConverterIds.djvuLibre,
       ConverterIds.ffmpeg,
+      ConverterIds.image,
       ConverterIds.book,
       ConverterIds.data,
       ConverterIds.email,
@@ -447,6 +477,56 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     return names.join(', ');
   }
 
+  bool _isImageConvert(String target, _Engines engines) {
+    if (_files.isEmpty) return false;
+    for (final path in _files) {
+      final ext = ConversionRegistry.extensionOfPath(path);
+      final route = _availableRoute(ext, target, engines);
+      if (route == null || route.converterId != ConverterIds.image) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  int? _parseOptionalImageInt(
+    TextEditingController controller,
+    String message, {
+    int? max,
+  }) {
+    final raw = controller.text.trim();
+    if (raw.isEmpty) return null;
+    final value = int.tryParse(raw);
+    if (value == null || value <= 0 || (max != null && value > max)) {
+      throw _ValidationError(message);
+    }
+    return value;
+  }
+
+  Map<String, Object?> _imageConvertInput(AppLocalizations l10n) {
+    final quality = _parseOptionalImageInt(
+      _convertQualityController,
+      l10n.tr('convert.image.invalidQuality'),
+      max: 100,
+    );
+    final width = _parseOptionalImageInt(
+      _convertWidthController,
+      l10n.tr('convert.image.invalidSize'),
+    );
+    final height = _parseOptionalImageInt(
+      _convertHeightController,
+      l10n.tr('convert.image.invalidSize'),
+    );
+    return <String, Object?>{
+      'quality': ?quality,
+      'maxWidth': ?width,
+      'maxHeight': ?height,
+      'stripMetadata': _convertStripMetadata,
+      'grayscale': _convertGrayscale,
+      'autoOrient': _convertAutoOrient,
+    };
+  }
+
   /* ------------------------------------------------------ запросы jobs */
 
   List<JobRequest> _buildRequests(AppLocalizations l10n) {
@@ -483,6 +563,9 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
             );
           }
         }
+        final imageInput = _isImageConvert(target, engines)
+            ? _imageConvertInput(l10n)
+            : const <String, Object?>{};
         return <JobRequest>[
           for (final path in _files)
             JobRequest(
@@ -491,6 +574,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
                 'source': path,
                 'targetFormat': target,
                 'extractAttachments': true,
+                ...imageInput,
                 ..._outputInput(),
               },
             ),
@@ -1127,6 +1211,9 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
                     '${l10n.tr('convert.engineUnavailableHint')}',
               ),
             );
+          } else if (_isImageConvert(activeTarget, engines)) {
+            fields.add(const SizedBox(height: 16));
+            fields.addAll(_buildImageConvertOptions(l10n, theme));
           }
         }
         fields.add(const SizedBox(height: 12));
@@ -1310,6 +1397,73 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       result.add(widgets[i]);
     }
     return result;
+  }
+
+  List<Widget> _buildImageConvertOptions(
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    return <Widget>[
+      Text(l10n.tr('convert.image.section'), style: theme.textTheme.titleSmall),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        children: <Widget>[
+          SizedBox(
+            width: 200,
+            child: _textField(
+              controller: _convertQualityController,
+              label: l10n.tr('convert.image.quality'),
+              enabled: !_processing,
+            ),
+          ),
+          SizedBox(
+            width: 200,
+            child: _textField(
+              controller: _convertWidthController,
+              label: l10n.tr('convert.image.maxWidth'),
+              enabled: !_processing,
+            ),
+          ),
+          SizedBox(
+            width: 200,
+            child: _textField(
+              controller: _convertHeightController,
+              label: l10n.tr('convert.image.maxHeight'),
+              enabled: !_processing,
+            ),
+          ),
+        ],
+      ),
+      SwitchListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: Text(l10n.tr('convert.image.stripMetadata')),
+        value: _convertStripMetadata,
+        onChanged: _processing
+            ? null
+            : (value) => setState(() => _convertStripMetadata = value),
+      ),
+      SwitchListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: Text(l10n.tr('convert.image.grayscale')),
+        value: _convertGrayscale,
+        onChanged: _processing
+            ? null
+            : (value) => setState(() => _convertGrayscale = value),
+      ),
+      SwitchListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: Text(l10n.tr('convert.image.autoOrient')),
+        value: _convertAutoOrient,
+        onChanged: _processing
+            ? null
+            : (value) => setState(() => _convertAutoOrient = value),
+      ),
+    ];
   }
 
   Widget _buildRunButton(AppLocalizations l10n, bool canRun, String label) {

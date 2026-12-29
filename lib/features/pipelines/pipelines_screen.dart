@@ -150,6 +150,54 @@ class _PipelinesScreenState extends ConsumerState<PipelinesScreen> {
     }
   }
 
+  Future<void> _duplicatePipeline(Pipeline pipeline) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final database = await ref.read(databaseProvider.future);
+      final existing = await database.listPipelines();
+      final usedIds = <String>{for (final item in existing) item.id};
+      final usedNames = <String>{for (final item in existing) item.name};
+      var id = '${pipeline.id}-copy';
+      var idSuffix = 2;
+      while (usedIds.contains(id)) {
+        id = '${pipeline.id}-copy-$idSuffix';
+        idSuffix++;
+      }
+      var name = '${pipeline.name} (копия)';
+      var nameSuffix = 2;
+      while (usedNames.contains(name)) {
+        name = '${pipeline.name} (копия $nameSuffix)';
+        nameSuffix++;
+      }
+      await database.savePipeline(
+        id: id,
+        name: name,
+        description: pipeline.description,
+        graphJson: pipeline.graphJson,
+      );
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showSnack(
+        context.tr(
+          'pipelines.duplicated',
+          params: <String, String>{'name': name},
+        ),
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showSnack(
+        context.tr(
+          'pipelines.saveError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
   Future<void> _toggleFavorite(Pipeline pipeline) async {
     try {
       final database = await ref.read(databaseProvider.future);
@@ -356,6 +404,7 @@ class _PipelinesScreenState extends ConsumerState<PipelinesScreen> {
                           onFavorite: () => _toggleFavorite(pipeline),
                           onRun: () => _runPipeline(pipeline),
                           onEdit: () => _openEditor(pipeline: pipeline),
+                          onDuplicate: () => _duplicatePipeline(pipeline),
                           onDelete: () => _deletePipeline(pipeline),
                         ),
                       ),
@@ -417,6 +466,7 @@ class _PipelineTile extends StatelessWidget {
     required this.onFavorite,
     required this.onRun,
     required this.onEdit,
+    required this.onDuplicate,
     required this.onDelete,
   });
 
@@ -425,6 +475,7 @@ class _PipelineTile extends StatelessWidget {
   final VoidCallback onFavorite;
   final VoidCallback onRun;
   final VoidCallback onEdit;
+  final VoidCallback onDuplicate;
   final VoidCallback onDelete;
 
   @override
@@ -501,6 +552,11 @@ class _PipelineTile extends StatelessWidget {
                   onPressed: busy ? null : onEdit,
                   icon: const Icon(Icons.edit_outlined),
                   label: Text(l10n.tr('pipelines.edit')),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onDuplicate,
+                  icon: const Icon(Icons.copy_all_outlined),
+                  label: Text(l10n.tr('pipelines.duplicate')),
                 ),
                 TextButton.icon(
                   onPressed: busy ? null : onDelete,

@@ -49,12 +49,17 @@ class FakePdfEngine implements PdfEngine {
         fontSize: 10,
       ),
     ],
+    this.metadata = const PdfMetadata(title: 'Тестовый PDF'),
   });
 
   bool installed;
   int pageCount;
   List<PdfFormField> formFieldsResult;
   List<PdfTextLine> structuredLines;
+  PdfMetadata metadata;
+
+  /// Если задано, [renderPage] пишет эти PNG-байты вместо стандартной картинки.
+  Uint8List? renderPngBytes;
   List<PdfOutlineItem> outlineItems = const <PdfOutlineItem>[];
   final List<Map<String, Object?>> calls = <Map<String, Object?>>[];
 
@@ -119,7 +124,7 @@ class FakePdfEngine implements PdfEngine {
     return PdfInfo(
       pageCount: pageCount,
       encrypted: false,
-      metadata: const <String, String>{'title': 'Тестовый PDF'},
+      metadata: metadata.toMap(),
       fileSize: await file.length(),
       version: '1.7',
     );
@@ -158,7 +163,7 @@ class FakePdfEngine implements PdfEngine {
       'dpi': dpi,
     });
     await targetPng.parent.create(recursive: true);
-    await targetPng.writeAsBytes(_thumbPng, flush: true);
+    await targetPng.writeAsBytes(renderPngBytes ?? _thumbPng, flush: true);
     return targetPng;
   }
 
@@ -371,6 +376,80 @@ class FakePdfEngine implements PdfEngine {
   }) async {
     _record('sanitizeMetadata', <String, Object?>{'source': source.path});
     return _writePdf('sanitizeMetadata', target, null);
+  }
+
+  @override
+  Future<PdfMetadata> readMetadata(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    _record('readMetadata', <String, Object?>{
+      'path': source.path,
+      'password': password,
+    });
+    return metadata;
+  }
+
+  @override
+  Future<File> updateMetadata(
+    File source,
+    File target, {
+    required PdfMetadataUpdate update,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    _record('updateMetadata', <String, Object?>{
+      'source': source.path,
+      'fields': Map<String, String>.of(update.changedFields),
+      'stripAll': update.stripAll,
+      'removeAttachments': update.removeAttachments,
+      'password': password,
+    });
+    onProgress?.call(0.4, 'Обновление Info и XMP');
+    final base = update.stripAll
+        ? <String, String>{}
+        : Map<String, String>.of(metadata.toMap());
+    for (final entry in update.changedFields.entries) {
+      final value = entry.value.trim();
+      if (value.isEmpty) {
+        base.remove(entry.key);
+      } else {
+        base[entry.key] = value;
+      }
+    }
+    metadata = PdfMetadata.fromMap(
+      base,
+      hasXmp: update.touchesMetadata ? base.isNotEmpty : metadata.hasXmp,
+    );
+    await _writePdf('updateMetadata', target, null);
+    onProgress?.call(1.0, 'Готово');
+    return target;
+  }
+
+  @override
+  Future<File> flatten(
+    File source,
+    File target, {
+    bool annotations = true,
+    bool forms = true,
+    bool removeAnnotations = false,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    _record('flatten', <String, Object?>{
+      'source': source.path,
+      'annotations': annotations,
+      'forms': forms,
+      'removeAnnotations': removeAnnotations,
+      'password': password,
+    });
+    onProgress?.call(0.5, 'Объединение аннотаций/форм');
+    await _writePdf('flatten', target, null);
+    onProgress?.call(1.0, 'Готово');
+    return target;
   }
 
   @override

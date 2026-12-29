@@ -211,4 +211,119 @@ void main() {
       '| 1 | 2 |',
     );
   });
+
+  test('Markdown: режим multi_para сохраняет колонки, заголовок и список', () {
+    final page = OcrPageResult(
+      width: 1000,
+      height: 1400,
+      blocks: <OcrTextBlock>[
+        _block('Заголовок отчёта', 40, 20, 320, 60),
+        _block('Левый абзац первая строка,', 40, 100, 430, 120),
+        _block('продолжение слева.', 40, 122, 300, 142),
+        _block('• Первый пункт', 40, 160, 300, 180),
+        _block('• Второй пункт', 40, 182, 300, 202),
+        _block('Правый абзац первая строка,', 560, 100, 800, 120),
+        _block('продолжение справа.', 560, 122, 760, 142),
+      ],
+    );
+    final table = ExtractedTable(
+      pageIndex: 0,
+      rows: <List<String>>[
+        <String>['A', 'B'],
+        <String>['1', '2'],
+      ],
+      confidence: 0.9,
+    );
+    final markdown = MarkdownWriter.fromOcrDocument(
+      _doc(<OcrPageResult>[page]),
+      mode: OcrTextLayoutMode.multiPara,
+      tables: <ExtractedTable>[table],
+    );
+    expect(
+      markdown,
+      '# Заголовок отчёта\n\n'
+      'Левый абзац первая строка, продолжение слева.\n\n'
+      '- Первый пункт\n'
+      '- Второй пункт\n\n'
+      'Правый абзац первая строка, продолжение справа.\n\n'
+      '| A | B |\n'
+      '| --- | --- |\n'
+      '| 1 | 2 |',
+    );
+    expect(
+      MarkdownExport.fromOcrDocument(
+        _doc(<OcrPageResult>[page]),
+        mode: OcrTextLayoutMode.multiPara,
+        tables: <ExtractedTable>[table],
+      ),
+      markdown,
+    );
+  });
+
+  test('Markdown: режимы строк и none не склеивают абзацы', () {
+    final page = OcrPageResult(
+      width: 800,
+      height: 600,
+      blocks: <OcrTextBlock>[
+        _block('Первая строка.', 40, 40, 220, 56),
+        _block('Вторая строка.', 40, 60, 220, 76),
+      ],
+    );
+    final doc = _doc(<OcrPageResult>[page]);
+    expect(
+      MarkdownWriter.fromOcrDocument(doc, mode: OcrTextLayoutMode.singleLine),
+      'Первая строка.\n\nВторая строка.',
+    );
+    expect(
+      MarkdownWriter.fromOcrDocument(doc, mode: OcrTextLayoutMode.none),
+      'Первая строка.\n\nВторая строка.',
+    );
+
+    final columns = OcrPageResult(
+      width: 800,
+      height: 600,
+      blocks: <OcrTextBlock>[
+        _block('Левая строка.', 40, 40, 220, 56),
+        _block('Правая строка.', 520, 40, 700, 56),
+      ],
+    );
+    expect(
+      MarkdownWriter.fromOcrDocument(
+        _doc(<OcrPageResult>[columns]),
+        mode: OcrTextLayoutMode.multiLine,
+      ),
+      'Левая строка.\n\nПравая строка.',
+    );
+    expect(
+      MarkdownWriter.fromOcrDocument(
+        _doc(<OcrPageResult>[page]),
+        layout: const TextLayoutEngine(),
+      ),
+      'Первая строка. Вторая строка.',
+    );
+  });
+
+  test('Markdown: режим single_code выводит блок кода с отступами', () {
+    final page = OcrPageResult(
+      width: 800,
+      height: 600,
+      blocks: <OcrTextBlock>[
+        _block('void main() {', 40, 40, 180, 60),
+        _block("print('hi');", 80, 64, 180, 84),
+        _block('}', 40, 88, 60, 108),
+      ],
+    );
+    final markdown = MarkdownWriter.fromOcrDocument(
+      _doc(<OcrPageResult>[page]),
+      mode: OcrTextLayoutMode.singleCode,
+    );
+    expect(
+      markdown,
+      '```\n'
+      'void main() {\n'
+      "  print('hi');\n"
+      '}\n'
+      '```',
+    );
+  });
 }

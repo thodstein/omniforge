@@ -102,6 +102,18 @@ void main() {
                 },
                 <String, Object?>{'title': 'Глава 2', 'pageIndex': null},
               ]);
+            case 'readMetadata':
+              expect(args['password'], 'secret');
+              return <String, Object?>{
+                'metadata': <String, Object?>{
+                  'title': 'Договор',
+                  'author': 'Иван Петров',
+                  'keywords': 'альфа, бета',
+                  'creationDate': 'D:20260101000000Z',
+                  'empty': ' ',
+                },
+                'hasXmp': true,
+              };
             case 'merge':
             case 'extractPages':
             case 'applyPagePlan':
@@ -113,6 +125,8 @@ void main() {
             case 'linearize':
             case 'repair':
             case 'fillForm':
+            case 'updateMetadata':
+            case 'flattenPdf':
               final target = File(args['target']! as String);
               await target.writeAsBytes(utf8.encode('%PDF-1.7 mock'));
               return target.path;
@@ -493,6 +507,96 @@ void main() {
       throwsA(isA<EngineException>()),
     );
   });
+
+  test(
+    'readMetadata, updateMetadata и flatten передают контракт канала',
+    () async {
+      final source = File('${sandbox.path}/meta.pdf')
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7'));
+      final metadata = await engine.readMetadata(source, password: 'secret');
+      expect(metadata.title, 'Договор');
+      expect(metadata.author, 'Иван Петров');
+      expect(metadata.keywords, 'альфа, бета');
+      expect(metadata.keywordList, <String>['альфа', 'бета']);
+      expect(metadata.creationDate, 'D:20260101000000Z');
+      expect(metadata.subject, isNull);
+      expect(metadata.hasXmp, isTrue);
+      final readArgs =
+          calls.lastWhere((c) => c.method == 'readMetadata').arguments as Map;
+      expect(readArgs['path'], source.path);
+      expect(readArgs['password'], 'secret');
+
+      final updated = File('${sandbox.path}/meta_updated.pdf');
+      final progress = <double>[];
+      await engine.updateMetadata(
+        source,
+        updated,
+        update: const PdfMetadataUpdate(
+          title: 'Новый',
+          author: '',
+          keywords: 'раз, два',
+          creator: 'OmniForge',
+          stripAll: true,
+          removeAttachments: true,
+        ),
+        password: 'secret',
+        onProgress: (fraction, stage) => progress.add(fraction),
+      );
+      expect(updated.existsSync(), isTrue);
+      final updateArgs =
+          calls.lastWhere((c) => c.method == 'updateMetadata').arguments as Map;
+      expect(updateArgs['source'], source.path);
+      expect(updateArgs['target'], updated.path);
+      expect(updateArgs['password'], 'secret');
+      expect(updateArgs['stripAll'], isTrue);
+      expect(updateArgs['removeAttachments'], isTrue);
+      expect(updateArgs['fields'], <String, String>{
+        'title': 'Новый',
+        'author': '',
+        'keywords': 'раз, два',
+        'creator': 'OmniForge',
+      });
+      expect(progress, contains(1.0));
+
+      await expectLater(
+        engine.updateMetadata(
+          source,
+          File('${sandbox.path}/meta_noop.pdf'),
+          update: const PdfMetadataUpdate(),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+
+      final flat = File('${sandbox.path}/flat.pdf');
+      await engine.flatten(
+        source,
+        flat,
+        annotations: false,
+        forms: true,
+        removeAnnotations: true,
+        password: 'secret',
+      );
+      expect(flat.existsSync(), isTrue);
+      final flatArgs =
+          calls.lastWhere((c) => c.method == 'flattenPdf').arguments as Map;
+      expect(flatArgs['source'], source.path);
+      expect(flatArgs['target'], flat.path);
+      expect(flatArgs['annotations'], isFalse);
+      expect(flatArgs['forms'], isTrue);
+      expect(flatArgs['removeAnnotations'], isTrue);
+      expect(flatArgs['password'], 'secret');
+
+      await expectLater(
+        engine.flatten(
+          source,
+          File('${sandbox.path}/flat_none.pdf'),
+          annotations: false,
+          forms: false,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    },
+  );
 
   test('не-Android движок недоступен и execute не поддерживается', () async {
     final desktop = AndroidPdfEngine(

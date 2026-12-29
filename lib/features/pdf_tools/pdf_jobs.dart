@@ -72,6 +72,9 @@ void registerPdfJobHandlers(
     'pdf.extract',
     (c) => _extractPdf(c, engine, extractionService),
   );
+  queue.registerHandler('pdf.metadata', (c) => _metadataJob(c, engine));
+  queue.registerHandler('pdf.toImages', (c) => _toImages(c, engine));
+  queue.registerHandler('pdf.flatten', (c) => _flattenJob(c, engine));
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -3074,5 +3077,482 @@ Future<JobOutcome> _extractPdf(
     bytesIn: bytesIn,
     bytesOut: bytesOut,
     metrics: metrics,
+  );
+}
+
+/* ---------------------------------------------------------------- metadata */
+
+/// Читает значение поля метаданных из `fields` (вложенный объект) или
+/// верхнего уровня входа. `null` — поле не задано, пустая строка — очистить.
+String? _readMetadataField(
+  JobRunContext context,
+  Map<String, Object?>? nested,
+  String key,
+) {
+  Object? raw;
+  var present = false;
+  if (nested != null && nested.containsKey(key)) {
+    raw = nested[key];
+    present = true;
+  } else if (context.input.containsKey(key)) {
+    raw = context.input[key];
+    present = true;
+  }
+  if (!present || raw == null) return null;
+  String value;
+  if (key == 'keywords' && raw is List) {
+    value = raw
+        .map((item) => item == null ? '' : '$item'.trim())
+        .where((item) => item.isNotEmpty)
+        .join(', ');
+  } else if (raw is String) {
+    value = raw.trim();
+  } else {
+    throw EngineException(
+      'Поле метаданных «$key» должно быть строкой'
+      '${key == 'keywords' ? ' или списком строк' : ''}.',
+    );
+  }
+  if (value.length > 4096) {
+    throw EngineException(
+      'Значение поля метаданных «$key» слишком длинное '
+      '(максимум 4096 символов).',
+    );
+  }
+  return value;
+}
+
+/// `pdf.metadata`: чтение (`readOnly: true`) и согласованное редактирование
+/// метаданных PDF (Info + XMP), опциональная очистка и удаление вложений.
+///
+/// Вход: `source`, `outputDir?`, `password?`, `readOnly?`, `stripAll?`,
+/// `removeAttachments?`, поля метаданных — на верхнем уровне или во вложенном
+/// объекте `fields`: `title`, `author`, `subject`, `keywords` (строка или
+/// список), `creator`, `producer`, `creationDate`, `modDate`.
+/// Пустая строка (или пустой список) очищает поле; отсутствие поля — не менять.
+///
+/// При `readOnly: true` файл не создаётся: итоговые метаданные возвращаются в
+/// `metrics.metadata` (`has_xmp`, `fields_count`, `keyword_list`). При изменении
+/// результат сохраняется рядом с исходником/в `outputDir` с суффиксом
+/// `_metadata`, исходник не перезаписывается.
+Future<JobOutcome> _metadataJob(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final bytesIn = await source.length();
+  Map<String, Object?>? nested;
+  final rawFields = context.input['fields'];
+  if (rawFields != null) {
+    if (rawFields is! Map) {
+      throw const EngineException(
+        'Поле fields должно быть объектом с полями метаданных PDF.',
+      );
+    }
+    nested = rawFields.map((key, value) => MapEntry('$key', value));
+  }
+  final before = await engine.readMetadata(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final readOnly = context.boolOption('readOnly');
+  if (readOnly) {
+    final fields = before.toMap();
+    context.log(
+      'info',
+      'Метаданные PDF ${p.basename(source.path)}: полей ${fields.length}'
+          '${before.hasXmp ? ', есть XMP' : ''}',
+    );
+    context.progress(1.0, stage: 'Готово');
+    return JobOutcome(
+      outputs: const <String>[],
+      bytesIn: bytesIn,
+      bytesOut: 0,
+      metrics: <String, Object?>{
+        'read_only': true,
+        'metadata': fields,
+        'has_xmp': before.hasXmp,
+        'fields_count': fields.length,
+        'keyword_list': before.keywordList,
+      },
+    );
+  }
+  final update = PdfMetadataUpdate(
+    title: _readMetadataField(context, nested, 'title'),
+    author: _readMetadataField(context, nested, 'author'),
+    subject: _readMetadataField(context, nested, 'subject'),
+    keywords: _readMetadataField(context, nested, 'keywords'),
+    creator: _readMetadataField(context, nested, 'creator'),
+    producer: _readMetadataField(context, nested, 'producer'),
+    creationDate: _readMetadataField(context, nested, 'creationDate'),
+    modDate: _readMetadataField(context, nested, 'modDate'),
+    stripAll: context.boolOption('stripAll'),
+    removeAttachments: context.boolOption('removeAttachments'),
+  );
+  if (!update.hasAnyAction) {
+    throw const EngineException(
+      'Не заданы изменения метаданных PDF: укажите поля (title, author, …), '
+      'stripAll или removeAttachments (для чтения используйте readOnly).',
+    );
+  }
+  final changedKeys = update.changedFields.keys.toList(growable: false);
+  context.log(
+    'info',
+    'Обновление метаданных PDF ${p.basename(source.path)}: '
+        '${update.stripAll ? 'полная очистка Info/XMP' : 'поля: ${changedKeys.join(', ')}'}'
+        '${update.removeAttachments ? ', удаление вложений' : ''}',
+  );
+  context.progress(0.05, stage: 'Обновление метаданных');
+  final staged = _stageFile(context, 'metadata.pdf');
+  await engine.updateMetadata(
+    source,
+    staged,
+    update: update,
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.05 + fraction * 0.82, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  final after = await engine.readMetadata(staged, cancel: context.cancel);
+  final info = await engine.info(staged, cancel: context.cancel);
+  if (info.pageCount <= 0) {
+    throw const EngineException(
+      'После обновления метаданных PDF не содержит страниц.',
+    );
+  }
+  if (update.stripAll && after.toMap().isNotEmpty) {
+    final expectedKeys = update.changedFields.entries
+        .where((entry) => entry.value.trim().isNotEmpty)
+        .map((entry) => entry.key)
+        .toSet();
+    final unexpected = after
+        .toMap()
+        .keys
+        .where((key) => !expectedKeys.contains(key))
+        .toList(growable: false);
+    if (unexpected.isNotEmpty) {
+      context.log(
+        'warn',
+        'После очистки метаданных остались поля: ${unexpected.join(', ')}',
+      );
+    }
+  }
+  context.progress(0.92, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_metadata',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Метаданные сохранены: ${p.basename(committed)} '
+        '(${_fmtBytes(bytesOut)}, полей ${after.toMap().length}'
+        '${after.hasXmp ? ', XMP' : ''})',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'read_only': false,
+      'strip_all': update.stripAll,
+      'remove_attachments': update.removeAttachments,
+      'fields_changed': changedKeys,
+      'changed_count': changedKeys.length,
+      'metadata_before': before.toMap(),
+      'metadata_after': after.toMap(),
+      'has_xmp_before': before.hasXmp,
+      'has_xmp_after': after.hasXmp,
+      'pages': info.pageCount,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* --------------------------------------------------------------- to images */
+
+const int _toImagesMaxPages = 1000;
+const int _toImagesMaxPixels = 80 * 1000 * 1000;
+
+/// `pdf.toImages`: экспорт страниц PDF в PNG/JPG.
+///
+/// Вход: `source`, `outputDir?` (по умолчанию рядом с исходником), `pages?`
+/// (`1-3,5`, по умолчанию все страницы), `dpi?` (72…600, по умолчанию 150),
+/// `format?` (`png`/`jpg`, по умолчанию `png`), `quality?` (JPG 1…100,
+/// по умолчанию 85), `grayscale?`, `password?`.
+///
+/// Имена файлов: `<base>-page-<NNN>.<ext>`, где `NNN` — номер страницы
+/// исходного документа с 1 (дополнен до 3 цифр). Существующие файлы не
+/// перезаписываются (подбирается суффикс `_2`, `_3`, …). PNG без оттенков
+/// серого сохраняется без повторного кодирования (passthrough рендера).
+Future<JobOutcome> _toImages(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final outputDirRaw = context.stringOption('outputDir');
+  if (outputDirRaw != null && FileSystemEntity.isFileSync(outputDirRaw)) {
+    throw EngineException(
+      'Каталог результатов указывает на файл: $outputDirRaw',
+    );
+  }
+  final formatRaw = (context.stringOption('format') ?? 'png').toLowerCase();
+  final String format;
+  final String extension;
+  switch (formatRaw) {
+    case 'png':
+      format = 'png';
+      extension = '.png';
+    case 'jpg' || 'jpeg':
+      format = 'jpg';
+      extension = '.jpg';
+    default:
+      throw EngineException(
+        'Неизвестный формат экспорта «$formatRaw» '
+        '(допустимо png, jpg).',
+      );
+  }
+  final dpi = context.intOption('dpi') ?? 150;
+  if (dpi < 72 || dpi > 600) {
+    throw const EngineException('DPI экспорта страниц: 72…600.');
+  }
+  final quality = context.intOption('quality') ?? 85;
+  if (quality < 1 || quality > 100) {
+    throw const EngineException('Качество JPG: 1…100.');
+  }
+  final grayscale = context.boolOption('grayscale');
+  final geometries = await engine.pageGeometries(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (geometries.isEmpty) {
+    throw const EngineException('В PDF не найдено ни одной страницы.');
+  }
+  final pageCount = geometries.length;
+  final pagesRaw = context.stringOption('pages')?.trim();
+  final List<int> selectedPages;
+  if (pagesRaw == null || pagesRaw.isEmpty || pagesRaw.toLowerCase() == 'all') {
+    selectedPages = <int>[for (var i = 0; i < pageCount; i++) i];
+  } else {
+    final selections = parsePdfPageRanges(pagesRaw, pageCount);
+    final ordered = <int>{};
+    for (final selection in selections) {
+      ordered.addAll(selection.pages);
+    }
+    selectedPages = ordered.toList(growable: false);
+  }
+  if (selectedPages.isEmpty) {
+    throw const EngineException('Не выбрано ни одной страницы для экспорта.');
+  }
+  if (selectedPages.length > _toImagesMaxPages) {
+    throw const EngineException(
+      'Слишком много страниц для экспорта в изображения '
+      '(максимум $_toImagesMaxPages).',
+    );
+  }
+  for (final page in selectedPages) {
+    if (page < 0 || page >= pageCount) {
+      throw EngineException(
+        'Страница ${page + 1} вне диапазона PDF ($pageCount стр.).',
+      );
+    }
+    final geometry = geometries[page];
+    final width = math.max(1, (geometry.width / 72 * dpi).round());
+    final height = math.max(1, (geometry.height / 72 * dpi).round());
+    if (width * height > _toImagesMaxPixels) {
+      throw EngineException(
+        'Страница ${page + 1} при $dpi DPI даёт $width×$height пикселей — '
+        'превышен лимит (${_toImagesMaxPixels ~/ 1000000} МП).',
+      );
+    }
+  }
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_toimages_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  final outputs = <String>[];
+  final pageNumbers = <int>[];
+  var bytesOut = 0;
+  context.log(
+    'info',
+    'Экспорт страниц PDF ${p.basename(source.path)}: '
+        '${selectedPages.length} из $pageCount, DPI $dpi, '
+        'формат ${format.toUpperCase()}'
+        '${grayscale ? ', оттенки серого' : ''}',
+  );
+  for (var index = 0; index < selectedPages.length; index++) {
+    context.cancel.throwIfCancelled();
+    final pageIndex = selectedPages[index];
+    final pageLabel = (pageIndex + 1).toString().padLeft(3, '0');
+    context.progress(
+      0.03 + 0.9 * index / selectedPages.length,
+      stage: 'Страница ${pageIndex + 1} из $pageCount',
+    );
+    final rendered = File(p.join(work.path, 'page_$pageLabel.png'));
+    await engine.renderPage(
+      source,
+      pageIndex,
+      rendered,
+      dpi: dpi,
+      password: password,
+      cancel: context.cancel,
+    );
+    if (!await rendered.exists() || await rendered.length() == 0) {
+      throw EngineException('Не удалось отрисовать страницу ${pageIndex + 1}.');
+    }
+    final File staged;
+    if (format == 'png' && !grayscale) {
+      staged = rendered;
+    } else {
+      final decoded = img.decodeImage(await rendered.readAsBytes());
+      if (decoded == null) {
+        throw EngineException(
+          'Не удалось декодировать изображение страницы ${pageIndex + 1}.',
+        );
+      }
+      var image = decoded;
+      if (grayscale) {
+        image = img.grayscale(image);
+        if (format == 'png' && image.numChannels > 1) {
+          image = image.convert(numChannels: 1);
+        }
+      }
+      final encoded = format == 'png'
+          ? img.encodePng(image)
+          : img.encodeJpg(image, quality: quality);
+      if (encoded.isEmpty) {
+        throw EngineException(
+          'Не удалось закодировать изображение страницы ${pageIndex + 1}.',
+        );
+      }
+      final converted = File(p.join(work.path, 'out_$pageLabel$extension'));
+      await converted.writeAsBytes(encoded, flush: true);
+      staged = converted;
+    }
+    final targetPath = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDirRaw,
+      extension: extension,
+      suffix: '-page-$pageLabel',
+    );
+    final committed = await _commitResult(
+      context,
+      staged: staged,
+      targetPath: targetPath,
+    );
+    outputs.add(committed);
+    pageNumbers.add(pageIndex + 1);
+    bytesOut += await File(committed).length();
+  }
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Экспортировано изображений: ${outputs.length} (${_fmtBytes(bytesOut)}) → '
+        '${outputs.map((path) => p.basename(path)).join(', ')}',
+  );
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: await source.length(),
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'format': format,
+      'extension': extension,
+      'dpi': dpi,
+      'quality': format == 'jpg' ? quality : null,
+      'grayscale': grayscale,
+      'source_pages': pageCount,
+      'pages': outputs.length,
+      'page_numbers': pageNumbers,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* ---------------------------------------------------------------- flatten */
+
+/// `pdf.flatten`: объединение аннотаций и/или полей AcroForm с содержимым
+/// страниц либо удаление аннотаций.
+///
+/// Вход: `source`, `outputDir?`, `password?`, `annotations?` (по умолчанию
+/// true), `forms?` (по умолчанию true), `removeAnnotations?` (по умолчанию
+/// false). Если задан `removeAnnotations`, обычные (не-виджет) аннотации
+/// удаляются вместо объединения; поля формы обрабатываются по `forms`.
+Future<JobOutcome> _flattenJob(JobRunContext context, PdfEngine engine) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final annotations = context.boolOption('annotations', fallback: true);
+  final forms = context.boolOption('forms', fallback: true);
+  final removeAnnotations = context.boolOption('removeAnnotations');
+  final flattenAnnotations = annotations && !removeAnnotations;
+  if (!flattenAnnotations && !forms && !removeAnnotations) {
+    throw const EngineException(
+      'Не выбрано действие: включите объединение аннотаций/форм '
+      'или удаление аннотаций.',
+    );
+  }
+  final beforeInfo = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final bytesIn = await source.length();
+  context.log(
+    'info',
+    'PDF ${p.basename(source.path)}: '
+        '${removeAnnotations ? 'удаление аннотаций' : 'объединение аннотаций: ${flattenAnnotations ? 'да' : 'нет'}'}'
+        ', формы: ${forms ? 'объединить' : 'оставить'}, '
+        'страниц ${beforeInfo.pageCount}',
+  );
+  context.progress(0.05, stage: 'Объединение аннотаций/форм');
+  final staged = _stageFile(context, 'flattened.pdf');
+  await engine.flatten(
+    source,
+    staged,
+    annotations: annotations,
+    forms: forms,
+    removeAnnotations: removeAnnotations,
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.05 + fraction * 0.85, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  final afterInfo = await engine.info(staged, cancel: context.cancel);
+  if (afterInfo.pageCount != beforeInfo.pageCount) {
+    throw EngineException(
+      'Число страниц изменилось после объединения: '
+      '${beforeInfo.pageCount} → ${afterInfo.pageCount}.',
+    );
+  }
+  context.progress(0.92, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_flattened',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Результат сохранён: ${p.basename(committed)} (${_fmtBytes(bytesOut)})',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'annotations': annotations,
+      'annotations_flattened': flattenAnnotations,
+      'remove_annotations': removeAnnotations,
+      'forms': forms,
+      'pages': afterInfo.pageCount,
+      'output_bytes': bytesOut,
+    },
   );
 }

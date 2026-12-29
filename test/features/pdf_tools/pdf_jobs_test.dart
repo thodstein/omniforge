@@ -8,6 +8,7 @@ import 'package:image/image.dart' as img;
 import 'package:omniforge/core/image/image_pdf.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
 import 'package:omniforge/core/pdf/pdf_overlay_builder.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/security/auth_service.dart';
 import 'package:omniforge/core/security/secure_cards_service.dart';
@@ -19,6 +20,8 @@ import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/features/pdf_tools/pdf_jobs.dart';
 import 'package:omniforge/features/pdf_tools/pdf_plan_codec.dart';
 import 'package:path/path.dart' as p;
+
+import '../../support/fake_pdf_engine.dart';
 
 class _NoBiometrics implements BiometricAuthenticator {
   const _NoBiometrics();
@@ -50,6 +53,20 @@ Map<String, Object?> _metrics(Job job) {
   final raw = _result(job)['metrics'];
   if (raw is! Map) return const <String, Object?>{};
   return raw.map((key, value) => MapEntry('$key', value));
+}
+
+class _HugeGeometryPdfEngine extends FakePdfEngine {
+  @override
+  Future<List<PdfPageGeometry>> pageGeometries(
+    File file, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    await super.pageGeometries(file, password: password, cancel: cancel);
+    return const <PdfPageGeometry>[
+      PdfPageGeometry(width: 200000, height: 200000),
+    ];
+  }
 }
 
 void main() {
@@ -1103,4 +1120,661 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     final info = await engine.info(merged);
     expect(info.pageCount, greaterThanOrEqualTo(2));
   }, skip: skipReason);
+
+  test(
+    'pdf.metadata: чтение, изменение Info/XMP, stripAll и вложения',
+    () async {
+      final mushroom = await copyFixture(
+        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
+      );
+      final originalBytes = await mushroom.readAsBytes();
+      final readJob = await runJob('pdf.metadata', <String, Object?>{
+        'source': mushroom.path,
+        'readOnly': true,
+      });
+      expect(_outputs(readJob), isEmpty);
+      final readMetrics = _metrics(readJob);
+      expect(readMetrics['read_only'], isTrue);
+      expect(readMetrics['has_xmp'], isFalse);
+      expect((readMetrics['metadata'] as Map)['creator'], 'TeX');
+
+      final updateJob = await runJob('pdf.metadata', <String, Object?>{
+        'source': mushroom.path,
+        'outputDir': outputDir.path,
+        'title': 'Новый заголовок',
+        'author': 'Иван Петров',
+        'subject': 'Тема',
+        'keywords': <String>['альфа', 'бета'],
+        'creator': 'OmniForge',
+      });
+      final updated = File(_outputs(updateJob).single);
+      expect(p.basename(updated.path), 'mushroom-life_metadata.pdf');
+      expect(await mushroom.readAsBytes(), originalBytes);
+      final updateMetrics = _metrics(updateJob);
+      expect(
+        updateMetrics['metadata_after'],
+        containsPair('title', 'Новый заголовок'),
+      );
+      expect((updateMetrics['metadata_after'] as Map)['author'], 'Иван Петров');
+      expect(updateMetrics['has_xmp_after'], isTrue);
+      expect(updateMetrics['strip_all'], isFalse);
+      final meta = await engine.readMetadata(updated);
+      expect(meta.title, 'Новый заголовок');
+      expect(meta.author, 'Иван Петров');
+      expect(meta.subject, 'Тема');
+      expect(meta.keywords, 'альфа, бета');
+      expect(meta.creator, 'OmniForge');
+      expect(meta.producer, 'pdfTeX-1.40.26');
+      expect(meta.hasXmp, isTrue);
+      expect(await engine.validate(updated), isTrue);
+
+      final stripJob = await runJob('pdf.metadata', <String, Object?>{
+        'source': updated.path,
+        'outputDir': outputDir.path,
+        'stripAll': true,
+        'title': 'Только заголовок',
+      });
+      final stripped = File(_outputs(stripJob).single);
+      final stripMetrics = _metrics(stripJob);
+      expect(stripMetrics['strip_all'], isTrue);
+      expect(stripMetrics['metadata_after'], <String, Object?>{
+        'title': 'Только заголовок',
+      });
+      final strippedMeta = await engine.readMetadata(stripped);
+      expect(strippedMeta.toMap(), <String, String>{
+        'title': 'Только заголовок',
+      });
+      expect(strippedMeta.hasXmp, isTrue);
+
+      final emptyJob = await runJob('pdf.metadata', <String, Object?>{
+        'source': updated.path,
+        'outputDir': outputDir.path,
+        'stripAll': true,
+      });
+      final emptyFile = File(_outputs(emptyJob).single);
+      final emptyMeta = await engine.readMetadata(emptyFile);
+      expect(emptyMeta.toMap(), isEmpty);
+      expect(emptyMeta.hasXmp, isFalse);
+
+      final portfolio = await copyFixture(
+        'donors/Stirling-PDF/frontend/src/editor/core/tests/test-fixtures/viewer-portfolio-sample.pdf',
+        name: 'portfolio.pdf',
+      );
+      final removeAttJob = await runJob('pdf.metadata', <String, Object?>{
+        'source': portfolio.path,
+        'outputDir': outputDir.path,
+        'removeAttachments': true,
+      });
+      final noAtt = File(_outputs(removeAttJob).single);
+      final check = await Process.run(
+        'engines/qpdf.exe',
+        <String>['--json', '--json-key=attachments', noAtt.path],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      expect(check.exitCode, 0, reason: '${check.stdout}\n${check.stderr}');
+      final decoded = jsonDecode(check.stdout as String) as Map;
+      expect((decoded['attachments'] as Map).isEmpty, isTrue);
+
+      final bad = await runJob('pdf.metadata', <String, Object?>{
+        'source': mushroom.path,
+        'keywords': 42,
+      }, expectDone: false);
+      expect(bad.status, JobStatus.failed);
+      expect(bad.error, contains('должно быть строкой'));
+    },
+    skip: skipReason,
+  );
+
+  test(
+    'pdf.toImages: экспорт страниц в PNG/JPG, диапазоны, grayscale и ошибки',
+    () async {
+      final source = await copyFixture(
+        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+      );
+      final originalBytes = await source.readAsBytes();
+      final jpgDir = Directory(p.join(outputDir.path, 'jpg'))
+        ..createSync(recursive: true);
+      final jpgJob = await runJob('pdf.toImages', <String, Object?>{
+        'source': source.path,
+        'outputDir': jpgDir.path,
+        'pages': '1,3',
+        'dpi': 72,
+        'format': 'jpg',
+        'quality': 80,
+        'grayscale': true,
+      });
+      final jpgOutputs = _outputs(jpgJob).map(File.new).toList();
+      expect(jpgOutputs.map((file) => p.basename(file.path)).toList(), <String>[
+        'test-3page-page-001.jpg',
+        'test-3page-page-003.jpg',
+      ]);
+      final jpgMetrics = _metrics(jpgJob);
+      expect(jpgMetrics['pages'], 2);
+      expect(jpgMetrics['page_numbers'], <int>[1, 3]);
+      expect(jpgMetrics['format'], 'jpg');
+      expect(jpgMetrics['quality'], 80);
+      expect(jpgMetrics['grayscale'], isTrue);
+      final geometry = (await engine.pageGeometries(source)).first;
+      final jpgImage = img.decodeJpg(await jpgOutputs.first.readAsBytes());
+      expect(jpgImage, isNotNull);
+      expect(jpgImage!.width, closeTo(geometry.width, 2));
+      expect(jpgImage.height, closeTo(geometry.height, 2));
+      final pixel = jpgImage.getPixel(
+        jpgImage.width ~/ 2,
+        jpgImage.height ~/ 2,
+      );
+      expect(pixel.r, pixel.g);
+      expect(pixel.g, pixel.b);
+
+      final pngDir = Directory(p.join(outputDir.path, 'png'))
+        ..createSync(recursive: true);
+      final pngJob = await runJob('pdf.toImages', <String, Object?>{
+        'source': source.path,
+        'outputDir': pngDir.path,
+        'pages': '2',
+        'dpi': 72,
+        'format': 'png',
+      });
+      final pngFile = File(_outputs(pngJob).single);
+      expect(p.basename(pngFile.path), 'test-3page-page-002.png');
+      final pngImage = img.decodePng(await pngFile.readAsBytes());
+      expect(pngImage, isNotNull);
+      expect(pngImage!.width, closeTo(geometry.width, 2));
+      expect(await source.readAsBytes(), originalBytes);
+
+      final bad = await runJob('pdf.toImages', <String, Object?>{
+        'source': source.path,
+        'outputDir': pngDir.path,
+        'pages': '99',
+      }, expectDone: false);
+      expect(bad.status, JobStatus.failed);
+      expect(bad.error, contains('выходит за пределы'));
+    },
+    skip: skipReason,
+  );
+
+  test('pdf.flatten: объединение формы и удаление аннотаций', () async {
+    final form = await copyFixture(
+      'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
+    );
+    final filled = File(p.join(inputDir.path, 'filled_form.pdf'));
+    await engine.fillForm(form, filled, const <String, String>{
+      'full_name': 'Мария Иванова',
+    }, flatten: false);
+    final formJob = await runJob('pdf.flatten', <String, Object?>{
+      'source': filled.path,
+      'outputDir': outputDir.path,
+      'annotations': false,
+      'forms': true,
+    });
+    final flatForms = File(_outputs(formJob).single);
+    expect(p.basename(flatForms.path), 'filled_form_flattened.pdf');
+    expect(await engine.validate(flatForms), isTrue);
+    expect(await engine.formFields(flatForms), isEmpty);
+    expect(await engine.extractText(flatForms), contains('Мария Иванова'));
+    final metrics = _metrics(formJob);
+    expect(metrics['forms'], isTrue);
+    expect(metrics['annotations_flattened'], isFalse);
+    expect(metrics['pages'], 2);
+
+    final base = await copyFixture(
+      'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+      name: 'ann_src.pdf',
+    );
+    final annotated = File(p.join(inputDir.path, 'annotated.pdf'));
+    final script = File(p.join(sandbox.path, 'annot.js'))
+      ..writeAsStringSync('''
+var doc = new PDFDocument(${jsonEncode(base.path.replaceAll('\\', '/'))});
+var page = doc.loadPage(0);
+var square = page.createAnnotation("Square");
+square.setRect([72, 72, 172, 152]);
+doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplicate,compress=yes");
+''');
+    final mk = await Process.run(
+      'engines/mutool.exe',
+      <String>['run', script.path],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    expect(mk.exitCode, 0, reason: '${mk.stdout}\n${mk.stderr}');
+    final annotJob = await runJob('pdf.flatten', <String, Object?>{
+      'source': annotated.path,
+      'outputDir': outputDir.path,
+      'annotations': true,
+      'forms': false,
+    });
+    final flatAnnots = File(_outputs(annotJob).single);
+    final show = await Process.run(
+      'engines/mutool.exe',
+      <String>['show', flatAnnots.path, 'pages/1/Annots'],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    final annotsText = (show.stdout as String).trim();
+    expect(
+      annotsText == 'null' ||
+          annotsText.replaceAll(RegExp(r'\s+'), '').contains('[]'),
+      isTrue,
+      reason: annotsText,
+    );
+
+    final noop = await runJob('pdf.flatten', <String, Object?>{
+      'source': annotated.path,
+      'outputDir': outputDir.path,
+      'annotations': false,
+      'forms': false,
+    }, expectDone: false);
+    expect(noop.status, JobStatus.failed);
+    expect(noop.error, contains('Не выбрано действие'));
+  }, skip: skipReason);
+
+  group('pdf.metadata / pdf.toImages / pdf.flatten (FakePdfEngine)', () {
+    late Directory fakeSandbox;
+    late Directory fakeInput;
+    late Directory fakeOutput;
+    late TempFileManager fakeTemp;
+    late AppDatabase fakeDb;
+    late JobQueueService fakeQueue;
+    late FakePdfEngine fakeEngine;
+    var fakeCounter = 0;
+
+    Future<Job> runFakeJob(
+      String kind,
+      Map<String, Object?> input, {
+      bool expectDone = true,
+    }) async {
+      final id = await fakeQueue.enqueue(
+        JobRequest(kind: kind, input: input, id: 'fakejob_${fakeCounter++}'),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (true) {
+        final job = await fakeDb.jobById(id);
+        if (job != null && JobStatus.finished.contains(job.status)) {
+          if (expectDone) expect(job.status, JobStatus.done, reason: job.error);
+          return job;
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('Задание $id не завершилось вовремя (${job?.status})');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    setUp(() async {
+      fakeCounter = 0;
+      fakeSandbox = await Directory.systemTemp.createTemp(
+        'omniforge_pdf_jobs_fake_',
+      );
+      fakeInput = Directory(p.join(fakeSandbox.path, 'input'))
+        ..createSync(recursive: true);
+      fakeOutput = Directory(p.join(fakeSandbox.path, 'output'))
+        ..createSync(recursive: true);
+      fakeTemp = TempFileManager(Directory(p.join(fakeSandbox.path, 'temp')));
+      fakeDb = AppDatabase.memory();
+      fakeEngine = FakePdfEngine();
+      fakeQueue = JobQueueService(
+        database: fakeDb,
+        tempFileManager: fakeTemp,
+        maxConcurrent: 1,
+      );
+      registerPdfJobHandlers(fakeQueue, fakeEngine);
+    });
+
+    tearDown(() async {
+      fakeQueue.dispose();
+      await fakeDb.close();
+      if (await fakeSandbox.exists()) await fakeSandbox.delete(recursive: true);
+    });
+
+    test('pdf.metadata: readOnly, поля, очистка, stripAll и ошибки', () async {
+      final source = File(p.join(fakeInput.path, 'doc.pdf'))
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+      fakeEngine.metadata = const PdfMetadata(
+        title: 'Исходный',
+        author: 'Автор',
+        keywords: 'раз, два',
+        hasXmp: true,
+      );
+
+      final readJob = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'readOnly': true,
+      });
+      expect(_outputs(readJob), isEmpty);
+      final readMetrics = _metrics(readJob);
+      expect(readMetrics['read_only'], isTrue);
+      expect(readMetrics['has_xmp'], isTrue);
+      expect(readMetrics['metadata'], <String, Object?>{
+        'title': 'Исходный',
+        'author': 'Автор',
+        'keywords': 'раз, два',
+      });
+      expect(readMetrics['keyword_list'], <String>['раз', 'два']);
+      expect(
+        fakeEngine.calls.where((call) => call['operation'] == 'updateMetadata'),
+        isEmpty,
+      );
+
+      final outDir = Directory(p.join(fakeOutput.path, 'meta'))
+        ..createSync(recursive: true);
+      final updateJob = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'outputDir': outDir.path,
+        'title': ' Новый ',
+        'author': '',
+        'keywords': <String>['альфа', 'бета'],
+        'creator': 'OmniForge',
+        'fields': <String, Object?>{'subject': 'Тема'},
+      });
+      final updated = File(_outputs(updateJob).single);
+      expect(p.basename(updated.path), 'doc_metadata.pdf');
+      expect(await source.readAsBytes(), utf8.encode('%PDF-1.7 source'));
+      final updateMetrics = _metrics(updateJob);
+      expect(
+        updateMetrics['fields_changed'],
+        containsAll(<String>[
+          'title',
+          'author',
+          'subject',
+          'keywords',
+          'creator',
+        ]),
+      );
+      expect(updateMetrics['metadata_after'], <String, Object?>{
+        'title': 'Новый',
+        'subject': 'Тема',
+        'keywords': 'альфа, бета',
+        'creator': 'OmniForge',
+      });
+      final updateCall = fakeEngine.calls.lastWhere(
+        (call) => call['operation'] == 'updateMetadata',
+      );
+      expect(updateCall['fields'], <String, String>{
+        'title': 'Новый',
+        'author': '',
+        'subject': 'Тема',
+        'keywords': 'альфа, бета',
+        'creator': 'OmniForge',
+      });
+      expect(updateCall['stripAll'], isFalse);
+
+      final stripJob = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'outputDir': outDir.path,
+        'stripAll': true,
+        'removeAttachments': true,
+        'title': 'Только',
+      });
+      final stripMetrics = _metrics(stripJob);
+      expect(stripMetrics['strip_all'], isTrue);
+      expect(stripMetrics['remove_attachments'], isTrue);
+      expect(stripMetrics['metadata_after'], <String, Object?>{
+        'title': 'Только',
+      });
+      final stripCall = fakeEngine.calls.lastWhere(
+        (call) => call['operation'] == 'updateMetadata',
+      );
+      expect(stripCall['stripAll'], isTrue);
+      expect(stripCall['removeAttachments'], isTrue);
+
+      final noChanges = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+      }, expectDone: false);
+      expect(noChanges.status, JobStatus.failed);
+      expect(noChanges.error, contains('Не заданы изменения метаданных'));
+
+      final badKeywords = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'keywords': 42,
+      }, expectDone: false);
+      expect(badKeywords.status, JobStatus.failed);
+      expect(badKeywords.error, contains('должно быть строкой'));
+
+      final tooLong = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'title': 'x' * 4097,
+      }, expectDone: false);
+      expect(tooLong.status, JobStatus.failed);
+      expect(tooLong.error, contains('слишком длинное'));
+
+      final badFields = await runFakeJob('pdf.metadata', <String, Object?>{
+        'source': source.path,
+        'fields': 'nope',
+      }, expectDone: false);
+      expect(badFields.status, JobStatus.failed);
+      expect(badFields.error, contains('fields'));
+    });
+
+    test(
+      'pdf.toImages: диапазон, DPI, PNG/JPG, grayscale, без перезаписи, ошибки',
+      () async {
+        final source = File(p.join(fakeInput.path, 'doc.pdf'))
+          ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+        final colored = img.Image(width: 4, height: 4, numChannels: 3);
+        for (var y = 0; y < 4; y++) {
+          for (var x = 0; x < 4; x++) {
+            colored.setPixelRgb(x, y, 200, 80, 20);
+          }
+        }
+        fakeEngine.renderPngBytes = Uint8List.fromList(img.encodePng(colored));
+
+        final pngDir = Directory(p.join(fakeOutput.path, 'png'))
+          ..createSync(recursive: true);
+        final pngJob = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'pages': '2-3, 2',
+          'dpi': 150,
+        });
+        final pngOutputs = _outputs(pngJob).map(File.new).toList();
+        expect(
+          pngOutputs.map((file) => p.basename(file.path)).toList(),
+          <String>['doc-page-002.png', 'doc-page-003.png'],
+        );
+        expect(_metrics(pngJob)['pages'], 2);
+        expect(_metrics(pngJob)['page_numbers'], <int>[2, 3]);
+        expect(_metrics(pngJob)['format'], 'png');
+        expect(_metrics(pngJob)['grayscale'], isFalse);
+        final renderCalls = fakeEngine.calls
+            .where((call) => call['operation'] == 'renderPage')
+            .toList();
+        expect(renderCalls.map((call) => call['pageIndex']).toList(), <int>[
+          1,
+          2,
+        ]);
+        expect(renderCalls.every((call) => call['dpi'] == 150), isTrue);
+        final decodedPng = img.decodePng(await pngOutputs.first.readAsBytes());
+        expect(decodedPng, isNotNull);
+        expect(decodedPng!.width, 4);
+        expect(decodedPng.getPixel(0, 0).r, 200);
+
+        final beforeBytes = await pngOutputs.first.readAsBytes();
+        final againJob = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'pages': '2',
+        });
+        final againFile = File(_outputs(againJob).single);
+        expect(p.basename(againFile.path), 'doc-page-002_2.png');
+        expect(await pngOutputs.first.readAsBytes(), beforeBytes);
+        expect(
+          fakeEngine.calls.lastWhere(
+            (call) => call['operation'] == 'renderPage',
+          )['dpi'],
+          150,
+        );
+
+        final jpgDir = Directory(p.join(fakeOutput.path, 'jpg'))
+          ..createSync(recursive: true);
+        final jpgJob = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': jpgDir.path,
+          'pages': '1',
+          'dpi': 200,
+          'format': 'JPG',
+          'quality': 60,
+          'grayscale': true,
+        });
+        final jpgFile = File(_outputs(jpgJob).single);
+        expect(p.basename(jpgFile.path), 'doc-page-001.jpg');
+        final jpgBytes = await jpgFile.readAsBytes();
+        expect(jpgBytes[0], 0xFF);
+        expect(jpgBytes[1], 0xD8);
+        final decodedJpg = img.decodeJpg(jpgBytes);
+        expect(decodedJpg, isNotNull);
+        final pixel = decodedJpg!.getPixel(1, 1);
+        expect(pixel.r, pixel.g);
+        expect(pixel.g, pixel.b);
+        expect(_metrics(jpgJob)['quality'], 60);
+        expect(_metrics(jpgJob)['dpi'], 200);
+
+        final grayPngDir = Directory(p.join(fakeOutput.path, 'gray'))
+          ..createSync(recursive: true);
+        final grayPngJob = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': grayPngDir.path,
+          'pages': '1',
+          'grayscale': true,
+        });
+        final grayPng = File(_outputs(grayPngJob).single);
+        final decodedGray = img.decodePng(await grayPng.readAsBytes());
+        expect(decodedGray, isNotNull);
+        expect(decodedGray!.numChannels, 1);
+
+        final badRange = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'pages': '9-12',
+        }, expectDone: false);
+        expect(badRange.status, JobStatus.failed);
+        expect(badRange.error, contains('выходит за пределы'));
+
+        final badFormat = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'format': 'gif',
+        }, expectDone: false);
+        expect(badFormat.status, JobStatus.failed);
+        expect(badFormat.error, contains('Неизвестный формат'));
+
+        final badDpi = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'dpi': 60,
+        }, expectDone: false);
+        expect(badDpi.status, JobStatus.failed);
+        expect(badDpi.error, contains('DPI'));
+
+        final badQuality = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+          'quality': 0,
+        }, expectDone: false);
+        expect(badQuality.status, JobStatus.failed);
+        expect(badQuality.error, contains('Качество'));
+
+        final fileAsDir = File(p.join(fakeSandbox.path, 'not_dir'))
+          ..writeAsStringSync('x');
+        final badDir = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': fileAsDir.path,
+        }, expectDone: false);
+        expect(badDir.status, JobStatus.failed);
+        expect(badDir.error, contains('указывает на файл'));
+
+        fakeEngine.pageCount = 1001;
+        final tooMany = await runFakeJob('pdf.toImages', <String, Object?>{
+          'source': source.path,
+          'outputDir': pngDir.path,
+        }, expectDone: false);
+        expect(tooMany.status, JobStatus.failed);
+        expect(tooMany.error, contains('Слишком много страниц'));
+        fakeEngine.pageCount = 3;
+      },
+    );
+
+    test('pdf.toImages: лимит пикселей на страницу', () async {
+      final source = File(p.join(fakeInput.path, 'doc.pdf'))
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+      final huge = _HugeGeometryPdfEngine();
+      final temp = TempFileManager(
+        Directory(p.join(fakeSandbox.path, 'temp_huge')),
+      );
+      final db = AppDatabase.memory();
+      final queue = JobQueueService(
+        database: db,
+        tempFileManager: temp,
+        maxConcurrent: 1,
+      );
+      registerPdfJobHandlers(queue, huge);
+      try {
+        final id = await queue.enqueue(
+          JobRequest(
+            kind: 'pdf.toImages',
+            input: <String, Object?>{
+              'source': source.path,
+              'outputDir': fakeOutput.path,
+              'dpi': 150,
+            },
+            id: 'huge_1',
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        Job? job;
+        while (true) {
+          job = await db.jobById(id);
+          if (job != null && JobStatus.finished.contains(job.status)) break;
+          if (DateTime.now().isAfter(deadline)) {
+            fail('Задание huge_1 не завершилось вовремя');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(job.status, JobStatus.failed);
+        expect(job.error, contains('превышен лимит'));
+      } finally {
+        queue.dispose();
+        await db.close();
+      }
+    });
+
+    test('pdf.flatten: флаги, метрики, очистка и ошибки', () async {
+      final source = File(p.join(fakeInput.path, 'doc.pdf'))
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+      final outDir = Directory(p.join(fakeOutput.path, 'flat'))
+        ..createSync(recursive: true);
+      final job = await runFakeJob('pdf.flatten', <String, Object?>{
+        'source': source.path,
+        'outputDir': outDir.path,
+        'annotations': false,
+        'forms': true,
+        'removeAnnotations': true,
+      });
+      final output = File(_outputs(job).single);
+      expect(p.basename(output.path), 'doc_flattened.pdf');
+      final metrics = _metrics(job);
+      expect(metrics['annotations'], isFalse);
+      expect(metrics['annotations_flattened'], isFalse);
+      expect(metrics['remove_annotations'], isTrue);
+      expect(metrics['forms'], isTrue);
+      expect(metrics['pages'], 3);
+      final callData = fakeEngine.calls.lastWhere(
+        (call) => call['operation'] == 'flatten',
+      );
+      expect(callData['annotations'], isFalse);
+      expect(callData['forms'], isTrue);
+      expect(callData['removeAnnotations'], isTrue);
+      expect(callData['source'], source.path);
+      expect(await source.readAsBytes(), utf8.encode('%PDF-1.7 source'));
+
+      final noop = await runFakeJob('pdf.flatten', <String, Object?>{
+        'source': source.path,
+        'outputDir': outDir.path,
+        'annotations': false,
+        'forms': false,
+      }, expectDone: false);
+      expect(noop.status, JobStatus.failed);
+      expect(noop.error, contains('Не выбрано действие'));
+    });
+  });
 }

@@ -15,7 +15,8 @@ enum ConversionCategory {
   data,
   media,
   email,
-  contacts;
+  contacts,
+  image;
 
   String get titleKey => switch (this) {
     ConversionCategory.office => 'convert.category.office',
@@ -25,6 +26,7 @@ enum ConversionCategory {
     ConversionCategory.media => 'convert.category.media',
     ConversionCategory.email => 'convert.category.email',
     ConversionCategory.contacts => 'convert.category.contacts',
+    ConversionCategory.image => 'convert.category.image',
   };
 }
 
@@ -41,6 +43,7 @@ abstract final class ConverterIds {
   static const String ics = 'ics';
   static const String pdfText = 'pdf-text';
   static const String imagePdf = 'image-pdf';
+  static const String image = 'image';
   static const String markdown = 'markdown';
   static const String libreOfficeMarkdown = 'libreoffice-md';
 }
@@ -103,6 +106,7 @@ abstract final class ConversionRegistry {
     'text': 'txt',
     'djv': 'djvu',
     'wave': 'wav',
+    'aif': 'aiff',
   };
 
   /// Составные псевдо-цели (не разбиваются по последней точке).
@@ -494,6 +498,46 @@ abstract final class ConversionRegistry {
       5,
     );
 
+    // Изображения: конвертация форматов через ImageEngine (ImageMagick на
+    // Windows, нативные кодеки на Android). Фактическая доступность маршрута
+    // проверяется по движку: isInstalled, supportedInputExtensions и canEncode
+    // (например, Android умеет только jpg/png/webp).
+    const imageInputs = <String>[
+      'jpg',
+      'png',
+      'webp',
+      'bmp',
+      'tiff',
+      'gif',
+      'avif',
+      'heic',
+      'heif',
+      'jxl',
+      'ico',
+      'tga',
+      'ppm',
+      'pgm',
+      'pbm',
+    ];
+    const imageTargets = <String>[
+      'jpg',
+      'png',
+      'webp',
+      'avif',
+      'tiff',
+      'bmp',
+      'gif',
+      'ico',
+      'jxl',
+    ];
+    add(
+      imageInputs,
+      imageTargets,
+      ConverterIds.image,
+      ConversionCategory.image,
+      10,
+    );
+
     // FFmpeg: аудио/видео и извлечение аудио.
     const audioInputs = <String>[
       'mp3',
@@ -503,6 +547,7 @@ abstract final class ConversionRegistry {
       'm4b',
       'aac',
       'ogg',
+      'oga',
       'opus',
       'wma',
       'aiff',
@@ -518,9 +563,13 @@ abstract final class ConversionRegistry {
       'wmv',
       'm4v',
       'ts',
+      'mts',
+      'm2ts',
       'mpg',
       'mpeg',
       '3gp',
+      '3g2',
+      'ogv',
     ];
     const audioTargets = <String>[
       'mp3',
@@ -530,7 +579,11 @@ abstract final class ConversionRegistry {
       'm4b',
       'aac',
       'ogg',
+      'oga',
       'opus',
+      'aiff',
+      'wma',
+      'amr',
       '3cx.wav',
     ];
     const videoTargets = <String>[
@@ -539,6 +592,17 @@ abstract final class ConversionRegistry {
       'mov',
       'webm',
       'avi',
+      'm4v',
+      'flv',
+      'wmv',
+      'ts',
+      'mts',
+      'm2ts',
+      'mpg',
+      'mpeg',
+      '3gp',
+      '3g2',
+      'ogv',
       'h264.mp4',
       'h265.mp4',
       'h265.mkv',

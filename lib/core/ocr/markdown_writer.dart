@@ -20,6 +20,7 @@ abstract final class MarkdownWriter {
   static String fromOcrDocument(
     OcrDocumentResult doc, {
     TextLayoutEngine? layout,
+    OcrTextLayoutMode? mode,
     List<ExtractedTable> tables = const <ExtractedTable>[],
   }) {
     final gapFactor = layout?.lineGapFactor ?? 0.6;
@@ -30,6 +31,7 @@ abstract final class MarkdownWriter {
         'Допустимо только неотрицательное конечное число',
       );
     }
+    final effectiveMode = mode ?? layout?.mode;
     final allBlocks = doc.pages
         .expand((page) => page.blocks)
         .where((block) => block.text.trim().isNotEmpty && block.height > 0)
@@ -52,12 +54,24 @@ abstract final class MarkdownWriter {
     ) {
       final page = doc.pages[pagePosition];
       usedPageIndexes.add(page.pageIndex);
-      final pageBlocks = _pageToMarkdownBlocks(
-        page,
-        medianHeight,
-        gapFactor,
-        isFirstPage: pagePosition == 0,
-      );
+      final List<String> pageBlocks;
+      if (effectiveMode == null ||
+          effectiveMode == OcrTextLayoutMode.singlePara) {
+        pageBlocks = _pageToMarkdownBlocks(
+          page,
+          medianHeight,
+          gapFactor,
+          isFirstPage: pagePosition == 0,
+        );
+      } else {
+        pageBlocks = _pageToMarkdownBlocksForMode(
+          page,
+          effectiveMode,
+          medianHeight,
+          gapFactor,
+          isFirstPage: pagePosition == 0,
+        );
+      }
       output.addAll(pageBlocks);
       final pageTables = tablesByPage[page.pageIndex];
       if (pageTables != null) {
@@ -117,6 +131,166 @@ abstract final class MarkdownWriter {
     required bool isFirstPage,
   }) {
     final lines = _buildLines(page.blocks);
+    return _renderMarkdownLines(
+      lines,
+      medianHeight,
+      gapFactor,
+      isFirstPage: isFirstPage,
+      allowParagraphMerge: true,
+    );
+  }
+
+  static List<String> _pageToMarkdownBlocksForMode(
+    OcrPageResult page,
+    OcrTextLayoutMode mode,
+    double medianHeight,
+    double gapFactor, {
+    required bool isFirstPage,
+  }) {
+    if (page.blocks.every((block) => block.text.trim().isEmpty)) {
+      return const <String>[];
+    }
+    if (mode == OcrTextLayoutMode.none) {
+      final lines = <_MarkLine>[];
+      for (final block in page.blocks) {
+        final text = _cleanInline(
+          block.text.replaceAll(RegExp(r'[\r\n\t]+'), ' '),
+        );
+        if (text.isEmpty) continue;
+        lines.add(
+          _MarkLine(
+            text: text,
+            top: block.top,
+            bottom: block.bottom,
+            left: block.left,
+            right: block.right,
+            height: math.max(1.0, block.height),
+          ),
+        );
+      }
+      return _renderMarkdownLines(
+        lines,
+        medianHeight,
+        gapFactor,
+        isFirstPage: isFirstPage,
+        allowParagraphMerge: false,
+      );
+    }
+    if (mode == OcrTextLayoutMode.singleCode) {
+      final groups = TextLayoutEngine.layoutGroups(
+        page,
+        mode,
+        lineGapFactor: gapFactor,
+      );
+      final blocks = <String>[];
+      for (final group in groups) {
+        final code = group.text.trimRight();
+        if (code.trim().isEmpty) continue;
+        blocks.add(_fencedCodeBlock(code));
+      }
+      return blocks;
+    }
+    final groups = TextLayoutEngine.layoutGroups(
+      page,
+      mode,
+      lineGapFactor: gapFactor,
+    );
+    final blocks = <String>[];
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      final group = groups[groupIndex];
+      final useGroupText =
+          mode == OcrTextLayoutMode.singleNone ||
+          mode == OcrTextLayoutMode.multiNone;
+      final allowMerge = mode == OcrTextLayoutMode.multiPara && !useGroupText;
+      List<_MarkLine> lines;
+      if (useGroupText) {
+        final line = _markLineFromGroupText(group);
+        if (line == null) continue;
+        lines = <_MarkLine>[line];
+      } else {
+        lines = group.lines
+            .map(_markLineFromLayout)
+            .where((line) => line.text.isNotEmpty)
+            .toList(growable: false);
+        if (lines.isEmpty) continue;
+      }
+      blocks.addAll(
+        _renderMarkdownLines(
+          lines,
+          medianHeight,
+          gapFactor,
+          isFirstPage: isFirstPage && groupIndex == 0,
+          allowParagraphMerge: allowMerge,
+        ),
+      );
+    }
+    return blocks;
+  }
+
+  static _MarkLine _markLineFromLayout(OcrLayoutLine line) {
+    return _MarkLine(
+      text: _cleanInline(line.text),
+      top: line.top,
+      bottom: line.bottom,
+      left: line.left,
+      right: line.right,
+      height: math.max(1.0, line.height),
+    );
+  }
+
+  static _MarkLine? _markLineFromGroupText(OcrLayoutGroup group) {
+    final text = _cleanInline(group.text);
+    if (text.isEmpty) return null;
+    if (group.lines.isEmpty) {
+      return _MarkLine(
+        text: text,
+        top: 0,
+        bottom: 1,
+        left: 0,
+        right: 1,
+        height: 1,
+      );
+    }
+    var left = double.infinity;
+    var top = double.infinity;
+    var right = double.negativeInfinity;
+    var bottom = double.negativeInfinity;
+    var height = 1.0;
+    for (final line in group.lines) {
+      left = math.min(left, line.left);
+      top = math.min(top, line.top);
+      right = math.max(right, line.right);
+      bottom = math.max(bottom, line.bottom);
+      height = math.max(height, line.height);
+    }
+    return _MarkLine(
+      text: text,
+      top: top,
+      bottom: bottom,
+      left: left,
+      right: right,
+      height: height,
+    );
+  }
+
+  static String _fencedCodeBlock(String code) {
+    var longestRun = 0;
+    for (final match in RegExp(r'`+').allMatches(code)) {
+      if (match.group(0)!.length > longestRun) {
+        longestRun = match.group(0)!.length;
+      }
+    }
+    final fence = '`' * math.max(3, longestRun + 1);
+    return '$fence\n$code\n$fence';
+  }
+
+  static List<String> _renderMarkdownLines(
+    List<_MarkLine> lines,
+    double medianHeight,
+    double gapFactor, {
+    required bool isFirstPage,
+    required bool allowParagraphMerge,
+  }) {
     if (lines.isEmpty) return const <String>[];
     final blocks = <String>[];
     var index = 0;
@@ -160,6 +334,7 @@ abstract final class MarkdownWriter {
             next++;
             continue;
           }
+          if (!allowParagraphMerge) break;
           final gap = current.top - lines[next - 1].bottom;
           final averageHeight = math.max(
             1.0,
@@ -191,7 +366,7 @@ abstract final class MarkdownWriter {
       }
       final paragraphLines = <String>[line.text];
       var next = index + 1;
-      while (next < lines.length) {
+      while (allowParagraphMerge && next < lines.length) {
         final current = lines[next];
         if (_headingOf(current, medianHeight, isFirstLine: false) != null) {
           break;
@@ -379,9 +554,15 @@ abstract final class MarkdownExport {
   static String fromOcrDocument(
     OcrDocumentResult doc, {
     TextLayoutEngine? layout,
+    OcrTextLayoutMode? mode,
     List<ExtractedTable> tables = const <ExtractedTable>[],
   }) {
-    return MarkdownWriter.fromOcrDocument(doc, layout: layout, tables: tables);
+    return MarkdownWriter.fromOcrDocument(
+      doc,
+      layout: layout,
+      mode: mode,
+      tables: tables,
+    );
   }
 }
 

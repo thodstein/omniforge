@@ -1,148 +1,355 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
-import '../archive_tools/archive_tools_screen.dart';
-import '../convert/document_tools_screen.dart';
-import '../image_tools/image_tools_screen.dart';
-import '../media_tools/media_tools_screen.dart';
-import '../ocr/ocr_tools_screen.dart';
-import '../pdf_tools/pdf_tools_screen.dart';
-import '../pipelines/pipelines_screen.dart';
-import '../preview/safe_preview_screen.dart';
-import '../scanner/scanner_screen.dart';
+import '../../core/logging/app_logger.dart';
+import '../../core/providers.dart';
+import '../shell/command_palette.dart';
+import 'tool_catalog.dart';
 
-class _ToolEntry {
-  const _ToolEntry({
-    required this.id,
-    required this.icon,
-    required this.titleKey,
-    required this.descriptionKey,
-    required this.builder,
-  });
-
-  final String id;
-  final IconData icon;
-  final String titleKey;
-  final String descriptionKey;
-  final WidgetBuilder builder;
-}
-
-/// Хаб локальных инструментов OmniForge. Карточки появляются по мере реализации
-/// модулей ТЗ (изображения, сканер, PDF-студия, OCR, медиа, архивы, документы, пайплайны).
-class ToolsHomeScreen extends ConsumerWidget {
+/// Хаб локальных инструментов OmniForge: поиск, категории, избранное,
+/// недавние и карточки всех модулей.
+class ToolsHomeScreen extends ConsumerStatefulWidget {
   const ToolsHomeScreen({super.key});
 
-  static final List<_ToolEntry> _tools = <_ToolEntry>[
-    _ToolEntry(
-      id: 'images',
-      icon: Icons.image_outlined,
-      titleKey: 'tools.images.title',
-      descriptionKey: 'tools.images.desc',
-      builder: (_) => const ImageToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'pdf',
-      icon: Icons.picture_as_pdf_outlined,
-      titleKey: 'tools.pdf.title',
-      descriptionKey: 'tools.pdf.desc',
-      builder: (_) => const PdfToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'scanner',
-      icon: Icons.document_scanner_outlined,
-      titleKey: 'tools.scanner.title',
-      descriptionKey: 'tools.scanner.desc',
-      builder: (_) => const ScannerScreen(),
-    ),
-    _ToolEntry(
-      id: 'ocr',
-      icon: Icons.text_snippet_outlined,
-      titleKey: 'tools.ocr.title',
-      descriptionKey: 'tools.ocr.desc',
-      builder: (_) => const OcrToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'media',
-      icon: Icons.perm_media_outlined,
-      titleKey: 'tools.media.title',
-      descriptionKey: 'tools.media.desc',
-      builder: (_) => const MediaToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'archives',
-      icon: Icons.folder_zip_outlined,
-      titleKey: 'tools.archives.title',
-      descriptionKey: 'tools.archives.desc',
-      builder: (_) => const ArchiveToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'documents',
-      icon: Icons.description_outlined,
-      titleKey: 'tools.documents.title',
-      descriptionKey: 'tools.documents.desc',
-      builder: (_) => const DocumentToolsScreen(),
-    ),
-    _ToolEntry(
-      id: 'pipelines',
-      icon: Icons.account_tree_outlined,
-      titleKey: 'tools.pipelines.title',
-      descriptionKey: 'tools.pipelines.desc',
-      builder: (_) => const PipelinesScreen(),
-    ),
-    _ToolEntry(
-      id: 'preview',
-      icon: Icons.verified_user_outlined,
-      titleKey: 'tools.preview.title',
-      descriptionKey: 'tools.preview.desc',
-      builder: (_) => const SafePreviewScreen(),
-    ),
-  ];
+  @override
+  ConsumerState<ToolsHomeScreen> createState() => _ToolsHomeScreenState();
+}
+
+class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
+  static const String _favoritesKey = 'ui.favoriteTools';
+  static const String _recentKey = 'ui.recentTools';
+  static const int _maxRecent = 4;
+
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  ToolCategory? _category;
+  Set<String> _favorites = <String>{};
+  List<String> _recent = <String>[];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadPreferences();
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<String> _decodeIds(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const <String>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <String>[];
+      return decoded
+          .whereType<String>()
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty)
+          .toList(growable: false);
+    } on FormatException {
+      return const <String>[];
+    }
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final database = await ref.read(databaseProvider.future);
+      final favoritesRaw = await database.getSetting(_favoritesKey);
+      final recentRaw = await database.getSetting(_recentKey);
+      if (!mounted) return;
+      setState(() {
+        _favorites = _decodeIds(favoritesRaw).toSet();
+        _recent = _decodeIds(recentRaw).take(_maxRecent).toList();
+      });
+    } on Object catch (error) {
+      AppLogger.debug('tools', 'Не удалось загрузить настройки хаба: $error');
+    }
+  }
+
+  Future<void> _persistIds(String key, Iterable<String> ids) async {
+    try {
+      final database = await ref.read(databaseProvider.future);
+      await database.setSetting(key, jsonEncode(ids.toList(growable: false)));
+    } on Object catch (error) {
+      AppLogger.debug('tools', 'Не удалось сохранить настройки хаба: $error');
+    }
+  }
+
+  Future<void> _toggleFavorite(ToolEntry tool) async {
+    final next = Set<String>.of(_favorites);
+    if (next.contains(tool.id)) {
+      next.remove(tool.id);
+    } else {
+      next.add(tool.id);
+    }
+    setState(() => _favorites = next);
+    await _persistIds(_favoritesKey, next);
+  }
+
+  Future<void> _openTool(ToolEntry tool) async {
+    final recent = <String>[
+      tool.id,
+      ..._recent.where((id) => id != tool.id),
+    ].take(_maxRecent).toList(growable: false);
+    setState(() => _recent = recent);
+    unawaited(_persistIds(_recentKey, recent));
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: tool.builder));
+  }
+
+  List<ToolEntry> _filtered() {
+    final query = _query.trim().toLowerCase();
+    return ToolCatalog.entries
+        .where((tool) {
+          if (_category != null && tool.category != _category) return false;
+          if (query.isEmpty) return true;
+          final title = context.tr(tool.titleKey).toLowerCase();
+          final description = context.tr(tool.descriptionKey).toLowerCase();
+          final haystack = <String>[
+            title,
+            description,
+            ...tool.keywords,
+          ].join(' ').toLowerCase();
+          final tokens = query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty);
+          return tokens.every(haystack.contains);
+        })
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = context;
+    final filtered = _filtered();
+    final showQuickSections = _query.trim().isEmpty && _category == null;
+    final favoriteTools = <ToolEntry>[
+      for (final id in _favorites)
+        if (ToolCatalog.byId(id) != null) ToolCatalog.byId(id)!,
+    ];
+    final recentTools = <ToolEntry>[
+      for (final id in _recent)
+        if (!_favorites.contains(id) && ToolCatalog.byId(id) != null)
+          ToolCatalog.byId(id)!,
+    ];
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final columns = width >= 1180
+        final usableWidth = math.min(width, 1280.0) - 40;
+        final columns = usableWidth >= 1080
             ? 3
-            : width >= 760
+            : usableWidth >= 680
             ? 2
             : 1;
         const spacing = 12.0;
-        final innerWidth = width - 40;
-        final tileWidth = (innerWidth - spacing * (columns - 1)) / columns;
+        final tileWidth = (usableWidth - spacing * (columns - 1)) / columns;
         return SingleChildScrollView(
           padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                l10n.tr('tools.title'),
-                style: theme.textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                l10n.tr('tools.subtitle'),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: spacing,
-                runSpacing: spacing,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1280),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  for (final tool in _tools)
-                    SizedBox(
-                      width: tileWidth > 420 ? 420 : tileWidth,
-                      child: _ToolCard(tool: tool),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              l10n.tr('tools.title'),
+                              style: theme.textTheme.headlineSmall,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              l10n.tr('tools.subtitle'),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey<String>('tools-open-palette'),
+                        tooltip: l10n.tr('shell.commandPalette'),
+                        onPressed: () => showCommandPalette(context, ref),
+                        icon: const Icon(Icons.search),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const ValueKey<String>('tools-search-field'),
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      labelText: l10n.tr('tools.searchHint'),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: l10n.tr('common.clear'),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _query = '');
+                              },
+                              icon: const Icon(Icons.close),
+                            ),
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (value) => setState(() => _query = value),
+                  ),
+                  const SizedBox(height: 12),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            key: const ValueKey<String>('tools-category-all'),
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            label: Text(l10n.tr('tools.category.all')),
+                            selected: _category == null,
+                            onSelected: (_) => setState(() => _category = null),
+                          ),
+                        ),
+                        for (final category in ToolCategory.values)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              key: ValueKey<String>(
+                                'tools-category-${category.name}',
+                              ),
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.padded,
+                              label: Text(l10n.tr(category.titleKey)),
+                              selected: _category == category,
+                              onSelected: (_) =>
+                                  setState(() => _category = category),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (showQuickSections &&
+                      favoriteTools.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 16),
+                    Text(
+                      l10n.tr('tools.favorites.title'),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final tool in favoriteTools)
+                          ActionChip(
+                            key: ValueKey<String>(
+                              'tools-favorite-chip-${tool.id}',
+                            ),
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            avatar: Icon(tool.icon, size: 18),
+                            label: Text(l10n.tr(tool.titleKey)),
+                            onPressed: () => _openTool(tool),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (showQuickSections && recentTools.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 16),
+                    Text(
+                      l10n.tr('tools.recent.title'),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final tool in recentTools)
+                          ActionChip(
+                            key: ValueKey<String>(
+                              'tools-recent-chip-${tool.id}',
+                            ),
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            avatar: Icon(tool.icon, size: 18),
+                            label: Text(l10n.tr(tool.titleKey)),
+                            onPressed: () => _openTool(tool),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (showQuickSections) ...<Widget>[
+                    const SizedBox(height: 16),
+                    Text(
+                      l10n.tr('tools.all.title'),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (filtered.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 32),
+                      child: Center(
+                        child: Column(
+                          children: <Widget>[
+                            Icon(
+                              Icons.search_off,
+                              size: 40,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              l10n.tr('tools.noResults'),
+                              style: theme.textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              l10n.tr('tools.noResultsHint'),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: spacing,
+                      runSpacing: spacing,
+                      children: <Widget>[
+                        for (final tool in filtered)
+                          SizedBox(
+                            width: tileWidth,
+                            child: _ToolCard(
+                              tool: tool,
+                              favorite: _favorites.contains(tool.id),
+                              onTap: () => _openTool(tool),
+                              onFavorite: () => _toggleFavorite(tool),
+                            ),
+                          ),
+                      ],
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         );
       },
@@ -151,22 +358,32 @@ class ToolsHomeScreen extends ConsumerWidget {
 }
 
 class _ToolCard extends StatelessWidget {
-  const _ToolCard({required this.tool});
+  const _ToolCard({
+    required this.tool,
+    required this.favorite,
+    required this.onTap,
+    required this.onFavorite,
+  });
 
-  final _ToolEntry tool;
+  final ToolEntry tool;
+  final bool favorite;
+  final VoidCallback onTap;
+  final VoidCallback onFavorite;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = context;
+    final androidOnlyHint = tool.id == 'scanner' && !Platform.isAndroid
+        ? l10n.tr('tools.androidOnly')
+        : '';
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () =>
-            Navigator.of(context)
-                .push(MaterialPageRoute<void>(builder: tool.builder)),
+        key: ValueKey<String>('tool-card-${tool.id}'),
+        onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.fromLTRB(18, 14, 8, 14),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -190,6 +407,25 @@ class _ToolCard extends StatelessWidget {
                       l10n.tr(tool.titleKey),
                       style: theme.textTheme.titleMedium,
                     ),
+                    if (androidOnlyHint.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          androidOnlyHint,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Text(
                       l10n.tr(tool.descriptionKey),
@@ -207,9 +443,27 @@ class _ToolCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right,
-                color: theme.colorScheme.onSurfaceVariant,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  IconButton(
+                    key: ValueKey<String>('tool-favorite-${tool.id}'),
+                    tooltip: l10n.tr(
+                      favorite ? 'tools.favorite.remove' : 'tools.favorite.add',
+                    ),
+                    onPressed: onFavorite,
+                    icon: Icon(
+                      favorite ? Icons.star : Icons.star_border,
+                      color: favorite
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ],
               ),
             ],
           ),

@@ -782,6 +782,115 @@ class AndroidPdfEngine implements PdfEngine {
     return target;
   }
 
+  Map<String, String> _metadataMap(dynamic raw) {
+    final metadata = <String, String>{};
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        final key = '${entry.key ?? ''}'.trim();
+        final value = '${entry.value ?? ''}'.trim();
+        if (key.isNotEmpty && value.isNotEmpty) metadata[key] = value;
+      }
+    }
+    return metadata;
+  }
+
+  @override
+  Future<PdfMetadata> readMetadata(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    await _requireExists(source, 'PDF-файл');
+    final result = await _call<Map<Object?, Object?>>(
+      'readMetadata',
+      <String, Object?>{
+        'path': source.path,
+        'password': _encodePassword(password),
+      },
+      cancel: cancel,
+    );
+    return PdfMetadata.fromMap(
+      _metadataMap(result['metadata']),
+      hasXmp: result['hasXmp'] == true,
+    );
+  }
+
+  @override
+  Future<File> updateMetadata(
+    File source,
+    File target, {
+    required PdfMetadataUpdate update,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    await _requireExists(source, 'PDF-файл');
+    if (!update.hasAnyAction) {
+      throw const EngineException('Не заданы изменения метаданных PDF.');
+    }
+    for (final entry in update.changedFields.entries) {
+      if (entry.value.length > 4096) {
+        throw EngineException(
+          'Значение поля метаданных «${entry.key}» слишком длинное '
+          '(максимум 4096 символов).',
+        );
+      }
+    }
+    await _prepareTarget(target);
+    onProgress?.call(0.1, 'Обновление метаданных');
+    await _call<String>('updateMetadata', <String, Object?>{
+      'source': source.path,
+      'target': target.path,
+      'password': _encodePassword(password),
+      'fields': update.changedFields,
+      'stripAll': update.stripAll,
+      'removeAttachments': update.removeAttachments,
+    }, cancel: cancel);
+    if (!await target.exists() || await target.length() == 0) {
+      throw const EngineException('Android-движок не обновил метаданные PDF.');
+    }
+    onProgress?.call(1.0, 'Готово');
+    return target;
+  }
+
+  @override
+  Future<File> flatten(
+    File source,
+    File target, {
+    bool annotations = true,
+    bool forms = true,
+    bool removeAnnotations = false,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    await _requireExists(source, 'PDF-файл');
+    final flattenAnnotations = annotations && !removeAnnotations;
+    if (!flattenAnnotations && !forms && !removeAnnotations) {
+      throw const EngineException(
+        'Не выбрано действие: включите объединение аннотаций/форм '
+        'или удаление аннотаций.',
+      );
+    }
+    await _prepareTarget(target);
+    onProgress?.call(0.1, 'Подготовка к объединению аннотаций');
+    await _call<String>('flattenPdf', <String, Object?>{
+      'source': source.path,
+      'target': target.path,
+      'password': _encodePassword(password),
+      'annotations': annotations,
+      'forms': forms,
+      'removeAnnotations': removeAnnotations,
+    }, cancel: cancel);
+    if (!await target.exists() || await target.length() == 0) {
+      throw const EngineException(
+        'Android-движок не объединил аннотации/формы PDF.',
+      );
+    }
+    onProgress?.call(1.0, 'Готово');
+    return target;
+  }
+
   @override
   Future<File> linearize(
     File source,

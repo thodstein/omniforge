@@ -214,7 +214,7 @@ class WindowsPdfEngine implements PdfEngine {
     }
   }
 
-  Future<Map<String, String>> _readMetadata(
+  Future<({Map<String, String> metadata, bool hasXmp})> _readMetadataFull(
     File file,
     String? password,
     CancellationToken? cancel,
@@ -223,84 +223,146 @@ class WindowsPdfEngine implements PdfEngine {
       'show',
       if (password != null && password.isNotEmpty) ...<String>['-p', password],
     ];
+    final infoRes = await _run(
+      _mutool,
+      <String>[...base, file.path, 'trailer/Info'],
+      cancel: cancel,
+      timeoutOverride: const Duration(seconds: 30),
+    );
+    final entries = <String, String>{};
+    final refs = <String, String>{};
+    for (final line in infoRes.stdout.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      final match = RegExp(r'^/([A-Za-z0-9]+)\s+(.*)$').firstMatch(trimmed);
+      if (match == null) continue;
+      final key = match.group(1)!;
+      final raw = match.group(2)!.trim();
+      final ref = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(raw);
+      if (ref != null) {
+        refs[key] = ref.group(1)!;
+      } else {
+        final value = _decodePdfLiteralOrHex(raw);
+        if (value != null) entries[key] = value;
+      }
+    }
+    if (refs.isNotEmpty) {
+      final numbers = refs.values.toSet().toList();
+      final resolved = await _run(
+        _mutool,
+        <String>[...base, file.path, ...numbers],
+        cancel: cancel,
+        timeoutOverride: const Duration(seconds: 30),
+      );
+      final objects = <String, String>{};
+      final objPattern = RegExp(
+        r'^(\d+)\s+\d+\s+obj\s*\r?\n([\s\S]*?)\r?\nendobj',
+        multiLine: true,
+      );
+      for (final m in objPattern.allMatches(resolved.stdout)) {
+        final num = m.group(1)!;
+        final body = m.group(2)!.trim();
+        final value = _decodePdfLiteralOrHex(body);
+        if (num.isNotEmpty && value != null) objects[num] = value;
+      }
+      for (final entry in refs.entries) {
+        final value = objects[entry.value];
+        if (value != null) entries[entry.key] = value;
+      }
+    }
+    const wanted = <String, String>{
+      'Title': 'title',
+      'Author': 'author',
+      'Subject': 'subject',
+      'Keywords': 'keywords',
+      'Creator': 'creator',
+      'Producer': 'producer',
+      'CreationDate': 'creationDate',
+      'ModDate': 'modDate',
+    };
+    final result = <String, String>{};
+    for (final entry in wanted.entries) {
+      final value = entries[entry.key];
+      if (value != null && value.trim().isNotEmpty) {
+        result[entry.value] = value.trim();
+      }
+    }
+    var hasXmp = false;
     try {
-      final trailer = await _run(
+      final xmpRes = await _run(
         _mutool,
-        <String>[...base, file.path, 'trailer'],
+        <String>[...base, file.path, 'trailer/Root/Metadata'],
         cancel: cancel,
         timeoutOverride: const Duration(seconds: 30),
       );
-      final infoMatch = RegExp(r'/Info\s+(\d+)\s+\d+\s+R')
-          .firstMatch(trailer.stdout);
-      if (infoMatch == null) return const <String, String>{};
-      final infoNumber = infoMatch.group(1)!;
-      final infoObj = await _run(
-        _mutool,
-        <String>[...base, file.path, infoNumber],
-        cancel: cancel,
-        timeoutOverride: const Duration(seconds: 30),
-      );
-      final entries = <String, String>{};
-      final refs = <String, String>{};
-      for (final line in infoObj.stdout.split(RegExp(r'\r?\n'))) {
-        final trimmed = line.trim();
-        final match = RegExp(r'^/([A-Za-z0-9]+)\s+(.*)$').firstMatch(trimmed);
-        if (match == null) continue;
-        final key = match.group(1)!;
-        final raw = match.group(2)!.trim();
-        final ref = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(raw);
-        if (ref != null) {
-          refs[key] = ref.group(1)!;
-        } else {
-          final value = _decodePdfLiteralOrHex(raw);
-          if (value != null) entries[key] = value;
-        }
-      }
-      if (refs.isNotEmpty) {
-        final numbers = refs.values.toSet().toList();
-        final resolved = await _run(
-          _mutool,
-          <String>[...base, file.path, ...numbers],
-          cancel: cancel,
-          timeoutOverride: const Duration(seconds: 30),
-        );
-        final objects = <String, String>{};
-        final objPattern = RegExp(
-          r'^(\d+)\s+\d+\s+obj\s*\r?\n([\s\S]*?)\r?\nendobj',
-          multiLine: true,
-        );
-        for (final m in objPattern.allMatches(resolved.stdout)) {
-          final num = m.group(1)!;
-          final body = m.group(2)!.trim();
-          final value = _decodePdfLiteralOrHex(body);
-          if (num.isNotEmpty && value != null) objects[num] = value;
-        }
-        for (final entry in refs.entries) {
-          final value = objects[entry.value];
-          if (value != null) entries[entry.key] = value;
-        }
-      }
-      const wanted = <String, String>{
-        'Title': 'title',
-        'Author': 'author',
-        'Subject': 'subject',
-        'Keywords': 'keywords',
-        'Creator': 'creator',
-        'Producer': 'producer',
-        'CreationDate': 'creationDate',
-        'ModDate': 'modDate',
-      };
-      final result = <String, String>{};
-      for (final entry in wanted.entries) {
-        final value = entries[entry.key];
-        if (value != null && value.trim().isNotEmpty) {
-          result[entry.value] = value.trim();
-        }
-      }
-      return result;
+      final output = xmpRes.stdout.trim();
+      hasXmp = output.isNotEmpty && output != 'null';
+    } on CancelledException {
+      rethrow;
+    } on AppException {
+      hasXmp = false;
+    }
+    return (metadata: result, hasXmp: hasXmp);
+  }
+
+  Future<Map<String, String>> _readMetadata(
+    File file,
+    String? password,
+    CancellationToken? cancel,
+  ) async {
+    try {
+      return (await _readMetadataFull(file, password, cancel)).metadata;
+    } on CancelledException {
+      rethrow;
     } on AppException catch (error) {
       AppLogger.debug('pdf', 'Метаданные недоступны: ${error.message}');
       return const <String, String>{};
+    }
+  }
+
+  Future<void> _requirePasswordIfEncrypted(
+    File file,
+    String? password,
+    CancellationToken? cancel,
+  ) async {
+    if (!await _isEncrypted(file, cancel)) return;
+    final result = await runner.run(
+      ProcessRequest(
+        executable: _qpdf,
+        arguments: <String>[
+          '--show-npages',
+          if (password != null && password.isNotEmpty) '--password=$password',
+          file.path,
+        ],
+        timeout: const Duration(seconds: 30),
+      ),
+      cancel: cancel,
+    );
+    if (result.exitCode != 0) {
+      throw const EngineException(
+        'PDF защищён паролем: требуется корректный пароль или файл повреждён.',
+      );
+    }
+  }
+
+  @override
+  Future<PdfMetadata> readMetadata(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    await _requireFile(source, 'PDF-файл');
+    cancel?.throwIfCancelled();
+    try {
+      await _requirePasswordIfEncrypted(source, password, cancel);
+      final full = await _readMetadataFull(source, password, cancel);
+      return PdfMetadata.fromMap(full.metadata, hasXmp: full.hasXmp);
+    } on CancelledException {
+      rethrow;
+    } on AppException catch (error) {
+      throw EngineException(
+        'Не удалось прочитать метаданные PDF: ${error.message}',
+        cause: error,
+      );
     }
   }
 
@@ -1052,6 +1114,380 @@ doc.save(${jsonEncode(_jsPath(target))}, "garbage=deduplicate,compress=yes");
       if (!await target.exists() || await target.length() == 0) {
         throw const EngineException('Не удалось очистить метаданные PDF.');
       }
+      return target;
+    } finally {
+      await _deleteDirQuietly(work);
+    }
+  }
+
+  static const Map<String, String> _infoFieldKeys = <String, String>{
+    'title': 'Title',
+    'author': 'Author',
+    'subject': 'Subject',
+    'keywords': 'Keywords',
+    'creator': 'Creator',
+    'producer': 'Producer',
+    'creationDate': 'CreationDate',
+    'modDate': 'ModDate',
+  };
+
+  String _xmlEscape(String value) {
+    final cleaned = value.replaceAll(
+      RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]'),
+      '',
+    );
+    return cleaned
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&apos;');
+  }
+
+  String _buildMetadataXmp(Map<String, String> metadata) {
+    String? read(String key) {
+      final value = metadata[key]?.trim();
+      return value == null || value.isEmpty ? null : value;
+    }
+
+    final title = read('title');
+    final author = read('author');
+    final subject = read('subject');
+    final keywords = read('keywords');
+    final creator = read('creator');
+    final producer = read('producer');
+    final creationDate = read('creationDate');
+    final modDate = read('modDate');
+    final buffer = StringBuffer()
+      ..write('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>')
+      ..write('<x:xmpmeta xmlns:x="adobe:ns:meta/">')
+      ..write(
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+      )
+      ..write(
+        '<rdf:Description rdf:about="" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+        'xmlns:pdf="http://ns.adobe.com/pdf/1.3/">',
+      );
+    if (title != null) {
+      buffer.write(
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">'
+        '${_xmlEscape(title)}</rdf:li></rdf:Alt></dc:title>',
+      );
+    }
+    if (author != null) {
+      buffer.write(
+        '<dc:creator><rdf:Seq><rdf:li>${_xmlEscape(author)}</rdf:li>'
+        '</rdf:Seq></dc:creator>',
+      );
+    }
+    if (subject != null) {
+      buffer.write(
+        '<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'
+        '${_xmlEscape(subject)}</rdf:li></rdf:Alt></dc:description>',
+      );
+    }
+    if (keywords != null) {
+      buffer.write('<pdf:Keywords>${_xmlEscape(keywords)}</pdf:Keywords>');
+    }
+    if (creator != null) {
+      buffer.write('<xmp:CreatorTool>${_xmlEscape(creator)}</xmp:CreatorTool>');
+    }
+    if (producer != null) {
+      buffer.write('<pdf:Producer>${_xmlEscape(producer)}</pdf:Producer>');
+    }
+    if (creationDate != null) {
+      buffer.write(
+        '<xmp:CreateDate>${_xmlEscape(creationDate)}</xmp:CreateDate>',
+      );
+    }
+    if (modDate != null) {
+      buffer.write('<xmp:ModifyDate>${_xmlEscape(modDate)}</xmp:ModifyDate>');
+    }
+    buffer.write('</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>');
+    return buffer.toString();
+  }
+
+  String _toAsciiXml(String xml) {
+    final buffer = StringBuffer();
+    for (final rune in xml.runes) {
+      if (rune <= 0x7F) {
+        buffer.writeCharCode(rune);
+      } else {
+        buffer.write('&#x${rune.toRadixString(16).toUpperCase()};');
+      }
+    }
+    return buffer.toString();
+  }
+
+  @override
+  Future<File> updateMetadata(
+    File source,
+    File target, {
+    required PdfMetadataUpdate update,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    await _requireFile(source, 'PDF-файл');
+    if (!update.hasAnyAction) {
+      throw const EngineException('Не заданы изменения метаданных PDF.');
+    }
+    for (final entry in update.changedFields.entries) {
+      if (entry.value.length > 4096) {
+        throw EngineException(
+          'Значение поля метаданных «${entry.key}» слишком длинное '
+          '(максимум 4096 символов).',
+        );
+      }
+    }
+    onProgress?.call(0.1, 'Подготовка метаданных');
+    final work = await _makeWorkDir(target, 'metadata');
+    try {
+      var workingSource = await _decryptIfNeeded(
+        source,
+        work,
+        password,
+        cancel,
+      );
+      if (update.removeAttachments) {
+        cancel?.throwIfCancelled();
+        final removeArgs = await _attachmentRemoveArgs(
+          workingSource,
+          null,
+          cancel,
+        );
+        if (removeArgs.isNotEmpty) {
+          final withoutAttachments = File(
+            p.join(work.path, 'no_attachments.pdf'),
+          );
+          await _run(
+            _qpdf,
+            <String>[
+              ...removeArgs,
+              workingSource.path,
+              withoutAttachments.path,
+            ],
+            cancel: cancel,
+            allowedExitCodes: const <int>[0, 3],
+          );
+          if (!await withoutAttachments.exists() ||
+              await withoutAttachments.length() == 0) {
+            throw const EngineException('Не удалось удалить вложения PDF.');
+          }
+          workingSource = withoutAttachments;
+        }
+      }
+      onProgress?.call(0.45, 'Обновление Info и XMP');
+      final current = update.touchesMetadata
+          ? (await _readMetadataFull(workingSource, null, cancel)).metadata
+          : const <String, String>{};
+      final merged = <String, String>{};
+      if (update.touchesMetadata) {
+        if (!update.stripAll) merged.addAll(current);
+        for (final entry in update.changedFields.entries) {
+          final value = entry.value.trim();
+          if (value.isEmpty) {
+            merged.remove(entry.key);
+          } else {
+            merged[entry.key] = value;
+          }
+        }
+      }
+      final sets = <String, String>{};
+      final deletes = <String>[];
+      if (update.touchesMetadata && !update.stripAll) {
+        for (final entry in update.changedFields.entries) {
+          final pdfKey = _infoFieldKeys[entry.key]!;
+          final value = entry.value.trim();
+          if (value.isEmpty) {
+            deletes.add(pdfKey);
+          } else {
+            sets[pdfKey] = value;
+          }
+        }
+      }
+      final stripFields = <String, String>{};
+      if (update.touchesMetadata && update.stripAll) {
+        for (final entry in merged.entries) {
+          stripFields[_infoFieldKeys[entry.key]!] = entry.value;
+        }
+      }
+      final xmpAscii = update.touchesMetadata && merged.isNotEmpty
+          ? _toAsciiXml(_buildMetadataXmp(merged))
+          : null;
+      final script = StringBuffer()
+        ..writeln(
+          'var doc = new PDFDocument(${jsonEncode(_jsPath(workingSource))});',
+        )
+        ..writeln('var trailer = doc.getTrailer();')
+        ..writeln('var root = trailer.get("Root");');
+      if (update.touchesMetadata) {
+        if (update.stripAll) {
+          script.writeln('trailer.delete("Info");');
+          if (stripFields.isNotEmpty) {
+            script.writeln('var newInfo = doc.newDictionary();');
+            stripFields.forEach((key, value) {
+              script.writeln(
+                'newInfo.put(${jsonEncode(key)}, '
+                'doc.newString(${jsonEncode(value)}));',
+              );
+            });
+            script.writeln('trailer.put("Info", newInfo);');
+          }
+        } else if (deletes.isNotEmpty) {
+          script
+            ..writeln('var info = trailer.get("Info");')
+            ..writeln(
+              'if (info && !info.isDictionary()) '
+              '{ trailer.delete("Info"); info = null; }',
+            )
+            ..writeln('if (info) {');
+          for (final key in deletes) {
+            script.writeln('  info.delete(${jsonEncode(key)});');
+          }
+          script.writeln('}');
+          if (sets.isNotEmpty) {
+            script.writeln(
+              'if (!info) { info = doc.newDictionary(); '
+              'trailer.put("Info", info); }',
+            );
+            sets.forEach((key, value) {
+              script.writeln(
+                'info.put(${jsonEncode(key)}, '
+                'doc.newString(${jsonEncode(value)}));',
+              );
+            });
+          }
+        } else if (sets.isNotEmpty) {
+          script
+            ..writeln('var info = trailer.get("Info");')
+            ..writeln(
+              'if (info && !info.isDictionary()) '
+              '{ trailer.delete("Info"); info = null; }',
+            )
+            ..writeln(
+              'if (!info) { info = doc.newDictionary(); '
+              'trailer.put("Info", info); }',
+            );
+          sets.forEach((key, value) {
+            script.writeln(
+              'info.put(${jsonEncode(key)}, '
+              'doc.newString(${jsonEncode(value)}));',
+            );
+          });
+        }
+        if (xmpAscii != null) {
+          script
+            ..writeln(
+              'var meta = doc.addStream(new Buffer(${jsonEncode(xmpAscii)}), '
+              'doc.newDictionary());',
+            )
+            ..writeln('meta.put("Type", doc.newName("Metadata"));')
+            ..writeln('meta.put("Subtype", doc.newName("XML"));')
+            ..writeln('root.put("Metadata", meta);');
+        } else {
+          script.writeln('root.delete("Metadata");');
+        }
+      }
+      script.writeln(
+        'doc.save(${jsonEncode(_jsPath(target))}, '
+        '"garbage=deduplicate,compress=yes");',
+      );
+      await _prepareTarget(target);
+      cancel?.throwIfCancelled();
+      await _runJs(
+        work,
+        'update_metadata.js',
+        script.toString(),
+        cancel: cancel,
+      );
+      if (!await target.exists() || await target.length() == 0) {
+        throw const EngineException('Не удалось обновить метаданные PDF.');
+      }
+      onProgress?.call(1.0, 'Готово');
+      return target;
+    } finally {
+      await _deleteDirQuietly(work);
+    }
+  }
+
+  @override
+  Future<File> flatten(
+    File source,
+    File target, {
+    bool annotations = true,
+    bool forms = true,
+    bool removeAnnotations = false,
+    String? password,
+    CancellationToken? cancel,
+    void Function(double fraction, String stage)? onProgress,
+  }) async {
+    await _requireFile(source, 'PDF-файл');
+    final flattenAnnotations = annotations && !removeAnnotations;
+    if (!flattenAnnotations && !forms && !removeAnnotations) {
+      throw const EngineException(
+        'Не выбрано действие: включите объединение аннотаций/форм '
+        'или удаление аннотаций.',
+      );
+    }
+    onProgress?.call(0.1, 'Подготовка документа');
+    final work = await _makeWorkDir(target, 'flatten');
+    try {
+      final workingSource = await _decryptIfNeeded(
+        source,
+        work,
+        password,
+        cancel,
+      );
+      final out = File(p.join(work.path, 'flattened.pdf'));
+      final script = StringBuffer()
+        ..writeln(
+          'var doc = new PDFDocument(${jsonEncode(_jsPath(workingSource))});',
+        );
+      if (flattenAnnotations || forms) {
+        script.writeln(
+          'doc.bake(${flattenAnnotations ? 'true' : 'false'}, '
+          '${forms ? 'true' : 'false'});',
+        );
+      }
+      if (removeAnnotations) {
+        script.writeln('''
+for (var p = 0; p < doc.countPages(); p++) {
+  var pageObj = doc.loadPage(p).getObject();
+  var annots = pageObj.get("Annots");
+  if (!annots) continue;
+  var kept = doc.newArray();
+  for (var i = 0; i < annots.length; i++) {
+    var item = annots.get(i);
+    var subtype = item.get("Subtype");
+    if (subtype && String(subtype) === "/Widget") kept.push(item);
+  }
+  if (kept.length > 0) pageObj.put("Annots", kept);
+  else pageObj.delete("Annots");
+}
+''');
+      }
+      script.writeln(
+        'doc.save(${jsonEncode(_jsPath(out))}, '
+        '"garbage=deduplicate,compress=yes");',
+      );
+      cancel?.throwIfCancelled();
+      await _runJs(work, 'flatten.js', script.toString(), cancel: cancel);
+      if (!await out.exists() || await out.length() == 0) {
+        throw const EngineException(
+          'Не удалось объединить аннотации/формы PDF.',
+        );
+      }
+      await _prepareTarget(target);
+      await out.copy(target.path);
+      if (!await target.exists() || await target.length() == 0) {
+        throw const EngineException(
+          'Не удалось сохранить результат объединения PDF.',
+        );
+      }
+      onProgress?.call(1.0, 'Готово');
       return target;
     } finally {
       await _deleteDirQuietly(work);

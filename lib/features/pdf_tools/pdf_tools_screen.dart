@@ -40,6 +40,9 @@ enum PdfToolMode {
   qr,
   repair,
   extract,
+  metadata,
+  toImages,
+  flatten,
 }
 
 extension on PdfToolMode {
@@ -77,6 +80,12 @@ extension on PdfToolMode {
         return 'pdf.tool.repair';
       case PdfToolMode.extract:
         return 'pdf.tool.extract';
+      case PdfToolMode.metadata:
+        return 'pdf.tool.metadata';
+      case PdfToolMode.toImages:
+        return 'pdf.tool.toImages';
+      case PdfToolMode.flatten:
+        return 'pdf.tool.flatten';
     }
   }
 
@@ -116,9 +125,27 @@ extension on PdfToolMode {
         return Icons.build_outlined;
       case PdfToolMode.extract:
         return Icons.inventory_2_outlined;
+      case PdfToolMode.metadata:
+        return Icons.edit_note_outlined;
+      case PdfToolMode.toImages:
+        return Icons.photo_library_outlined;
+      case PdfToolMode.flatten:
+        return Icons.layers_clear_outlined;
     }
   }
 }
+
+const List<({String key, String labelKey})> _pdfMetadataFields =
+    <({String key, String labelKey})>[
+      (key: 'title', labelKey: 'pdf.metadata.field.title'),
+      (key: 'author', labelKey: 'pdf.metadata.field.author'),
+      (key: 'subject', labelKey: 'pdf.metadata.field.subject'),
+      (key: 'keywords', labelKey: 'pdf.metadata.field.keywords'),
+      (key: 'creator', labelKey: 'pdf.metadata.field.creator'),
+      (key: 'producer', labelKey: 'pdf.metadata.field.producer'),
+      (key: 'creationDate', labelKey: 'pdf.metadata.field.creationDate'),
+      (key: 'modDate', labelKey: 'pdf.metadata.field.modDate'),
+    ];
 
 class _ValidationError implements Exception {
   const _ValidationError(this.message);
@@ -363,6 +390,29 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     'attachments',
   };
 
+  // Метаданные.
+  final Map<String, TextEditingController> _metadataControllers =
+      <String, TextEditingController>{
+        for (final field in _pdfMetadataFields)
+          field.key: TextEditingController(),
+      };
+  bool _metadataStripAll = false;
+  bool _metadataRemoveAttachments = false;
+
+  // PDF → изображения.
+  final TextEditingController _toImagesPages = TextEditingController();
+  final TextEditingController _toImagesDpi = TextEditingController(text: '150');
+  final TextEditingController _toImagesQuality = TextEditingController(
+    text: '85',
+  );
+  String _toImagesFormat = 'png';
+  bool _toImagesGrayscale = false;
+
+  // Flatten аннотаций и форм.
+  bool _flattenAnnotations = true;
+  bool _flattenForms = true;
+  bool _flattenRemoveAnnotations = false;
+
   @override
   void initState() {
     super.initState();
@@ -418,6 +468,10 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
       _qrDpi,
       _qrPayloads,
       _qrTitle,
+      _toImagesPages,
+      _toImagesDpi,
+      _toImagesQuality,
+      ..._metadataControllers.values,
       ..._formValues.values,
     ]) {
       controller.dispose();
@@ -1848,6 +1902,77 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     await _submit('pdf.extract', input, 'pdf.action.extract');
   }
 
+  Future<void> _actionMetadata() async {
+    final files = _requireFiles(1);
+    final source = files.first;
+    final fields = <String, Object?>{};
+    for (final field in _pdfMetadataFields) {
+      final value = _metadataControllers[field.key]!.text.trim();
+      if (value.isNotEmpty) fields[field.key] = value;
+    }
+    if (fields.isEmpty && !_metadataStripAll && !_metadataRemoveAttachments) {
+      throw _ValidationError(context.tr('pdf.metadata.needChanges'));
+    }
+    await _submit(
+      'pdf.metadata',
+      _withOutput(<String, Object?>{
+        'source': source.path,
+        if (fields.isNotEmpty) 'fields': fields,
+        'stripAll': _metadataStripAll,
+        'removeAttachments': _metadataRemoveAttachments,
+        if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
+      }),
+      'pdf.action.metadata',
+    );
+  }
+
+  Future<void> _actionToImages() async {
+    final files = _requireFiles(1);
+    final source = files.first;
+    final dpi = _readInt(_toImagesDpi, 'pdf.toImages.dpi', min: 72, max: 600);
+    final quality = _readInt(
+      _toImagesQuality,
+      'pdf.toImages.quality',
+      min: 1,
+      max: 100,
+    );
+    final pages = _toImagesPages.text.trim();
+    await _submit(
+      'pdf.toImages',
+      _withOutput(<String, Object?>{
+        'source': source.path,
+        'pages': pages.isEmpty ? 'all' : pages,
+        'format': _toImagesFormat,
+        'dpi': dpi,
+        'quality': quality,
+        'grayscale': _toImagesGrayscale,
+        if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
+      }),
+      'pdf.action.toImages',
+    );
+  }
+
+  Future<void> _actionFlatten() async {
+    final files = _requireFiles(1);
+    final source = files.first;
+    final flattenAnnotations =
+        _flattenAnnotations && !_flattenRemoveAnnotations;
+    if (!flattenAnnotations && !_flattenForms && !_flattenRemoveAnnotations) {
+      throw _ValidationError(context.tr('pdf.flatten.needAction'));
+    }
+    await _submit(
+      'pdf.flatten',
+      _withOutput(<String, Object?>{
+        'source': source.path,
+        'annotations': _flattenAnnotations,
+        'forms': _flattenForms,
+        'removeAnnotations': _flattenRemoveAnnotations,
+        if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
+      }),
+      'pdf.action.flatten',
+    );
+  }
+
   /* --------------------------------------------------------------- UI */
 
   @override
@@ -2272,7 +2397,147 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
         return _buildRepair();
       case PdfToolMode.extract:
         return _buildExtract();
+      case PdfToolMode.metadata:
+        return _buildMetadata();
+      case PdfToolMode.toImages:
+        return _buildToImages();
+      case PdfToolMode.flatten:
+        return _buildFlatten();
     }
+  }
+
+  Widget _buildMetadata() {
+    final l10n = context;
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          l10n.tr('pdf.metadata.section'),
+          style: theme.textTheme.titleSmall,
+        ),
+        const SizedBox(height: 8),
+        for (final field in _pdfMetadataFields)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _field(
+              _metadataControllers[field.key]!,
+              field.labelKey,
+              key: ValueKey<String>('pdf-metadata-${field.key}'),
+            ),
+          ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.metadata.stripAll')),
+          value: _metadataStripAll,
+          onChanged: (value) =>
+              setState(() => _metadataStripAll = value ?? false),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.metadata.removeAttachments')),
+          value: _metadataRemoveAttachments,
+          onChanged: (value) =>
+              setState(() => _metadataRemoveAttachments = value ?? false),
+        ),
+        const SizedBox(height: 4),
+        _note(l10n.tr('pdf.metadata.hint')),
+        _actionButton(
+          key: 'pdf-action-metadata',
+          labelKey: 'pdf.action.metadata',
+          action: _actionMetadata,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildToImages() {
+    final l10n = context;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _wrapFields(<Widget>[
+          _field(
+            _toImagesPages,
+            'pdf.toImages.pages',
+            hint: l10n.tr('pdf.toImages.pagesHint'),
+            key: const ValueKey<String>('pdf-to-images-pages'),
+          ),
+          _dropdown(
+            key: 'pdf-to-images-format',
+            labelKey: 'pdf.toImages.format',
+            value: _toImagesFormat,
+            options: const <({String value, String labelKey})>[
+              (value: 'png', labelKey: 'pdf.toImages.format.png'),
+              (value: 'jpg', labelKey: 'pdf.toImages.format.jpg'),
+            ],
+            onChanged: (value) => setState(() => _toImagesFormat = value),
+          ),
+          _field(
+            _toImagesDpi,
+            'pdf.toImages.dpi',
+            keyboardType: TextInputType.number,
+            key: const ValueKey<String>('pdf-to-images-dpi'),
+          ),
+          _field(
+            _toImagesQuality,
+            'pdf.toImages.quality',
+            keyboardType: TextInputType.number,
+            key: const ValueKey<String>('pdf-to-images-quality'),
+          ),
+        ]),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.toImages.grayscale')),
+          value: _toImagesGrayscale,
+          onChanged: (value) =>
+              setState(() => _toImagesGrayscale = value ?? false),
+        ),
+        const SizedBox(height: 4),
+        _note(l10n.tr('pdf.toImages.hint')),
+        _actionButton(
+          key: 'pdf-action-to-images',
+          labelKey: 'pdf.action.toImages',
+          action: _actionToImages,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFlatten() {
+    final l10n = context;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.flatten.annotations')),
+          value: _flattenAnnotations,
+          onChanged: (value) =>
+              setState(() => _flattenAnnotations = value ?? false),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.flatten.forms')),
+          value: _flattenForms,
+          onChanged: (value) => setState(() => _flattenForms = value ?? false),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.tr('pdf.flatten.removeAnnotations')),
+          value: _flattenRemoveAnnotations,
+          onChanged: (value) =>
+              setState(() => _flattenRemoveAnnotations = value ?? false),
+        ),
+        const SizedBox(height: 4),
+        _note(l10n.tr('pdf.flatten.hint')),
+        _actionButton(
+          key: 'pdf-action-flatten',
+          labelKey: 'pdf.action.flatten',
+          action: _actionFlatten,
+        ),
+      ],
+    );
   }
 
   Widget _buildExtract() {

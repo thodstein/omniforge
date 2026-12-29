@@ -24,6 +24,8 @@ enum ImageToolMode {
   compress,
   convert,
   resize,
+  split,
+  adjust,
   strip,
   preprocess,
   stitch,
@@ -39,6 +41,10 @@ extension on ImageToolMode {
         return 'imageTools.mode.convert';
       case ImageToolMode.resize:
         return 'imageTools.mode.resize';
+      case ImageToolMode.split:
+        return 'imageTools.mode.split';
+      case ImageToolMode.adjust:
+        return 'imageTools.mode.adjust';
       case ImageToolMode.strip:
         return 'imageTools.mode.strip';
       case ImageToolMode.preprocess:
@@ -58,6 +64,10 @@ extension on ImageToolMode {
         return Icons.sync_alt;
       case ImageToolMode.resize:
         return Icons.photo_size_select_large_outlined;
+      case ImageToolMode.split:
+        return Icons.grid_on_outlined;
+      case ImageToolMode.adjust:
+        return Icons.tune;
       case ImageToolMode.strip:
         return Icons.location_off_outlined;
       case ImageToolMode.preprocess:
@@ -72,6 +82,23 @@ extension on ImageToolMode {
   bool get isBatchFileMode =>
       this != ImageToolMode.stitch && this != ImageToolMode.contactSheet;
 }
+
+const List<String> _adjustPresets = <String>[
+  'none',
+  'grayscale',
+  'invert',
+  'sepia',
+  'blur',
+  'pixelate',
+  'vignette',
+  'solarize',
+  'threshold',
+  'sketch',
+  'sobel',
+  'emboss',
+  'auto',
+  'normalize',
+];
 
 class _ValidationError implements Exception {
   const _ValidationError(this.message);
@@ -113,6 +140,29 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
   final TextEditingController _tileSizeController = TextEditingController(
     text: '240',
   );
+  final TextEditingController _splitRowsController = TextEditingController(
+    text: '2',
+  );
+  final TextEditingController _splitColumnsController = TextEditingController(
+    text: '2',
+  );
+  final TextEditingController _splitRowPercentagesController =
+      TextEditingController();
+  final TextEditingController _splitColumnPercentagesController =
+      TextEditingController();
+  final TextEditingController _splitQualityController = TextEditingController();
+  final TextEditingController _adjustBrightnessController =
+      TextEditingController();
+  final TextEditingController _adjustContrastController =
+      TextEditingController();
+  final TextEditingController _adjustSaturationController =
+      TextEditingController();
+  final TextEditingController _adjustGammaController = TextEditingController();
+  final TextEditingController _adjustExposureController =
+      TextEditingController();
+  final TextEditingController _adjustHueController = TextEditingController();
+  final TextEditingController _adjustQualityController =
+      TextEditingController();
 
   final List<String> _files = <String>[];
   final Set<String> _fileKeys = <String>{};
@@ -122,6 +172,9 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
   String _convertFormat = 'jpg';
   String _resizeFormat = 'keep';
   String _resizeMode = 'fit';
+  String _splitFormat = 'keep';
+  String _adjustPreset = 'none';
+  String _adjustFormat = 'keep';
   bool _stripOnConvert = true;
   bool _grayscale = false;
   bool _allowEnlarge = false;
@@ -152,6 +205,18 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     _resizePercentController.dispose();
     _columnsController.dispose();
     _tileSizeController.dispose();
+    _splitRowsController.dispose();
+    _splitColumnsController.dispose();
+    _splitRowPercentagesController.dispose();
+    _splitColumnPercentagesController.dispose();
+    _splitQualityController.dispose();
+    _adjustBrightnessController.dispose();
+    _adjustContrastController.dispose();
+    _adjustSaturationController.dispose();
+    _adjustGammaController.dispose();
+    _adjustExposureController.dispose();
+    _adjustHueController.dispose();
+    _adjustQualityController.dispose();
     super.dispose();
   }
 
@@ -481,6 +546,44 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     return value;
   }
 
+  List<double>? _splitPercentages(
+    String raw,
+    int expectedCount,
+    String errorMessage,
+  ) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final values = <double>[];
+    for (final part in text.split(RegExp(r'[/;,\s]+'))) {
+      final token = part.trim();
+      if (token.isEmpty) continue;
+      final parsed = double.tryParse(token.replaceAll(',', '.'));
+      if (parsed == null || !parsed.isFinite || parsed <= 0) {
+        throw _ValidationError(errorMessage);
+      }
+      values.add(parsed);
+    }
+    if (values.length != expectedCount) {
+      throw _ValidationError(errorMessage);
+    }
+    return values;
+  }
+
+  double? _adjustNumber(
+    TextEditingController controller,
+    double min,
+    double max,
+    String errorMessage,
+  ) {
+    final raw = controller.text.trim();
+    if (raw.isEmpty) return null;
+    final value = double.tryParse(raw.replaceAll(',', '.'));
+    if (value == null || !value.isFinite || value < min || value > max) {
+      throw _ValidationError(errorMessage);
+    }
+    return value;
+  }
+
   String _currentNote(AppLocalizations l10n) {
     switch (_mode) {
       case ImageToolMode.compress:
@@ -497,6 +600,10 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
         return l10n.tr('imageTools.overwriteHint');
       case ImageToolMode.resize:
         return l10n.tr('imageTools.resizeNote');
+      case ImageToolMode.split:
+        return l10n.tr('imageTools.splitNote');
+      case ImageToolMode.adjust:
+        return l10n.tr('imageTools.adjustNote');
     }
   }
 
@@ -621,6 +728,134 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 'percent': ?percent,
                 'mode': _resizeMode,
                 'allowEnlarge': _allowEnlarge,
+                ..._outputInput(outputDir),
+              },
+            ),
+        ];
+      case ImageToolMode.split:
+        final rows = int.tryParse(_splitRowsController.text.trim());
+        final columns = int.tryParse(_splitColumnsController.text.trim());
+        if (rows == null ||
+            columns == null ||
+            rows < 1 ||
+            rows > 20 ||
+            columns < 1 ||
+            columns > 20 ||
+            (rows == 1 && columns == 1)) {
+          throw _ValidationError(l10n.tr('imageTools.split.invalidGrid'));
+        }
+        final rowPercentages = _splitPercentages(
+          _splitRowPercentagesController.text,
+          rows,
+          l10n.tr('imageTools.split.invalidRowPercentages'),
+        );
+        final columnPercentages = _splitPercentages(
+          _splitColumnPercentagesController.text,
+          columns,
+          l10n.tr('imageTools.split.invalidColumnPercentages'),
+        );
+        final qualityRaw = _splitQualityController.text.trim();
+        int? quality;
+        if (qualityRaw.isNotEmpty) {
+          quality = int.tryParse(qualityRaw);
+          if (quality == null || quality < 1 || quality > 100) {
+            throw _ValidationError(l10n.tr('imageTools.invalidQuality'));
+          }
+        }
+        final formats = engine.outputFormats
+            .where(
+              (item) => const <String>{'jpg', 'png', 'webp'}.contains(item),
+            )
+            .toList(growable: false);
+        final format = _splitFormat == 'keep' || formats.contains(_splitFormat)
+            ? _splitFormat
+            : 'keep';
+        return <JobRequest>[
+          for (final path in _files)
+            JobRequest(
+              kind: 'image.split',
+              input: <String, Object?>{
+                'source': path,
+                'rows': rows,
+                'columns': columns,
+                'rowPercentages': ?rowPercentages,
+                'columnPercentages': ?columnPercentages,
+                'format': format,
+                'quality': ?quality,
+                ..._outputInput(outputDir),
+              },
+            ),
+        ];
+      case ImageToolMode.adjust:
+        final invalid = l10n.tr('imageTools.adjust.invalidParams');
+        final brightness = _adjustNumber(
+          _adjustBrightnessController,
+          -100,
+          100,
+          invalid,
+        );
+        final contrast = _adjustNumber(
+          _adjustContrastController,
+          -100,
+          100,
+          invalid,
+        );
+        final saturation = _adjustNumber(
+          _adjustSaturationController,
+          0,
+          2,
+          invalid,
+        );
+        final gamma = _adjustNumber(_adjustGammaController, 0.1, 5, invalid);
+        final exposure = _adjustNumber(
+          _adjustExposureController,
+          0,
+          2,
+          invalid,
+        );
+        final hue = _adjustNumber(_adjustHueController, -180, 180, invalid);
+        final hasManual =
+            brightness != null ||
+            contrast != null ||
+            saturation != null ||
+            gamma != null ||
+            exposure != null ||
+            hue != null;
+        if (_adjustPreset == 'none' && !hasManual) {
+          throw _ValidationError(l10n.tr('imageTools.adjust.needParams'));
+        }
+        final qualityRaw = _adjustQualityController.text.trim();
+        int? quality;
+        if (qualityRaw.isNotEmpty) {
+          quality = int.tryParse(qualityRaw);
+          if (quality == null || quality < 1 || quality > 100) {
+            throw _ValidationError(l10n.tr('imageTools.invalidQuality'));
+          }
+        }
+        final formats = engine.outputFormats
+            .where(
+              (item) => const <String>{'jpg', 'png', 'webp'}.contains(item),
+            )
+            .toList(growable: false);
+        final format =
+            _adjustFormat == 'keep' || formats.contains(_adjustFormat)
+            ? _adjustFormat
+            : 'keep';
+        return <JobRequest>[
+          for (final path in _files)
+            JobRequest(
+              kind: 'image.adjust',
+              input: <String, Object?>{
+                'source': path,
+                'preset': _adjustPreset,
+                'brightness': ?brightness,
+                'contrast': ?contrast,
+                'saturation': ?saturation,
+                'gamma': ?gamma,
+                'exposure': ?exposure,
+                'hue': ?hue,
+                'format': format,
+                'quality': ?quality,
                 ..._outputInput(outputDir),
               },
             ),
@@ -1256,6 +1491,184 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 : (value) => setState(() => _allowEnlarge = value),
           ),
         ];
+      case ImageToolMode.split:
+        final formats = engine.outputFormats
+            .where(
+              (item) => const <String>{'jpg', 'png', 'webp'}.contains(item),
+            )
+            .toList(growable: false);
+        final formatValue =
+            _splitFormat == 'keep' || formats.contains(_splitFormat)
+            ? _splitFormat
+            : 'keep';
+        return <Widget>[
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: <Widget>[
+              SizedBox(
+                width: 120,
+                child: _numberField(
+                  controller: _splitRowsController,
+                  label: l10n.tr('imageTools.split.rows'),
+                ),
+              ),
+              SizedBox(
+                width: 120,
+                child: _numberField(
+                  controller: _splitColumnsController,
+                  label: l10n.tr('imageTools.split.columns'),
+                ),
+              ),
+              SizedBox(
+                width: 150,
+                child: _dropdown<String>(
+                  label: l10n.tr('imageTools.format'),
+                  value: formatValue,
+                  items: <String>['keep', ...formats],
+                  labelBuilder: (value) => value == 'keep'
+                      ? l10n.tr('imageTools.keepFormat')
+                      : value.toUpperCase(),
+                  onChanged: (value) => setState(() => _splitFormat = value),
+                ),
+              ),
+              SizedBox(
+                width: 130,
+                child: _numberField(
+                  controller: _splitQualityController,
+                  label: l10n.tr('imageTools.quality'),
+                  hint: l10n.tr('imageTools.auto'),
+                ),
+              ),
+              SizedBox(
+                width: 230,
+                child: TextField(
+                  controller: _splitRowPercentagesController,
+                  keyboardType: TextInputType.text,
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.,/\s]')),
+                  ],
+                  decoration: _inputDecoration(
+                    l10n.tr('imageTools.split.rowPercentages'),
+                    hint: l10n.tr('imageTools.split.percentHint'),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 230,
+                child: TextField(
+                  controller: _splitColumnPercentagesController,
+                  keyboardType: TextInputType.text,
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.,/\s]')),
+                  ],
+                  decoration: _inputDecoration(
+                    l10n.tr('imageTools.split.columnPercentages'),
+                    hint: l10n.tr('imageTools.split.percentHint'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ];
+      case ImageToolMode.adjust:
+        final formats = engine.outputFormats
+            .where(
+              (item) => const <String>{'jpg', 'png', 'webp'}.contains(item),
+            )
+            .toList(growable: false);
+        final formatValue =
+            _adjustFormat == 'keep' || formats.contains(_adjustFormat)
+            ? _adjustFormat
+            : 'keep';
+        return <Widget>[
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: <Widget>[
+              SizedBox(
+                width: 230,
+                child: _dropdown<String>(
+                  label: l10n.tr('imageTools.adjust.preset'),
+                  value: _adjustPreset,
+                  items: _adjustPresets,
+                  labelBuilder: (value) =>
+                      l10n.tr('imageTools.adjust.preset.$value'),
+                  onChanged: (value) => setState(() => _adjustPreset = value),
+                ),
+              ),
+              SizedBox(
+                width: 150,
+                child: _dropdown<String>(
+                  label: l10n.tr('imageTools.format'),
+                  value: formatValue,
+                  items: <String>['keep', ...formats],
+                  labelBuilder: (value) => value == 'keep'
+                      ? l10n.tr('imageTools.keepFormat')
+                      : value.toUpperCase(),
+                  onChanged: (value) => setState(() => _adjustFormat = value),
+                ),
+              ),
+              SizedBox(
+                width: 130,
+                child: _numberField(
+                  controller: _adjustQualityController,
+                  label: l10n.tr('imageTools.quality'),
+                  hint: l10n.tr('imageTools.auto'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: <Widget>[
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustBrightnessController,
+                  label: l10n.tr('imageTools.adjust.brightness'),
+                ),
+              ),
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustContrastController,
+                  label: l10n.tr('imageTools.adjust.contrast'),
+                ),
+              ),
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustSaturationController,
+                  label: l10n.tr('imageTools.adjust.saturation'),
+                ),
+              ),
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustGammaController,
+                  label: l10n.tr('imageTools.adjust.gamma'),
+                ),
+              ),
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustExposureController,
+                  label: l10n.tr('imageTools.adjust.exposure'),
+                ),
+              ),
+              SizedBox(
+                width: 190,
+                child: _decimalField(
+                  controller: _adjustHueController,
+                  label: l10n.tr('imageTools.adjust.hue'),
+                ),
+              ),
+            ],
+          ),
+        ];
       case ImageToolMode.strip:
         return const <Widget>[];
       case ImageToolMode.preprocess:
@@ -1347,6 +1760,24 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
         FilteringTextInputFormatter.digitsOnly,
       ],
       decoration: _inputDecoration(label, hint: hint),
+    );
+  }
+
+  Widget _decimalField({
+    required TextEditingController controller,
+    required String label,
+  }) {
+    return TextField(
+      controller: controller,
+      enabled: !_processing,
+      keyboardType: const TextInputType.numberWithOptions(
+        signed: true,
+        decimal: true,
+      ),
+      inputFormatters: <TextInputFormatter>[
+        FilteringTextInputFormatter.allow(RegExp(r'[0-9.,\-]')),
+      ],
+      decoration: _inputDecoration(label),
     );
   }
 

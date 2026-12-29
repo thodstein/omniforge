@@ -22,6 +22,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.color.PDOutputIntent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -447,6 +448,74 @@ class PdfBoxAndroidIntegrationTest {
                 assertTrue(payload.contentEquals(bytes))
             } finally {
                 reloaded.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun metadataInfoAndXmpRoundTripSurviveSave() {
+        val dir = tempDir("omniforge-pdf-metadata")
+        try {
+            val file = File(dir, "metadata.pdf")
+            val doc = PDDocument()
+            try {
+                doc.addPage(PDPage(PDRectangle(0f, 0f, 100f, 100f)))
+                val info = PDDocumentInformation()
+                info.title = "Заголовок"
+                info.author = "Автор"
+                info.subject = "Тема"
+                info.keywords = "альфа, бета"
+                info.creator = "OmniForge"
+                info.cosObject.setString(COSName.CREATION_DATE, "D:20261229120000Z")
+                doc.documentInformation = info
+                val metadata = PDMetadata(doc)
+                metadata.importXMPMetadata(
+                    (
+                        "<x:xmpmeta><rdf:RDF><rdf:Description><dc:title>Заголовок</dc:title>" +
+                            "</rdf:Description></rdf:RDF></x:xmpmeta>"
+                    ).toByteArray(Charsets.UTF_8),
+                )
+                doc.documentCatalog.metadata = metadata
+                doc.save(file)
+            } finally {
+                doc.close()
+            }
+            val reloaded = PDDocument.load(file, "")
+            try {
+                val info = reloaded.documentInformation
+                assertEquals("Заголовок", info.title)
+                assertEquals("Автор", info.author)
+                assertEquals("Тема", info.subject)
+                assertEquals("альфа, бета", info.keywords)
+                assertEquals("OmniForge", info.creator)
+                assertEquals("D:20261229120000Z", info.cosObject.getString(COSName.CREATION_DATE))
+                val xmp = reloaded.documentCatalog.metadata
+                assertNotNull(xmp)
+                val xmpText = xmp!!.exportXMPMetadata().use { it.readBytes().toString(Charsets.UTF_8) }
+                assertTrue(xmpText.contains("Заголовок"))
+            } finally {
+                reloaded.close()
+            }
+
+            val cleared = File(dir, "metadata-cleared.pdf")
+            val clearDoc = PDDocument.load(file, "")
+            try {
+                clearDoc.documentInformation = PDDocumentInformation()
+                clearDoc.document.trailer.removeItem(COSName.INFO)
+                clearDoc.documentCatalog.metadata = null
+                clearDoc.documentCatalog.cosObject.removeItem(COSName.METADATA)
+                clearDoc.save(cleared)
+            } finally {
+                clearDoc.close()
+            }
+            val clearedDoc = PDDocument.load(cleared, "")
+            try {
+                assertNull(clearedDoc.documentInformation.title)
+                assertNull(clearedDoc.documentCatalog.metadata)
+            } finally {
+                clearedDoc.close()
             }
         } finally {
             dir.deleteRecursively()

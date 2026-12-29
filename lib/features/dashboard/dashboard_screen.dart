@@ -4,9 +4,118 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/l10n/app_localizations.dart';
+import '../archive_tools/archive_tools_screen.dart';
+import '../convert/document_tools_screen.dart';
+import '../image_tools/image_tools_screen.dart';
+import '../media_tools/media_tools_screen.dart';
+import '../ocr/ocr_tools_screen.dart';
+import '../pdf_tools/pdf_tools_screen.dart';
+import '../preview/safe_preview_screen.dart';
+import '../shell/command_palette.dart';
 import 'import_queue_controller.dart';
+
+class _ImportAction {
+  const _ImportAction({
+    required this.id,
+    required this.icon,
+    required this.titleKey,
+    required this.builder,
+  });
+
+  final String id;
+  final IconData icon;
+  final String titleKey;
+  final WidgetBuilder builder;
+}
+
+const Set<String> _previewableExtensions = <String>{
+  '.pdf',
+  '.docx',
+  '.eml',
+  '.msg',
+};
+
+List<_ImportAction> _actionsForItem(ImportItem item) {
+  final path = item.path;
+  final actions = <_ImportAction>[];
+  void add(String id, IconData icon, String titleKey, WidgetBuilder builder) {
+    actions.add(
+      _ImportAction(id: id, icon: icon, titleKey: titleKey, builder: builder),
+    );
+  }
+
+  if (item.isDirectory) {
+    add(
+      'archives',
+      Icons.folder_zip_outlined,
+      'tools.archives.title',
+      (_) => ArchiveToolsScreen(initialFiles: <String>[path]),
+    );
+    return actions;
+  }
+  switch (item.kindKey) {
+    case 'dashboard.kind.image':
+      add(
+        'images',
+        Icons.image_outlined,
+        'tools.images.title',
+        (_) => ImageToolsScreen(initialFiles: <String>[path]),
+      );
+      add(
+        'ocr',
+        Icons.text_snippet_outlined,
+        'tools.ocr.title',
+        (_) => OcrToolsScreen(initialFiles: <String>[path]),
+      );
+    case 'dashboard.kind.pdf':
+      add(
+        'pdf',
+        Icons.picture_as_pdf_outlined,
+        'tools.pdf.title',
+        (_) => PdfToolsScreen(initialFiles: <String>[path]),
+      );
+      add(
+        'ocr',
+        Icons.text_snippet_outlined,
+        'tools.ocr.title',
+        (_) => OcrToolsScreen(initialFiles: <String>[path]),
+      );
+    case 'dashboard.kind.media':
+    case 'dashboard.kind.audio':
+      add(
+        'media',
+        Icons.perm_media_outlined,
+        'tools.media.title',
+        (_) => MediaToolsScreen(initialFiles: <String>[path]),
+      );
+    case 'dashboard.kind.archive':
+      add(
+        'archives',
+        Icons.folder_zip_outlined,
+        'tools.archives.title',
+        (_) => ArchiveToolsScreen(initialFiles: <String>[path]),
+      );
+    default:
+      add(
+        'documents',
+        Icons.description_outlined,
+        'tools.documents.title',
+        (_) => DocumentToolsScreen(initialFiles: <String>[path]),
+      );
+  }
+  if (_previewableExtensions.contains(p.extension(path).toLowerCase())) {
+    add(
+      'preview',
+      Icons.verified_user_outlined,
+      'tools.preview.title',
+      (_) => SafePreviewScreen(initialFile: path),
+    );
+  }
+  return actions;
+}
 
 /// Рабочая область: приём файлов (drag-and-drop, выбор, Share Intent) и
 /// список подготовленных к обработке элементов.
@@ -145,6 +254,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   icon: const Icon(Icons.note_add_outlined),
                   label: Text(l10n.tr('dashboard.chooseFiles')),
                 ),
+                IconButton.outlined(
+                  key: const ValueKey<String>('dashboard-open-palette'),
+                  tooltip: l10n.tr('shell.commandPalette'),
+                  onPressed: () => showCommandPalette(context, ref),
+                  icon: const Icon(Icons.search),
+                ),
               ],
             ),
           ],
@@ -225,6 +340,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       for (var i = 0; i < items.length; i++)
                         _ImportTile(
                           item: items[i],
+                          actions: _actionsForItem(items[i]),
+                          onOpenAction: (action) => Navigator.of(context).push(
+                            MaterialPageRoute<void>(builder: action.builder),
+                          ),
                           onRemove: () => ref
                               .read(importQueueProvider.notifier)
                               .removeAt(i),
@@ -239,16 +358,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(Icons.info_outline, color: theme.colorScheme.primary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    l10n.tr('dashboard.stageNote'),
-                    style: theme.textTheme.bodySmall,
-                  ),
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.lightbulb_outline,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      l10n.tr('dashboard.howto.title'),
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  l10n.tr('dashboard.howto.step1'),
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l10n.tr('dashboard.howto.step2'),
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l10n.tr('dashboard.howto.step3'),
+                  style: theme.textTheme.bodySmall,
                 ),
               ],
             ),
@@ -323,9 +462,16 @@ class _DropArea extends StatelessWidget {
 }
 
 class _ImportTile extends StatelessWidget {
-  const _ImportTile({required this.item, required this.onRemove});
+  const _ImportTile({
+    required this.item,
+    required this.actions,
+    required this.onOpenAction,
+    required this.onRemove,
+  });
 
   final ImportItem item;
+  final List<_ImportAction> actions;
+  final ValueChanged<_ImportAction> onOpenAction;
   final VoidCallback onRemove;
 
   IconData _iconFor(String kindKey) {
@@ -373,10 +519,43 @@ class _ImportTile extends StatelessWidget {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      trailing: IconButton(
-        tooltip: context.tr('dashboard.removeItem'),
-        onPressed: onRemove,
-        icon: const Icon(Icons.close),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          PopupMenuButton<_ImportAction>(
+            key: ValueKey<String>('dashboard-action-${item.name}'),
+            tooltip: context.tr('dashboard.actions'),
+            icon: const Icon(Icons.open_in_new),
+            onSelected: onOpenAction,
+            itemBuilder: (menuContext) => <PopupMenuEntry<_ImportAction>>[
+              for (final action in actions)
+                PopupMenuItem<_ImportAction>(
+                  value: action,
+                  child: Row(
+                    children: <Widget>[
+                      Icon(action.icon, size: 18),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          context.tr(
+                            'dashboard.openIn',
+                            params: <String, String>{
+                              'tool': context.tr(action.titleKey),
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          IconButton(
+            tooltip: context.tr('dashboard.removeItem'),
+            onPressed: onRemove,
+            icon: const Icon(Icons.close),
+          ),
+        ],
       ),
     );
   }

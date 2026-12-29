@@ -720,5 +720,278 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
       final health = await engine.probe();
       if (available) expect(health.available, isTrue);
     });
+
+    test('readMetadata/updateMetadata: Info и XMP, очистка полей, stripAll, вложения', () async {
+      final source = await fixture(
+        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
+      );
+      final before = await engine.readMetadata(source);
+      expect(before.title, isNull);
+      expect(before.author, isNull);
+      expect(before.creator, 'TeX');
+      expect(before.producer, 'pdfTeX-1.40.26');
+      expect(before.creationDate, isNotNull);
+      expect(before.modDate, isNotNull);
+      expect(before.hasXmp, isFalse);
+      expect(before.toMap().containsKey('title'), isFalse);
+
+      final updated = File(p.join(sandbox.path, 'meta_updated.pdf'));
+      await engine.updateMetadata(
+        source,
+        updated,
+        update: const PdfMetadataUpdate(
+          title: 'Новый заголовок',
+          author: 'Иван Петров',
+          subject: 'Тестовый документ',
+          keywords: 'альфа, бета; гамма',
+          creator: 'OmniForge',
+          modDate: 'D:20261229120000Z',
+        ),
+      );
+      var meta = await engine.readMetadata(updated);
+      expect(meta.title, 'Новый заголовок');
+      expect(meta.author, 'Иван Петров');
+      expect(meta.subject, 'Тестовый документ');
+      expect(meta.keywords, 'альфа, бета; гамма');
+      expect(meta.keywordList, <String>['альфа', 'бета', 'гамма']);
+      expect(meta.creator, 'OmniForge');
+      expect(meta.producer, 'pdfTeX-1.40.26');
+      expect(meta.modDate, 'D:20261229120000Z');
+      expect(meta.hasXmp, isTrue);
+      expect((await engine.info(updated)).metadata['title'], 'Новый заголовок');
+      final updatedRaw = latin1.decode(
+        await updated.readAsBytes(),
+        allowInvalid: true,
+      );
+      expect(updatedRaw, contains('xmpmeta'));
+      expect(updatedRaw, contains('dc:title'));
+      expect(updatedRaw, contains('&#x41D;'));
+      expect(await engine.validate(updated), isTrue);
+      expect(
+        await engine.extractText(updated, pageIndex: 0),
+        contains('Mushroom'),
+      );
+
+      final cleared = File(p.join(sandbox.path, 'meta_cleared.pdf'));
+      await engine.updateMetadata(
+        updated,
+        cleared,
+        update: const PdfMetadataUpdate(
+          title: '',
+          author: '',
+          keywords: '',
+          modDate: '',
+        ),
+      );
+      meta = await engine.readMetadata(cleared);
+      expect(meta.title, isNull);
+      expect(meta.author, isNull);
+      expect(meta.keywords, isNull);
+      expect(meta.modDate, isNull);
+      expect(meta.subject, 'Тестовый документ');
+      expect(meta.creator, 'OmniForge');
+      expect(meta.hasXmp, isTrue);
+
+      final strippedWithTitle = File(p.join(sandbox.path, 'meta_strip1.pdf'));
+      await engine.updateMetadata(
+        updated,
+        strippedWithTitle,
+        update: const PdfMetadataUpdate(
+          stripAll: true,
+          title: 'Только заголовок',
+        ),
+      );
+      meta = await engine.readMetadata(strippedWithTitle);
+      expect(meta.toMap(), <String, String>{'title': 'Только заголовок'});
+      expect(meta.hasXmp, isTrue);
+
+      final fullyStripped = File(p.join(sandbox.path, 'meta_strip2.pdf'));
+      await engine.updateMetadata(
+        updated,
+        fullyStripped,
+        update: const PdfMetadataUpdate(stripAll: true),
+      );
+      meta = await engine.readMetadata(fullyStripped);
+      expect(meta.toMap(), isEmpty);
+      expect(meta.hasXmp, isFalse);
+      expect((await engine.info(fullyStripped)).metadata, isEmpty);
+      final strippedRaw = latin1.decode(
+        await fullyStripped.readAsBytes(),
+        allowInvalid: true,
+      );
+      expect(strippedRaw, isNot(contains('xmpmeta')));
+
+      final portfolio = await fixture(
+        'donors/Stirling-PDF/frontend/src/editor/core/tests/test-fixtures/viewer-portfolio-sample.pdf',
+        'portfolio.pdf',
+      );
+      Future<Map<String, Object?>> attachmentsOf(File file) async {
+        final res = await Process.run(
+          qpdf,
+          <String>['--json', '--json-key=attachments', file.path],
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+        expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+        final decoded = jsonDecode(res.stdout as String) as Map;
+        return (decoded['attachments'] as Map).cast<String, Object?>();
+      }
+
+      expect(await attachmentsOf(portfolio), isNotEmpty);
+      final withoutAttachments = File(
+        p.join(sandbox.path, 'portfolio_noatt.pdf'),
+      );
+      await engine.updateMetadata(
+        portfolio,
+        withoutAttachments,
+        update: const PdfMetadataUpdate(removeAttachments: true),
+      );
+      expect(await attachmentsOf(withoutAttachments), isEmpty);
+      expect(
+        (await engine.info(withoutAttachments)).pageCount,
+        (await engine.info(portfolio)).pageCount,
+      );
+
+      final strippedKeepAttachments = File(
+        p.join(sandbox.path, 'portfolio_strip.pdf'),
+      );
+      await engine.updateMetadata(
+        portfolio,
+        strippedKeepAttachments,
+        update: const PdfMetadataUpdate(stripAll: true),
+      );
+      expect(await attachmentsOf(strippedKeepAttachments), isNotEmpty);
+
+      await expectLater(
+        engine.updateMetadata(
+          source,
+          File(p.join(sandbox.path, 'meta_noop.pdf')),
+          update: const PdfMetadataUpdate(),
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    }, skip: available ? false : 'PDF-движки не установлены');
+
+    test(
+      'flatten: аннотации, формы, удаление аннотаций и сохранение виджетов',
+      () async {
+        final base = await fixture(
+          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+          'base.pdf',
+        );
+        final annotated = File(p.join(sandbox.path, 'annotated.pdf'));
+        final script = File(p.join(sandbox.path, 'annot.js'))
+          ..writeAsStringSync('''
+var doc = new PDFDocument(${jsonEncode(base.path.replaceAll('\\', '/'))});
+var page = doc.loadPage(0);
+var square = page.createAnnotation("Square");
+square.setRect([72, 72, 172, 152]);
+if (square.setContents) square.setContents("Заметка");
+var free = page.createAnnotation("FreeText");
+free.setRect([100, 200, 300, 240]);
+free.setDefaultAppearance("Helvetica", 14, [0, 0, 0]);
+free.setContents("Примечание FreeText");
+doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplicate,compress=yes");
+''');
+        final mk = await Process.run(
+          mutool,
+          <String>['run', script.path],
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+        expect(mk.exitCode, 0, reason: '${mk.stdout}\n${mk.stderr}');
+
+        Future<String> annotsOf(File file) async {
+          final res = await Process.run(
+            mutool,
+            <String>['show', file.path, 'pages/1/Annots'],
+            stdoutEncoding: utf8,
+            stderrEncoding: utf8,
+          );
+          expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+          return (res.stdout as String).trim();
+        }
+
+        bool noAnnots(String raw) =>
+            raw == 'null' || raw.replaceAll(RegExp(r'\s+'), '').contains('[]');
+
+        expect(await annotsOf(annotated), contains('0 R'));
+
+        final flatAnnotations = File(
+          p.join(sandbox.path, 'flat_annotations.pdf'),
+        );
+        await engine.flatten(
+          annotated,
+          flatAnnotations,
+          annotations: true,
+          forms: false,
+        );
+        expect(await engine.validate(flatAnnotations), isTrue);
+        expect((await engine.info(flatAnnotations)).pageCount, 3);
+        expect(noAnnots(await annotsOf(flatAnnotations)), isTrue);
+        final flatText = await text(flatAnnotations, page: 0);
+        expect(flatText, contains('Примечание FreeText'));
+        expect(flatText, contains('Page 1'));
+        expect(await text(flatAnnotations, page: 1), contains('Page 2'));
+
+        final removedAnnotations = File(
+          p.join(sandbox.path, 'removed_annotations.pdf'),
+        );
+        await engine.flatten(
+          annotated,
+          removedAnnotations,
+          annotations: true,
+          forms: false,
+          removeAnnotations: true,
+        );
+        expect(await engine.validate(removedAnnotations), isTrue);
+        expect(noAnnots(await annotsOf(removedAnnotations)), isTrue);
+        final removedText = await text(removedAnnotations, page: 0);
+        expect(removedText, isNot(contains('Примечание FreeText')));
+        expect(removedText, contains('Page 1'));
+
+        final form = await fixture(
+          'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
+        );
+        final filled = File(p.join(sandbox.path, 'form_filled.pdf'));
+        await engine.fillForm(form, filled, const <String, String>{
+          'full_name': 'Мария Иванова',
+        }, flatten: false);
+        expect(await engine.formFields(filled), isNotEmpty);
+
+        final flatForms = File(p.join(sandbox.path, 'flat_forms.pdf'));
+        await engine.flatten(
+          filled,
+          flatForms,
+          annotations: false,
+          forms: true,
+        );
+        expect(await engine.validate(flatForms), isTrue);
+        expect(await engine.formFields(flatForms), isEmpty);
+        expect(await text(flatForms), contains('Мария Иванова'));
+
+        final keepWidgets = File(p.join(sandbox.path, 'keep_widgets.pdf'));
+        await engine.flatten(
+          filled,
+          keepWidgets,
+          annotations: false,
+          forms: false,
+          removeAnnotations: true,
+        );
+        expect(await engine.formFields(keepWidgets), isNotEmpty);
+        expect(await text(keepWidgets), contains('Мария Иванова'));
+
+        await expectLater(
+          engine.flatten(
+            annotated,
+            File(p.join(sandbox.path, 'flat_none.pdf')),
+            annotations: false,
+            forms: false,
+          ),
+          throwsA(isA<EngineException>()),
+        );
+      },
+      skip: available ? false : 'PDF-движки не установлены',
+    );
   });
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -12,6 +14,7 @@ import '../../core/storage/app_database.dart';
 import '../../core/widgets/status_views.dart';
 import '../../integration/api/api_models.dart';
 import '../lan_drop/lan_drop_dialog.dart';
+import 'job_kind_labels.dart';
 import 'job_stats_header.dart';
 
 /// Поток последних заданий из Drift (обновляется реактивно).
@@ -20,14 +23,54 @@ final recentJobsProvider = StreamProvider<List<Job>>((ref) async* {
   yield* database.watchRecentJobs();
 });
 
+enum _JobsFilter { all, active, done, failed }
+
+enum _JobAction { cancel, retry, copyPaths, lanDrop }
+
 /// Экран истории и очереди заданий.
-class JobsScreen extends ConsumerWidget {
+class JobsScreen extends ConsumerStatefulWidget {
   const JobsScreen({super.key});
 
-  Future<void> _clearFinished(BuildContext context, WidgetRef ref) async {
+  @override
+  ConsumerState<JobsScreen> createState() => _JobsScreenState();
+}
+
+class _JobsScreenState extends ConsumerState<JobsScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  _JobsFilter _filter = _JobsFilter.all;
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _clearFinished(bool hasFinished) async {
+    if (!hasFinished) return;
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('jobs.clearConfirmTitle')),
+        content: Text(l10n.tr('jobs.clearConfirmBody')),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('common.cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('jobs-clear-confirm-button'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('jobs.clearFinished')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final database = await ref.read(databaseProvider.future);
     final removed = await database.deleteFinishedJobs();
-    if (!context.mounted) return;
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -42,14 +85,50 @@ class JobsScreen extends ConsumerWidget {
       );
   }
 
+  bool _matchesFilter(Job job) {
+    switch (_filter) {
+      case _JobsFilter.all:
+        break;
+      case _JobsFilter.active:
+        if (job.status != JobStatus.queued &&
+            job.status != JobStatus.running &&
+            job.status != JobStatus.paused) {
+          return false;
+        }
+      case _JobsFilter.done:
+        if (job.status != JobStatus.done) return false;
+      case _JobsFilter.failed:
+        if (job.status != JobStatus.failed &&
+            job.status != JobStatus.cancelled) {
+          return false;
+        }
+    }
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return true;
+    final kindLabel = localizedJobKind(job.kind, AppLocalizations.of(context));
+    final haystack = <String>[
+      job.kind,
+      kindLabel,
+      job.id,
+      job.error ?? '',
+      job.stage ?? '',
+    ].join(' ').toLowerCase();
+    return query
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .every(haystack.contains);
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final jobsAsync = ref.watch(recentJobsProvider);
     final jobs = jobsAsync.asData?.value ?? const <Job>[];
     final hasFinished = jobs.any(
       (job) => JobStatus.finished.contains(job.status),
     );
+    final filtered = jobs.where(_matchesFilter).toList(growable: false);
     ref.listen(recentJobsProvider, (previous, next) {
       if (next.hasValue) ref.invalidate(jobStatsProvider);
     });
@@ -69,12 +148,12 @@ class JobsScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    context.tr('jobs.title'),
+                    l10n.tr('jobs.title'),
                     style: theme.textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    context.tr('jobs.subtitle'),
+                    l10n.tr('jobs.subtitle'),
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -87,11 +166,12 @@ class JobsScreen extends ConsumerWidget {
                 children: <Widget>[
                   const _QueuePauseButton(),
                   OutlinedButton.icon(
+                    key: const ValueKey<String>('jobs-clear-finished-button'),
                     onPressed: hasFinished
-                        ? () => _clearFinished(context, ref)
+                        ? () => _clearFinished(hasFinished)
                         : null,
                     icon: const Icon(Icons.cleaning_services_outlined),
-                    label: Text(context.tr('jobs.clearFinished')),
+                    label: Text(l10n.tr('jobs.clearFinished')),
                   ),
                 ],
               ),
@@ -100,11 +180,57 @@ class JobsScreen extends ConsumerWidget {
           const SizedBox(height: 12),
           const JobStatsHeader(),
           const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              SizedBox(
+                width: 300,
+                child: TextField(
+                  key: const ValueKey<String>('jobs-search-field'),
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    labelText: l10n.tr('jobs.searchHint'),
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: l10n.tr('common.clear'),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.close),
+                          ),
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (value) => setState(() => _query = value),
+                ),
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  for (final filter in _JobsFilter.values)
+                    ChoiceChip(
+                      key: ValueKey<String>('jobs-filter-${filter.name}'),
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      label: Text(l10n.tr('jobs.filter.${filter.name}')),
+                      selected: _filter == filter,
+                      onSelected: (_) => setState(() => _filter = filter),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Expanded(
             child: jobsAsync.when(
-              loading: () => LoadingState(label: context.tr('common.loading')),
+              loading: () => LoadingState(label: l10n.tr('common.loading')),
               error: (error, _) => ErrorState(
-                message: context.tr(
+                message: l10n.tr(
                   'jobs.loadError',
                   params: <String, String>{'error': '$error'},
                 ),
@@ -114,14 +240,33 @@ class JobsScreen extends ConsumerWidget {
                 if (items.isEmpty) {
                   return EmptyState(
                     icon: Icons.history_toggle_off,
-                    title: context.tr('jobs.emptyTitle'),
-                    message: context.tr('jobs.emptySubtitle'),
+                    title: l10n.tr('jobs.emptyTitle'),
+                    message: l10n.tr('jobs.emptySubtitle'),
+                  );
+                }
+                if (filtered.isEmpty) {
+                  return EmptyState(
+                    icon: Icons.filter_alt_off_outlined,
+                    title: l10n.tr('jobs.noMatchTitle'),
+                    message: l10n.tr('jobs.noMatchSubtitle'),
+                    action: OutlinedButton.icon(
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() {
+                          _query = '';
+                          _filter = _JobsFilter.all;
+                        });
+                      },
+                      icon: const Icon(Icons.restart_alt),
+                      label: Text(l10n.tr('jobs.resetFilters')),
+                    ),
                   );
                 }
                 return ListView.separated(
-                  itemCount: items.length,
+                  itemCount: filtered.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) => _JobTile(job: items[index]),
+                  itemBuilder: (context, index) =>
+                      _JobTile(job: filtered[index]),
                 );
               },
             ),
@@ -262,22 +407,36 @@ class _JobTile extends ConsumerWidget {
     }
   }
 
+  bool get _isActive =>
+      job.status == JobStatus.queued ||
+      job.status == JobStatus.running ||
+      job.status == JobStatus.paused;
+
+  List<String> _outputs() => job.status == JobStatus.done
+      ? parseJobOutputJson(job.outputJson).outputs
+      : const <String>[];
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final color = _statusColor(theme.colorScheme);
     final statusKey = 'jobs.status.${job.status}';
-    final outputs = job.status == JobStatus.done
-        ? parseJobOutputJson(job.outputJson).outputs
-        : const <String>[];
+    final outputs = _outputs();
     final createdAt = DateTime.fromMillisecondsSinceEpoch(job.createdAt)
         .toLocal();
     final detailsParts = <String>[
-      _formatDateTime(createdAt),
-      if (job.durationMs != null) _formatDuration(job.durationMs!),
+      formatJobDateTime(createdAt),
+      if (job.durationMs != null) formatJobDuration(job.durationMs!, l10n),
       if (job.bytesIn != null && job.bytesOut != null)
-        '${_formatBytes(job.bytesIn!)} → ${_formatBytes(job.bytesOut!)}',
+        '${formatJobBytes(job.bytesIn!, l10n)} → ${formatJobBytes(job.bytesOut!, l10n)}',
     ];
+    final kindLabel = localizedJobKind(job.kind, l10n);
+    final eta = _etaLabel(l10n);
+    final canRetry =
+        job.status == JobStatus.failed ||
+        job.status == JobStatus.cancelled ||
+        job.status == JobStatus.done;
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -293,7 +452,7 @@ class _JobTile extends ConsumerWidget {
                     children: <Widget>[
                       Expanded(
                         child: Text(
-                          job.kind,
+                          kindLabel,
                           style: theme.textTheme.titleSmall,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -301,7 +460,7 @@ class _JobTile extends ConsumerWidget {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        context.tr(statusKey),
+                        l10n.tr(statusKey),
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: color,
                         ),
@@ -322,11 +481,23 @@ class _JobTile extends ConsumerWidget {
                     LinearProgressIndicator(
                       value: job.progress > 0 ? job.progress : null,
                     ),
+                    if (eta != null) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        l10n.tr(
+                          'jobs.eta',
+                          params: <String, String>{'eta': eta},
+                        ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ],
                   if (job.error != null && job.error!.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 4),
                     Text(
-                      context.tr(
+                      l10n.tr(
                         'jobs.error',
                         params: <String, String>{'error': job.error!},
                       ),
@@ -345,12 +516,50 @@ class _JobTile extends ConsumerWidget {
               children: <Widget>[
                 if (outputs.isNotEmpty)
                   IconButton(
-                    tooltip: context.tr('lanDrop.sendAction'),
+                    tooltip: l10n.tr('lanDrop.sendAction'),
                     icon: const Icon(Icons.qr_code_2),
                     onPressed: () => _sendLanDrop(context, ref, outputs),
                   ),
+                PopupMenuButton<_JobAction>(
+                  key: ValueKey<String>('job-actions-${job.id}'),
+                  tooltip: l10n.tr('jobs.actions'),
+                  onSelected: (action) =>
+                      _onAction(context, ref, action, outputs),
+                  itemBuilder: (menuContext) => <PopupMenuEntry<_JobAction>>[
+                    if (_isActive)
+                      PopupMenuItem<_JobAction>(
+                        value: _JobAction.cancel,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.cancel_outlined),
+                          title: Text(l10n.tr('jobs.cancel')),
+                        ),
+                      ),
+                    if (canRetry)
+                      PopupMenuItem<_JobAction>(
+                        value: _JobAction.retry,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.replay),
+                          title: Text(l10n.tr('jobs.retry')),
+                        ),
+                      ),
+                    if (outputs.isNotEmpty)
+                      PopupMenuItem<_JobAction>(
+                        value: _JobAction.copyPaths,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.copy_all_outlined),
+                          title: Text(l10n.tr('jobs.copyPaths')),
+                        ),
+                      ),
+                  ],
+                ),
                 IconButton(
-                  tooltip: context.tr('jobs.details'),
+                  tooltip: l10n.tr('jobs.details'),
                   icon: const Icon(Icons.info_outline),
                   onPressed: () => _showDetails(context, ref, job),
                 ),
@@ -360,6 +569,123 @@ class _JobTile extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  String? _etaLabel(AppLocalizations l10n) {
+    if (job.status != JobStatus.running) return null;
+    final progress = job.progress;
+    if (progress <= 0.01 || progress >= 1) return null;
+    final started = job.startedAt ?? job.createdAt;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = now - started;
+    if (elapsed <= 0) return null;
+    final remaining = (elapsed * (1 - progress) / progress).round();
+    if (remaining <= 0) return null;
+    return formatJobDuration(remaining, l10n);
+  }
+
+  Future<void> _onAction(
+    BuildContext context,
+    WidgetRef ref,
+    _JobAction action,
+    List<String> outputs,
+  ) async {
+    switch (action) {
+      case _JobAction.cancel:
+        await _cancel(context, ref);
+      case _JobAction.retry:
+        await _retry(context, ref);
+      case _JobAction.copyPaths:
+        await _copyPaths(context, outputs);
+      case _JobAction.lanDrop:
+        await _sendLanDrop(context, ref, outputs);
+    }
+  }
+
+  Future<void> _cancel(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      await queue.cancel(job.id);
+      if (!context.mounted) return;
+      _showSnack(context, l10n.tr('jobs.cancelRequested'));
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
+  Future<void> _retry(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    final Map<String, Object?> input;
+    try {
+      final decoded = jsonDecode(job.inputJson);
+      if (decoded is! Map) {
+        throw const FormatException('Ожидался JSON-объект параметров задания');
+      }
+      input = decoded.map<String, Object?>(
+        (key, value) => MapEntry<String, Object?>('$key', value),
+      );
+    } on Object {
+      _showSnack(context, l10n.tr('jobs.retryInvalidInput'));
+      return;
+    }
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      final jobId = await queue.enqueue(
+        JobRequest(
+          kind: job.kind,
+          input: input,
+          pipelineId: job.pipelineId,
+          priority: job.priority,
+        ),
+      );
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr('jobs.requeued', params: <String, String>{'id': jobId}),
+      );
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
+  Future<void> _copyPaths(BuildContext context, List<String> outputs) async {
+    final l10n = AppLocalizations.of(context);
+    if (outputs.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: outputs.join('\n')));
+      if (!context.mounted) return;
+      _showSnack(context, l10n.tr('jobs.pathsCopied'));
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
+  void _showSnack(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _sendLanDrop(
@@ -376,9 +702,7 @@ class _JobTile extends ConsumerWidget {
     }
     if (!context.mounted) return;
     if (files.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..removeCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(context.tr('lanDrop.noFiles'))));
+      _showSnack(context, AppLocalizations.of(context).tr('lanDrop.noFiles'));
       return;
     }
     await showLanDropDialog(context, files: files);
@@ -392,43 +716,46 @@ class _JobTile extends ConsumerWidget {
     final database = await ref.read(databaseProvider.future);
     final logs = await database.jobLogsFor(job.id);
     if (!context.mounted) return;
+    final l10n = AppLocalizations.of(context);
+    final outputs = _outputs();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) {
-        final theme = Theme.of(context);
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final eta = _etaLabel(l10n);
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(context).size.height * 0.7,
+                maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
               ),
               child: ListView(
                 shrinkWrap: true,
                 children: <Widget>[
                   Text(
-                    context.tr(
+                    l10n.tr(
                       'jobs.detailsTitle',
                       params: <String, String>{'id': job.id},
                     ),
                     style: theme.textTheme.titleMedium,
                   ),
                   const SizedBox(height: 12),
-                  _DetailRow(label: context.tr('jobs.kind'), value: job.kind),
                   _DetailRow(
-                    label: context.tr('common.version'),
-                    value: context.tr('jobs.status.${job.status}'),
+                    label: l10n.tr('jobs.kind'),
+                    value: localizedJobKind(job.kind, l10n),
+                  ),
+                  _DetailRow(
+                    label: l10n.tr('jobs.statusLabel'),
+                    value: l10n.tr('jobs.status.${job.status}'),
                   ),
                   if (job.stage != null)
-                    _DetailRow(
-                      label: context.tr('jobs.stage'),
-                      value: job.stage!,
-                    ),
+                    _DetailRow(label: l10n.tr('jobs.stage'), value: job.stage!),
                   _DetailRow(
-                    label: context.tr('jobs.progress'),
-                    value: context.tr(
+                    label: l10n.tr('jobs.progressLabel'),
+                    value: l10n.tr(
                       'jobs.progress',
                       params: <String, String>{
                         'percent':
@@ -436,49 +763,132 @@ class _JobTile extends ConsumerWidget {
                       },
                     ),
                   ),
+                  if (eta != null)
+                    _DetailRow(label: l10n.tr('jobs.etaLabel'), value: eta),
                   _DetailRow(
-                    label: context.tr('jobs.createdAt'),
-                    value: _formatDateTime(
+                    label: l10n.tr('jobs.createdAt'),
+                    value: formatJobDateTime(
                       DateTime.fromMillisecondsSinceEpoch(job.createdAt)
                           .toLocal(),
                     ),
                   ),
                   if (job.durationMs != null)
                     _DetailRow(
-                      label: context.tr('jobs.duration'),
-                      value: _formatDuration(job.durationMs!),
+                      label: l10n.tr('jobs.duration'),
+                      value: formatJobDuration(job.durationMs!, l10n),
                     ),
                   if (job.bytesIn != null)
                     _DetailRow(
-                      label: context.tr('jobs.bytesIn'),
-                      value: _formatBytes(job.bytesIn!),
+                      label: l10n.tr('jobs.bytesIn'),
+                      value: formatJobBytes(job.bytesIn!, l10n),
                     ),
                   if (job.bytesOut != null)
                     _DetailRow(
-                      label: context.tr('jobs.bytesOut'),
-                      value: _formatBytes(job.bytesOut!),
+                      label: l10n.tr('jobs.bytesOut'),
+                      value: formatJobBytes(job.bytesOut!, l10n),
                     ),
-                  if (job.error != null)
-                    _DetailRow(
-                      label: context.tr('common.error'),
-                      value: job.error!,
+                  if (outputs.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            l10n.tr('jobs.outputs'),
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: const ValueKey<String>('job-copy-paths-button'),
+                          onPressed: () => _copyPaths(sheetContext, outputs),
+                          icon: const Icon(Icons.copy_all_outlined, size: 18),
+                          label: Text(l10n.tr('jobs.copyPaths')),
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 4),
+                    for (final path in outputs)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: SelectableText(
+                          path,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
+                  if (job.error != null) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            l10n.tr('common.error'),
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: theme.colorScheme.error,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: job.error!),
+                            );
+                            if (!sheetContext.mounted) return;
+                            _showSnack(
+                              sheetContext,
+                              l10n.tr('jobs.errorCopied'),
+                            );
+                          },
+                          icon: const Icon(Icons.copy, size: 18),
+                          label: Text(l10n.tr('jobs.copyError')),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      job.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
-                  Text(
-                    context.tr('jobs.logs'),
-                    style: theme.textTheme.titleSmall,
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          l10n.tr('jobs.logs'),
+                          style: theme.textTheme.titleSmall,
+                        ),
+                      ),
+                      if (logs.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: () async {
+                            final text = logs
+                                .map((log) => '[${log.level}] ${log.message}')
+                                .join('\n');
+                            await Clipboard.setData(ClipboardData(text: text));
+                            if (!sheetContext.mounted) return;
+                            _showSnack(
+                              sheetContext,
+                              l10n.tr('jobs.logsCopied'),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_all_outlined, size: 18),
+                          label: Text(l10n.tr('jobs.copyLogs')),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 6),
                   if (logs.isEmpty)
                     Text(
-                      context.tr('jobs.noLogs'),
+                      l10n.tr('jobs.noLogs'),
                       style: theme.textTheme.bodySmall,
                     )
                   else
                     for (final log in logs)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Text(
+                        child: SelectableText(
                           '[${log.level}] ${log.message}',
                           style: theme.textTheme.bodySmall,
                         ),
@@ -491,30 +901,41 @@ class _JobTile extends ConsumerWidget {
       },
     );
   }
+}
 
-  static String _formatDateTime(DateTime value) {
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(value.day)}.${two(value.month)}.${value.year} '
-        '${two(value.hour)}:${two(value.minute)}';
-  }
+String formatJobDateTime(DateTime value) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(value.day)}.${two(value.month)}.${value.year} '
+      '${two(value.hour)}:${two(value.minute)}';
+}
 
-  static String _formatDuration(int ms) {
-    if (ms < 1000) return '$ms мс';
-    final seconds = ms / 1000;
-    if (seconds < 60) return '${seconds.toStringAsFixed(1)} с';
-    final minutes = seconds ~/ 60;
-    final rest = (seconds % 60).round();
-    return '$minutes мин $rest с';
+String formatJobDuration(int ms, AppLocalizations l10n) {
+  if (ms < 1000) {
+    return '$ms ${l10n.tr('jobs.stats.unit.ms')}';
   }
+  final seconds = ms / 1000;
+  if (seconds < 60) {
+    return '${seconds.toStringAsFixed(1)} ${l10n.tr('jobs.stats.unit.s')}';
+  }
+  final minutes = seconds ~/ 60;
+  final rest = (seconds % 60).round();
+  return '$minutes ${l10n.tr('jobs.stats.unit.min')} '
+      '$rest ${l10n.tr('jobs.stats.unit.s')}';
+}
 
-  static String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes Б';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} КБ';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} МБ';
-    }
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} ГБ';
+String formatJobBytes(int bytes, AppLocalizations l10n) {
+  if (bytes < 1024) {
+    return '$bytes ${l10n.tr('common.unit.bytes')}';
   }
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(1)} ${l10n.tr('common.unit.kb')}';
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} '
+        '${l10n.tr('common.unit.mb')}';
+  }
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} '
+      '${l10n.tr('common.unit.gb')}';
 }
 
 class _DetailRow extends StatelessWidget {

@@ -12,6 +12,7 @@ import '../../core/jobs/job_queue.dart';
 import '../../core/ocr/csv_writer.dart';
 import '../../core/ocr/markdown_writer.dart';
 import '../../core/ocr/ocr_models.dart';
+import '../../core/ocr/ocr_regions.dart';
 import '../../core/ocr/searchable_pdf_builder.dart';
 import '../../core/ocr/table_extractor.dart';
 import '../../core/ocr/text_layout.dart';
@@ -161,6 +162,69 @@ int _readDpi(JobRunContext context) {
   return dpi;
 }
 
+OcrTextLayoutMode? _readLayoutMode(JobRunContext context) {
+  final raw = context.input['layout'];
+  if (raw == null) return null;
+  final text = raw.toString().trim();
+  if (text.isEmpty) return null;
+  if (text.toLowerCase() == OcrTextLayoutMode.autoId) return null;
+  final mode = OcrTextLayoutMode.tryParse(text);
+  if (mode == null) {
+    throw EngineException(
+      'Неизвестный режим раскладки текста «$raw» '
+      '(допустимо: ${OcrTextLayoutMode.autoId}, '
+      '${OcrTextLayoutMode.values.map((mode) => mode.id).join(', ')}).',
+    );
+  }
+  return mode;
+}
+
+List<OcrIgnoreRegion> _readIgnoreRegions(JobRunContext context) {
+  try {
+    return buildOcrIgnoreRegions(
+      ignoreRegions: context.input['ignoreRegions'],
+      ignoreTopPercent: context.input['ignoreTopPercent'],
+      ignoreBottomPercent: context.input['ignoreBottomPercent'],
+    );
+  } on FormatException catch (error) {
+    throw EngineException(error.message);
+  }
+}
+
+({List<OcrTextBlock> blocks, int ignored}) _applyIgnoreRegions(
+  List<OcrTextBlock> blocks,
+  List<OcrIgnoreRegion> regions, {
+  required double pageWidth,
+  required double pageHeight,
+}) {
+  if (regions.isEmpty) return (blocks: blocks, ignored: 0);
+  final kept = <OcrTextBlock>[];
+  var ignored = 0;
+  for (final block in blocks) {
+    if (isBlockIgnored(
+      block,
+      regions,
+      pageWidth: pageWidth,
+      pageHeight: pageHeight,
+    )) {
+      ignored++;
+    } else {
+      kept.add(block);
+    }
+  }
+  if (ignored == 0) return (blocks: blocks, ignored: 0);
+  return (blocks: List<OcrTextBlock>.unmodifiable(kept), ignored: ignored);
+}
+
+String _pageTextForMode(
+  OcrPageResult pageResult,
+  OcrTextLayoutMode? layoutMode,
+) {
+  return layoutMode == null
+      ? TextLayoutEngine.reflow(pageResult)
+      : TextLayoutEngine.reflowWithMode(pageResult, layoutMode);
+}
+
 /* ------------------------------------------------------------ распознавание */
 
 class _RecognizedPage {
@@ -175,6 +239,7 @@ class _RecognizedPage {
     required this.confidence,
     required this.durationMs,
     required this.fromTextLayer,
+    this.ignoredBlocks = 0,
   });
 
   final int pageIndex;
@@ -187,6 +252,7 @@ class _RecognizedPage {
   final double? confidence;
   final int durationMs;
   final bool fromTextLayer;
+  final int ignoredBlocks;
 
   OcrPageResult toPageResult() => OcrPageResult(
     width: width,
@@ -195,6 +261,14 @@ class _RecognizedPage {
     pageIndex: pageIndex,
     durationMs: durationMs,
   );
+}
+
+int _ignoredBlocksCount(List<_RecognizedPage> pages) {
+  var total = 0;
+  for (final page in pages) {
+    total += page.ignoredBlocks;
+  }
+  return total;
 }
 
 typedef _PageImageCallback = Future<void> Function(
@@ -307,6 +381,8 @@ Future<List<_RecognizedPage>> _recognizeSource(
   required double progressStart,
   required double progressSpan,
   required _PageImageCallback? onPageImage,
+  required OcrTextLayoutMode? layoutMode,
+  required List<OcrIgnoreRegion> ignoreRegions,
 }) async {
   context.cancel.throwIfCancelled();
   final workDir = context.workspace.workDir;
@@ -325,6 +401,8 @@ Future<List<_RecognizedPage>> _recognizeSource(
       progressStart: progressStart,
       progressSpan: progressSpan,
       onPageImage: onPageImage,
+      layoutMode: layoutMode,
+      ignoreRegions: ignoreRegions,
     );
   }
   final prepared = preprocess
@@ -352,9 +430,16 @@ Future<List<_RecognizedPage>> _recognizeSource(
     ),
   );
   context.cancel.throwIfCancelled();
-  final blocks = result.blocks
+  final rawBlocks = result.blocks
       .map((block) => block.copyWith(pageIndex: 0))
       .toList(growable: false);
+  final filtered = _applyIgnoreRegions(
+    rawBlocks,
+    ignoreRegions,
+    pageWidth: result.width.toDouble(),
+    pageHeight: result.height.toDouble(),
+  );
+  final blocks = filtered.blocks;
   final pageResult = OcrPageResult(
     width: result.width,
     height: result.height,
@@ -369,10 +454,11 @@ Future<List<_RecognizedPage>> _recognizeSource(
     widthPt: result.width * 72 / dpi,
     heightPt: result.height * 72 / dpi,
     blocks: blocks,
-    text: TextLayoutEngine.reflow(pageResult),
+    text: _pageTextForMode(pageResult, layoutMode),
     confidence: _averageScore(blocks),
     durationMs: result.durationMs,
     fromTextLayer: false,
+    ignoredBlocks: filtered.ignored,
   );
   if (onPageImage != null) {
     final decoded = await _decodeImage(prepared);
@@ -395,6 +481,8 @@ Future<List<_RecognizedPage>> _recognizePdf(
   required double progressStart,
   required double progressSpan,
   required _PageImageCallback? onPageImage,
+  required OcrTextLayoutMode? layoutMode,
+  required List<OcrIgnoreRegion> ignoreRegions,
 }) async {
   final password = context.stringOption('password');
   final info = await pdfEngine.info(
@@ -481,7 +569,7 @@ Future<List<_RecognizedPage>> _recognizePdf(
           (geomHeight * dpi / 72).round().clamp(1, 1 << 30).toInt();
       final sx = width / geomWidth;
       final sy = height / geomHeight;
-      final blocks = lines
+      final rawBlocks = lines
           .map(
             (line) => OcrTextBlock(
               text: line.text.trim(),
@@ -494,6 +582,23 @@ Future<List<_RecognizedPage>> _recognizePdf(
             ),
           )
           .toList(growable: false);
+      final filtered = _applyIgnoreRegions(
+        rawBlocks,
+        ignoreRegions,
+        pageWidth: width.toDouble(),
+        pageHeight: height.toDouble(),
+      );
+      final blocks = filtered.blocks;
+      final pageResult = OcrPageResult(
+        width: width,
+        height: height,
+        blocks: blocks,
+        pageIndex: index,
+        durationMs: 0,
+      );
+      final text = layoutMode == null
+          ? blocks.map((block) => block.text).join('\n')
+          : _pageTextForMode(pageResult, layoutMode);
       final page = _RecognizedPage(
         pageIndex: index,
         width: width,
@@ -501,10 +606,11 @@ Future<List<_RecognizedPage>> _recognizePdf(
         widthPt: geomWidth,
         heightPt: geomHeight,
         blocks: blocks,
-        text: lines.map((line) => line.text.trim()).join('\n'),
+        text: text,
         confidence: 1.0,
         durationMs: 0,
         fromTextLayer: true,
+        ignoredBlocks: filtered.ignored,
       );
       if (onPageImage != null && decoded != null) {
         await onPageImage(page, decoded);
@@ -538,9 +644,16 @@ Future<List<_RecognizedPage>> _recognizePdf(
       if (onPageImage != null) {
         decoded = await _decodeImage(prepared);
       }
-      final blocks = result.blocks
+      final rawBlocks = result.blocks
           .map((block) => block.copyWith(pageIndex: index))
           .toList(growable: false);
+      final filtered = _applyIgnoreRegions(
+        rawBlocks,
+        ignoreRegions,
+        pageWidth: result.width.toDouble(),
+        pageHeight: result.height.toDouble(),
+      );
+      final blocks = filtered.blocks;
       final pageResult = OcrPageResult(
         width: result.width,
         height: result.height,
@@ -559,10 +672,11 @@ Future<List<_RecognizedPage>> _recognizePdf(
         widthPt: geomWidth,
         heightPt: geomHeight,
         blocks: blocks,
-        text: TextLayoutEngine.reflow(pageResult),
+        text: _pageTextForMode(pageResult, layoutMode),
         confidence: _averageScore(blocks),
         durationMs: result.durationMs,
         fromTextLayer: false,
+        ignoredBlocks: filtered.ignored,
       );
       if (onPageImage != null && decoded != null) {
         await onPageImage(page, decoded);
@@ -807,6 +921,8 @@ Future<JobOutcome> _recognize(
     fallback: true,
   );
   final index = context.boolOption('index', fallback: true);
+  final layoutMode = _readLayoutMode(context);
+  final ignoreRegions = _readIgnoreRegions(context);
 
   context.log('info', 'Распознавание текста: ${p.basename(source.path)}');
   context.progress(0.05, stage: 'Подготовка OCR');
@@ -823,13 +939,15 @@ Future<JobOutcome> _recognize(
     progressStart: 0.05,
     progressSpan: 0.65,
     onPageImage: null,
+    layoutMode: layoutMode,
+    ignoreRegions: ignoreRegions,
   );
   context.cancel.throwIfCancelled();
   final blocks = _allBlocks(pages);
   final fullText = _joinPageTexts(pages);
   final confidence = _documentConfidence(pages);
   final document = _documentResult(pages, ocrEngine, language);
-  final markdown = MarkdownWriter.fromOcrDocument(document);
+  final markdown = MarkdownWriter.fromOcrDocument(document, mode: layoutMode);
   final requisites = RequisitesExtractor.extract(fullText, blocks: blocks);
   context.progress(0.75, stage: 'Запись результата');
   final outputDir = context.stringOption('outputDir');
@@ -908,6 +1026,7 @@ Future<JobOutcome> _recognize(
     metrics: <String, Object?>{
       'pages': pages.length,
       'blocks': blocks.length,
+      'ignored_blocks': _ignoredBlocksCount(pages),
       'chars': fullText.length,
       'engine': ocrEngine.id,
       'language': _languageCode(language),
@@ -931,6 +1050,8 @@ Future<JobOutcome> _requisites(
   final options = _readOcrOptions(context, language);
   final dpi = _readDpi(context);
   final preprocess = context.boolOption('preprocess');
+  final layoutMode = _readLayoutMode(context);
+  final ignoreRegions = _readIgnoreRegions(context);
   context.log('info', 'Извлечение реквизитов: ${p.basename(source.path)}');
   context.progress(0.05, stage: 'Подготовка OCR');
   final pages = await _recognizeSource(
@@ -946,6 +1067,8 @@ Future<JobOutcome> _requisites(
     progressStart: 0.05,
     progressSpan: 0.75,
     onPageImage: null,
+    layoutMode: layoutMode,
+    ignoreRegions: ignoreRegions,
   );
   context.cancel.throwIfCancelled();
   final fullText = _joinPageTexts(pages);
@@ -972,6 +1095,7 @@ Future<JobOutcome> _requisites(
     bytesOut: await _totalBytes(<String>[sidecar]),
     metrics: <String, Object?>{
       'pages': pages.length,
+      'ignored_blocks': _ignoredBlocksCount(pages),
       'chars': fullText.length,
       'entities': requisites.entities.length,
       'dates': requisites.dates.length,
@@ -995,6 +1119,8 @@ Future<JobOutcome> _tables(
   final options = _readOcrOptions(context, language);
   final dpi = _readDpi(context);
   final preprocess = context.boolOption('preprocess');
+  final layoutMode = _readLayoutMode(context);
+  final ignoreRegions = _readIgnoreRegions(context);
   context.log('info', 'Извлечение таблиц: ${p.basename(source.path)}');
   context.progress(0.05, stage: 'Подготовка OCR');
   final tables = <ExtractedTable>[];
@@ -1031,6 +1157,8 @@ Future<JobOutcome> _tables(
         'Страница ${page.pageIndex + 1}: таблиц ${extracted.length}',
       );
     },
+    layoutMode: layoutMode,
+    ignoreRegions: ignoreRegions,
   );
   context.cancel.throwIfCancelled();
   if (tables.isEmpty) {
@@ -1096,6 +1224,7 @@ Future<JobOutcome> _tables(
     bytesOut: await _totalBytes(outputs),
     metrics: <String, Object?>{
       'pages': pages.length,
+      'ignored_blocks': _ignoredBlocksCount(pages),
       'tables': tables.length,
       'rows': totalRows,
       'xlsx': outputs.first,
@@ -1121,6 +1250,8 @@ Future<JobOutcome> _searchablePdf(
     fallback: true,
   );
   final index = context.boolOption('index', fallback: true);
+  final layoutMode = _readLayoutMode(context);
+  final ignoreRegions = _readIgnoreRegions(context);
   context.log(
     'info',
     'Сборка Searchable PDF: ${p.basename(source.path)} (DPI $dpi)',
@@ -1143,6 +1274,8 @@ Future<JobOutcome> _searchablePdf(
       context.cancel.throwIfCancelled();
       jpegByPage[page.pageIndex] = img.encodeJpg(image, quality: 85);
     },
+    layoutMode: layoutMode,
+    ignoreRegions: ignoreRegions,
   );
   context.cancel.throwIfCancelled();
   final builderPages = <SearchablePdfPage>[];
@@ -1228,6 +1361,7 @@ Future<JobOutcome> _searchablePdf(
       'pages': built.pageCount,
       'lines': built.lineCount,
       'skipped_blocks': built.skippedBlocks,
+      'ignored_blocks': _ignoredBlocksCount(pages),
       'dpi': dpi,
       'engine': ocrEngine.id,
       'indexed': docId != null,

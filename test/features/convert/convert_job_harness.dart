@@ -9,6 +9,7 @@ import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/features/convert/convert_jobs.dart';
 import 'package:path/path.dart' as p;
 
+import '../../support/fake_image_engine.dart';
 import '../../support/fake_stage5_engines.dart';
 
 Map<String, Object?> jobResult(Job job) {
@@ -50,6 +51,7 @@ class ConvertJobHarness {
     required this.media,
     required this.archive,
     required this.whisper,
+    required this.image,
   });
 
   final Directory sandbox;
@@ -63,6 +65,7 @@ class ConvertJobHarness {
   final FakeMediaEngine media;
   final FakeArchiveEngine archive;
   final FakeWhisperEngine whisper;
+  final FakeImageEngine image;
 
   int _counter = 0;
 
@@ -103,6 +106,7 @@ class ConvertJobHarness {
     );
     final media = FakeMediaEngine();
     final archive = FakeArchiveEngine();
+    final image = FakeImageEngine();
     final enginesDir = Directory(p.join(sandbox.path, 'engines'))
       ..createSync(recursive: true);
     final modelsDir = Directory(p.join(sandbox.path, 'models'))
@@ -123,6 +127,7 @@ class ConvertJobHarness {
       mediaEngine: media,
       archiveEngine: archive,
       whisperEngine: whisper,
+      imageEngine: image,
     );
     return ConvertJobHarness._(
       sandbox: sandbox,
@@ -136,6 +141,7 @@ class ConvertJobHarness {
       media: media,
       archive: archive,
       whisper: whisper,
+      image: image,
     );
   }
 

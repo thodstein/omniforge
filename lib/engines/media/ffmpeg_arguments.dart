@@ -50,6 +50,10 @@ const Set<String> kMediaAudioContainers = <String>{
   'ogg',
   'oga',
   'opus',
+  'aiff',
+  'aif',
+  'wma',
+  'amr',
 };
 
 /// Форматы изображений, в которые можно конвертировать медиапоток.
@@ -286,6 +290,8 @@ String defaultVideoCodecForExtension(String extension) {
   switch (extension) {
     case 'webm':
       return 'libvpx-vp9';
+    case 'ogv':
+      return 'libtheora';
     default:
       return 'libx264';
   }
@@ -300,6 +306,13 @@ String defaultAudioCodecForExtension(String extension) {
       return 'flac';
     case 'wav':
       return 'pcm_s16le';
+    case 'aiff':
+    case 'aif':
+      return 'pcm_s16be';
+    case 'wma':
+      return 'wmav2';
+    case 'amr':
+      return 'libopencore_amrnb';
     case 'ogg':
     case 'oga':
     case 'ogv':
@@ -307,6 +320,9 @@ String defaultAudioCodecForExtension(String extension) {
     case 'opus':
     case 'webm':
       return 'libopus';
+    case 'mpg':
+    case 'mpeg':
+      return 'libmp3lame';
     case 'm4a':
     case 'm4b':
     case 'aac':
@@ -582,7 +598,13 @@ List<String> buildConvertArgs({
     );
   }
   _validateSegment(start, duration);
-  if (audioBitrateKbps != null) validateAudioBitrateKbps(audioBitrateKbps);
+  if (audioBitrateKbps != null) {
+    if (target.extension == 'amr') {
+      validateAudioBitrateKbps(audioBitrateKbps, min: 5, max: 13);
+    } else {
+      validateAudioBitrateKbps(audioBitrateKbps);
+    }
+  }
   if (width != null) validateDimension(width, 'Ширина');
   if (height != null) validateDimension(height, 'Высота');
 
@@ -635,7 +657,31 @@ List<String> buildConvertArgs({
     if (!probe.hasAudio) {
       throw const EngineException('В исходном файле нет аудиодорожки.');
     }
-    if (target.is3cx) {
+    if (target.extension == 'amr') {
+      if (copyAudio) {
+        throw const EngineException(
+          'Формат AMR требует перекодирования; copyAudio недоступен.',
+        );
+      }
+      if (explicitAudioCodec != null &&
+          explicitAudioCodec != 'libopencore_amrnb') {
+        throw EngineException(
+          'Формат AMR использует кодек libopencore_amrnb, а не «$audioCodec».',
+        );
+      }
+      args.addAll(const <String>[
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        '8000',
+        '-c:a',
+        'libopencore_amrnb',
+      ]);
+      if (audioBitrateKbps != null) {
+        args.addAll(<String>['-b:a', '${audioBitrateKbps}k']);
+      }
+    } else if (target.is3cx) {
       if (copyAudio) {
         throw const EngineException(
           'Пресет 3cx.wav требует перекодирования; copyAudio недоступен.',
@@ -805,7 +851,18 @@ List<String> buildExtractAudioArgs({
       'Пресет 3cx.wav требует перекодирования; copy недоступен.',
     );
   }
-  if (bitrateKbps != null) validateAudioBitrateKbps(bitrateKbps);
+  if (copy && target.extension == 'amr') {
+    throw const EngineException(
+      'Формат AMR требует перекодирования; copy недоступен.',
+    );
+  }
+  if (bitrateKbps != null) {
+    if (target.extension == 'amr') {
+      validateAudioBitrateKbps(bitrateKbps, min: 5, max: 13);
+    } else {
+      validateAudioBitrateKbps(bitrateKbps);
+    }
+  }
   final explicitCodec = codec != null ? normalizeAudioCodec(codec) : null;
   if (target.is3cx) {
     if (explicitCodec != null && explicitCodec != 'pcm_s16le') {
@@ -818,6 +875,13 @@ List<String> buildExtractAudioArgs({
         'Битрейт аудио не применяется к пресету 3cx.wav.',
       );
     }
+  }
+  if (target.extension == 'amr' &&
+      explicitCodec != null &&
+      explicitCodec != 'libopencore_amrnb') {
+    throw EngineException(
+      'Формат AMR использует кодек libopencore_amrnb, а не «$codec».',
+    );
   }
 
   final args = <String>[..._baseArgs(), '-i', source.path];
@@ -833,6 +897,19 @@ List<String> buildExtractAudioArgs({
       '-c:a',
       'pcm_s16le',
     ]);
+  } else if (target.extension == 'amr') {
+    args.addAll(const <String>[
+      '-vn',
+      '-ac',
+      '1',
+      '-ar',
+      '8000',
+      '-c:a',
+      'libopencore_amrnb',
+    ]);
+    if (bitrateKbps != null) {
+      args.addAll(<String>['-b:a', '${bitrateKbps}k']);
+    }
   } else {
     final keepCover = target.supportsAttachedCover && probe.hasCoverArt;
     args.addAll(const <String>['-map', '0:a:0']);

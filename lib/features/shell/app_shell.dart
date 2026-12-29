@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +7,7 @@ import '../dashboard/dashboard_screen.dart';
 import '../jobs/jobs_screen.dart';
 import '../settings/settings_screen.dart';
 import '../tools/tools_home_screen.dart';
+import 'command_palette.dart';
 import 'shell_tab_provider.dart';
 
 export 'shell_tab_provider.dart';
@@ -52,57 +54,98 @@ class AppShell extends ConsumerWidget {
           ),
         ];
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final useRail = width >= railBreakpoint;
-        final extended = width >= extendedRailBreakpoint;
-        final body = IndexedStack(index: index, children: pages);
-        if (useRail) {
-          return Scaffold(
-            body: Row(
-              children: <Widget>[
-                NavigationRail(
-                  extended: extended,
-                  selectedIndex: index,
-                  onDestinationSelected: (value) =>
-                      ref.read(selectedTabProvider.notifier).select(value),
-                  labelType: extended
-                      ? NavigationRailLabelType.none
-                      : NavigationRailLabelType.all,
-                  minExtendedWidth: 190,
-                  destinations: <NavigationRailDestination>[
-                    for (final item in destinations)
-                      NavigationRailDestination(
-                        icon: Icon(item.icon),
-                        selectedIcon: Icon(item.selectedIcon),
-                        label: Text(item.label),
+    void openPalette() {
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      showCommandPalette(context, ref);
+    }
+
+    void selectTab(int value) {
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      ref.read(selectedTabProvider.notifier).select(value);
+    }
+
+    final shortcuts = <ShortcutActivator, VoidCallback>{
+      const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+          openPalette,
+      const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
+          selectTab(0),
+      const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
+          selectTab(1),
+      const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
+          selectTab(2),
+      const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
+          selectTab(3),
+    };
+
+    return CallbackShortcuts(
+      bindings: shortcuts,
+      child: Focus(
+        autofocus: true,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final useRail = width >= railBreakpoint;
+            final extended = width >= extendedRailBreakpoint;
+            final body = IndexedStack(index: index, children: pages);
+            if (useRail) {
+              return Scaffold(
+                body: Row(
+                  children: <Widget>[
+                    NavigationRail(
+                      extended: extended,
+                      selectedIndex: index,
+                      onDestinationSelected: selectTab,
+                      labelType: extended
+                          ? NavigationRailLabelType.none
+                          : NavigationRailLabelType.all,
+                      minExtendedWidth: 190,
+                      leading: Padding(
+                        padding: EdgeInsets.only(
+                          top: 12,
+                          bottom: extended ? 12 : 4,
+                        ),
+                        child: IconButton(
+                          key: const ValueKey<String>('command-palette-button'),
+                          tooltip: l10n.tr('shell.commandPalette'),
+                          onPressed: openPalette,
+                          icon: const Icon(Icons.search),
+                        ),
                       ),
+                      destinations: <NavigationRailDestination>[
+                        for (final item in destinations)
+                          NavigationRailDestination(
+                            icon: Icon(item.icon),
+                            selectedIcon: Icon(item.selectedIcon),
+                            label: Text(item.label),
+                          ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: body),
                   ],
                 ),
-                const VerticalDivider(width: 1),
-                Expanded(child: body),
-              ],
-            ),
-          );
-        }
-        return Scaffold(
-          body: body,
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: index,
-            onDestinationSelected: (value) =>
-                ref.read(selectedTabProvider.notifier).select(value),
-            destinations: <NavigationDestination>[
-              for (final item in destinations)
-                NavigationDestination(
-                  icon: Icon(item.icon),
-                  selectedIcon: Icon(item.selectedIcon),
-                  label: item.label,
-                ),
-            ],
-          ),
-        );
-      },
+              );
+            }
+            return Scaffold(
+              body: body,
+              bottomNavigationBar: NavigationBar(
+                selectedIndex: index,
+                onDestinationSelected: selectTab,
+                destinations: <NavigationDestination>[
+                  for (final item in destinations)
+                    NavigationDestination(
+                      icon: Icon(item.icon),
+                      selectedIcon: Icon(item.selectedIcon),
+                      label: item.label,
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

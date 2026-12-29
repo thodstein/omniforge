@@ -256,7 +256,7 @@ void main() {
   );
 
   testWidgets('OCR-студия: баннер недоступного движка', (tester) async {
-    _setSurface(tester, const Size(800, 1600));
+    _setSurface(tester, const Size(800, 2400));
     final h = (await tester.runAsync(
       () => _OcrHarness.create(ocr: FakeOcrEngine(installed: false)),
     ))!;
@@ -375,6 +375,72 @@ void main() {
       source.readAsBytesSync(),
     );
     expect(h.tempManager.rootDir.listSync(), isEmpty);
+    await _pumpAsync(tester);
+    await h.dispose(tester);
+  });
+
+  testWidgets('OCR-студия: раскладка текста и игнорируемые области', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(800, 2400));
+    final h = (await tester.runAsync(_OcrHarness.create))!;
+    final source = (await tester.runAsync(
+      () => h.copyFixture('mixed_ru_en.png'),
+    ))!;
+    await tester.pumpWidget(
+      h.app(OcrToolsScreen(initialFiles: <String>[source.path])),
+    );
+    await _pumpAsync(tester);
+
+    final layoutDropdown = find.byWidgetPredicate(
+      (widget) =>
+          widget is DropdownButtonFormField<String> &&
+          widget.decoration.labelText == 'Раскладка текста',
+    );
+    expect(layoutDropdown, findsOneWidget);
+    await tester.ensureVisible(layoutDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(layoutDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Несколько колонок: абзацы').last);
+    await tester.pumpAndSettle();
+
+    final topField = find.byKey(const ValueKey<String>('ocr-ignore-top'));
+    final regionsField = find.byKey(
+      const ValueKey<String>('ocr-ignore-regions'),
+    );
+    await tester.ensureVisible(topField);
+    await tester.pumpAndSettle();
+    await tester.enterText(topField, '10');
+    await tester.enterText(regionsField, 'not-json');
+    await tester.pump();
+
+    final runLabel = find.text('Распознать и сохранить (1)');
+    await _tapButton(tester, runLabel);
+    await _pumpAsync(tester, rounds: 2);
+    expect(
+      find.textContaining('Проверьте области игнорирования'),
+      findsOneWidget,
+    );
+    expect(await tester.runAsync(() => h.db.recentJobs()), isEmpty);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(regionsField, '[[0,0,1,0.1]]');
+    await _tapButton(tester, runLabel);
+    await _waitForText(tester, 'Заданий добавлено в очередь: 1');
+    final jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) => items.length == 1 && items.single.status == JobStatus.done,
+    );
+    final input = jsonDecode(jobs.single.inputJson) as Map<String, dynamic>;
+    expect(input['layout'], 'multi_para');
+    expect(input['ignoreTopPercent'], 10);
+    expect(input['ignoreRegions'], <Map<String, dynamic>>[
+      <String, dynamic>{'x0': 0.0, 'y0': 0.0, 'x1': 1.0, 'y1': 0.1},
+    ]);
+    expect(input.containsKey('ignoreBottomPercent'), isFalse);
     await _pumpAsync(tester);
     await h.dispose(tester);
   });
