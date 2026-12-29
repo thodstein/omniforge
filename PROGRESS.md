@@ -1460,7 +1460,7 @@ split + universal + AAB, JVM-тесты, `apksigner`); Publish 2m28s. Артеф
 universal APK **244 484 893 Б**, `arm64-v8a` **105 432 450 Б**, `armeabi-v7a` **93 732 856 Б**, `x86_64`
 **116 622 711 Б**, **AAB `OmniForge-android-universal.aab` 216 830 406 Б**, Windows ZIP **23 306 314 Б**,
 установщик **`OmniForge-setup-0.1.0.exe` 18 216 446 Б**, `SHA256SUMS.txt` 673 Б; манифест format 2, build 25,
-`released_at` 2026-12-29T12:49:18Z.
+`released_at` 2026-12-29T13:08:18Z (после восстановления `auto-latest` перезапуском publish-job'а).
 
 **Путь к зелёному CI и проверка `bundle_engines=true`.** Первый run `52515370367` упал на Linux-специфичном
 ожидании `7z.exe` в `archive_engine_test` (исправлено `e45f339`); run `52517339273` прошёл (build 23). Отдельный
