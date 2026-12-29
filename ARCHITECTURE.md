@@ -1422,7 +1422,15 @@ aiff/wma/amr`) и AMR-ветка FFmpeg (mono 8 кГц, `libopencore_amrnb`, 5�
   core+security 724, features+integration 339, engines 280, widget+platform 187; стресс 2/2; Kotlin
   `:app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1 --no-daemon` — `BUILD SUCCESSFUL in 5m37s`,
   187 JVM-тестов (0 failures); Windows release — `omniforge.exe` 224 256 Б (132 с); `of-guard all` 6/6;
-  Zero Telemetry аудит разрешает XML-неймспейс `ns.adobe.com` (XMP). Ограничения: Android PDFBox/XMP/flatten —
+  Zero Telemetry аудит разрешает XML-неймспейс `ns.adobe.com` (XMP).
+- **CI и релиз.** push `5da36ab` → run
+  [52549107813](https://github.com/thodstein/omniforge/actions/runs/52549107813) — success за 15m30s (Guards 37 с,
+  Flutter 249 с: `No issues found`, 1428 tests passed / 104 skipped на Linux, Windows 330 с, Android 704 с,
+  publish 198 с) → `auto-latest` **build 27** (0.1.0, `released_at` 2026-12-29T15:23:00Z): Windows ZIP
+  23 684 189 Б, установщик 18 486 980 Б, universal APK 247 189 005 Б (14 частей), arm64 106 219 634 Б,
+  armeabi-v7a 94 798 568 Б, x86_64 117 475 431 Б, AAB 219 223 363 Б; `omniforge_update.json` format 2 build 27
+  в `updates`/raw и части в `dist` проверены.
+- **Ограничения шестого прохода.** Android PDFBox/XMP/flatten —
   компиляция + JVM-тесты (AcroForm-часть JVM без AFM-ассетов) без устройства; метаданные зашифрованного PDF
   сохраняются без шифрования; XMP-маркеры PDF/A `pdfaid` не сохраняются; Windows-flatten удаляет аннотации без
   appearance; XFA не поддерживается; `pdf.toImages` только PNG/JPG; `image.split/adjust` не переносят EXIF,

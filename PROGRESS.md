@@ -1574,6 +1574,18 @@ flv/ts/m4v/mpg/mpeg/3gp`, аудио `oga/aiff/wma/amr`) и AMR-ветка FFmpe
 | Windows release               | `flutter build windows --release`                                                      | PASS: `omniforge.exe` 224 256 Б (132 с; Dart-ассеты обновлены 01:07)                                                                                              |
 | Guard/обвязка                 | `node scripts/of-guard.mjs all`; plugin-syntax; prettier --check                       | PASS: 6/6; 3 плагина OK; prettier — All matched files use Prettier code style                                                                                     |
 
+**CI и релиз `auto-latest` build 27 (push `5da36ab`, 2026-12-29T15:10:06Z → 15:25:36Z):** workflow run
+[52549107813](https://github.com/thodstein/omniforge/actions/runs/52549107813) — **success** за 15m30s:
+Version metadata 5 с; Guards & harness checks 37 с; Flutter analyze & tests 249 с (`No issues found`,
+**1428 tests passed, 104 skipped** на Linux); Windows x64 330 с (release, AOT `omniforge-cli.exe`, ZIP
+**23 684 189 Б**, установщик **`OmniForge-setup-0.1.0.exe` 18 486 980 Б**); Android 704 с (universal APK
+**247 189 005 Б** — 14 частей CDN, `arm64-v8a` **106 219 634 Б**, `armeabi-v7a` **94 798 568 Б**, `x86_64`
+**117 475 431 Б**, **AAB `OmniForge-android-universal.aab` 219 223 363 Б**, JVM-тесты, `apksigner`); Publish 198 с.
+Артефакты `auto-latest` build 27 (версия 0.1.0, коммит `5da36ab`): `omniforge_update.json` format 2, build 27,
+`released_at` 2026-12-29T15:23:00Z, SHA-256 Windows ZIP `341094b9…`, universal APK `ff2e2e49…`; манифест в ветке
+`updates` и на `raw.githubusercontent.com/.../updates/omniforge_update.json` — build 27; ветка `dist` содержит
+части (`OmniForge-windows-x64.zip.part01` 18 874 368 Б, `OmniForge-android-universal.apk.part14` 1 822 221 Б).
+
 **Ограничения после шестого прохода (честно)**
 
 - Android-изменения (`readMetadata`/`updateMetadata`/`flattenPdf` в `PdfToolsController.kt`) проверены компиляцией
