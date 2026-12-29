@@ -192,7 +192,13 @@ void main() {
           'format': 'rar',
         }, expectDone: false);
         expect(badFormat.status, JobStatus.failed);
-        expect(badFormat.error ?? '', contains('Неизвестный формат архива'));
+        expect(
+          badFormat.error ?? '',
+          anyOf(
+            contains('Создание RAR-архивов не поддерживается'),
+            contains('только на чтение'),
+          ),
+        );
 
         final badLevel = await h.runJob('archive.create', <String, Object?>{
           'inputs': <String>[source.path],

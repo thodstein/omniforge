@@ -1,12 +1,18 @@
 package com.thodstein.omniforge.pdf
 
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary
+import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDMetadata
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
@@ -19,6 +25,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.Base64
@@ -702,6 +709,264 @@ class PdfToolsControllerTest {
         } finally {
             doc.close()
         }
+    }
+
+    private fun addRawImage(
+        doc: PDDocument,
+        resources: PDResources,
+        name: String,
+        bytes: ByteArray,
+        filter: COSName? = COSName.DCT_DECODE,
+        imageMask: Boolean = false,
+    ) {
+        val stream = doc.document.createCOSStream()
+        stream.setItem(COSName.TYPE, COSName.XOBJECT)
+        stream.setItem(COSName.SUBTYPE, COSName.IMAGE)
+        stream.setInt(COSName.WIDTH, 2)
+        stream.setInt(COSName.HEIGHT, 2)
+        stream.setInt(COSName.BITS_PER_COMPONENT, 8)
+        if (imageMask) {
+            stream.setBoolean(COSName.IMAGE_MASK, true)
+        } else {
+            stream.setItem(COSName.COLORSPACE, COSName.DEVICERGB)
+        }
+        if (filter != null) stream.setItem(COSName.FILTER, filter)
+        stream.createRawOutputStream().use { it.write(bytes) }
+        val xobjects =
+            resources.cosObject.getDictionaryObject(COSName.XOBJECT) as? COSDictionary
+                ?: COSDictionary().also { resources.cosObject.setItem(COSName.XOBJECT, it) }
+        xobjects.setItem(COSName.getPDFName(name), stream)
+    }
+
+    private fun addFormWithImage(
+        doc: PDDocument,
+        pageResources: PDResources,
+        formName: String,
+        imageName: String,
+        bytes: ByteArray,
+    ) {
+        val formCos = doc.document.createCOSStream()
+        formCos.setItem(COSName.TYPE, COSName.XOBJECT)
+        formCos.setItem(COSName.SUBTYPE, COSName.FORM)
+        val form = PDFormXObject(formCos)
+        form.setBBox(PDRectangle(0f, 0f, 10f, 10f))
+        val innerResources = PDResources()
+        addRawImage(doc, innerResources, imageName, bytes)
+        form.setResources(innerResources)
+        formCos.createRawOutputStream().use { it.write("q Q".toByteArray()) }
+        pageResources.put(COSName.getPDFName(formName), form)
+    }
+
+    private fun addAttachment(
+        doc: PDDocument,
+        name: String,
+        bytes: ByteArray,
+    ): PDComplexFileSpecification {
+        val spec = PDComplexFileSpecification()
+        spec.setFile(name)
+        spec.setFileUnicode(name)
+        val embedded = PDEmbeddedFile(doc, ByteArrayInputStream(bytes))
+        embedded.subtype = "application/octet-stream"
+        spec.setEmbeddedFile(embedded)
+        return spec
+    }
+
+    private fun createResourcesPdf(name: String): File {
+        val file = File(dir, name)
+        val doc = PDDocument()
+        try {
+            val page = PDPage(PDRectangle(0f, 0f, 100f, 100f))
+            doc.addPage(page)
+            val resources = PDResources()
+            page.resources = resources
+            val jpegA =
+                byteArrayOf(
+                    0xFF.toByte(),
+                    0xD8.toByte(),
+                    0xFF.toByte(),
+                    0xE0.toByte(),
+                    1,
+                    2,
+                    0xFF.toByte(),
+                    0xD9.toByte(),
+                )
+            val jpegB =
+                byteArrayOf(
+                    0xFF.toByte(),
+                    0xD8.toByte(),
+                    0xFF.toByte(),
+                    0xE0.toByte(),
+                    3,
+                    4,
+                    0xFF.toByte(),
+                    0xD9.toByte(),
+                )
+            // Один и тот же поток под двумя именами должен извлечься один раз.
+            addRawImage(doc, resources, "ImA", jpegA)
+            val xobjects = resources.cosObject.getDictionaryObject(COSName.XOBJECT) as COSDictionary
+            val imageA = xobjects.getItem(COSName.getPDFName("ImA"))
+            xobjects.setItem(COSName.getPDFName("ImADup"), imageA)
+            addRawImage(doc, resources, "ImJpx", byteArrayOf(0, 1, 2), filter = COSName.JPX_DECODE)
+            addRawImage(doc, resources, "ImMask", byteArrayOf(1), filter = COSName.DCT_DECODE, imageMask = true)
+            addFormWithImage(doc, resources, "Fm1", "ImNested", jpegB)
+
+            val catalog = doc.documentCatalog
+            val names = PDDocumentNameDictionary(catalog)
+            val root = PDEmbeddedFilesNameTreeNode()
+            val child1 = PDEmbeddedFilesNameTreeNode()
+            child1.setNames(
+                mapOf("report 2026.bin" to addAttachment(doc, "report 2026.bin", byteArrayOf(1, 2, 3, 4, 5))),
+            )
+            val child2 = PDEmbeddedFilesNameTreeNode()
+            child2.setNames(
+                mapOf(
+                    "вложение.txt" to addAttachment(doc, "вложение.txt", "текст вложения".toByteArray(Charsets.UTF_8)),
+                ),
+            )
+            root.setKids(listOf(child1, child2))
+            names.setEmbeddedFiles(root)
+            catalog.setNames(names)
+            doc.save(file)
+        } finally {
+            doc.close()
+        }
+        return file
+    }
+
+    @Test
+    fun extractImagesWritesJpegSkipsMaskAndJpxAndDeduplicates() {
+        val pdf = createResourcesPdf("resources.pdf")
+        val outDir = File(dir, "images_out")
+        val result =
+            call(
+                "extractImages",
+                mapOf("path" to pdf.absolutePath, "outDir" to outDir.absolutePath),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val names = (result.successValue as List<*>).map { it as String }
+        assertEquals(2, names.size)
+        assertTrue(names.any { it == "image-0001.jpg" })
+        assertTrue(names.any { it == "image-0002.jpg" })
+        val bytes =
+            names.map { fileName ->
+                val output = File(outDir, fileName)
+                assertTrue("Файл $fileName не создан", output.isFile)
+                output.readBytes().map { it.toInt() and 0xFF }
+            }
+        val jpegA = listOf(0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 0xFF, 0xD9)
+        val jpegB = listOf(0xFF, 0xD8, 0xFF, 0xE0, 3, 4, 0xFF, 0xD9)
+        assertTrue("Ожидался JPEG из ресурсов страницы", bytes.contains(jpegA))
+        assertTrue("Ожидался JPEG из вложенного Form XObject", bytes.contains(jpegB))
+        assertFalse("JPX не должен извлекаться", bytes.any { it == listOf(0, 1, 2) })
+    }
+
+    @Test
+    fun extractImagesOnlyJpxReturnsUnsupported() {
+        val file = File(dir, "only-jpx.pdf")
+        val doc = PDDocument()
+        try {
+            val resources = PDResources()
+            addRawImage(doc, resources, "ImJpx", byteArrayOf(12, 34), filter = COSName.JPX_DECODE)
+            val page = PDPage(PDRectangle(0f, 0f, 100f, 100f))
+            page.resources = resources
+            doc.addPage(page)
+            doc.save(file)
+        } finally {
+            doc.close()
+        }
+        val result =
+            call(
+                "extractImages",
+                mapOf("path" to file.absolutePath, "outDir" to File(dir, "jpx_out").absolutePath),
+            )
+        assertEquals("UNSUPPORTED", result.errorCode)
+        assertTrue(result.errorMessage.orEmpty().contains("JPX"))
+    }
+
+    @Test
+    fun attachmentsListAndExtractBytesAndValidateLimits() {
+        val pdf = createResourcesPdf("attachments.pdf")
+        val listed = call("listAttachments", mapOf("path" to pdf.absolutePath))
+        assertNull(listed.errorMessage, listed.errorCode)
+        val keys =
+            (listed.successValue as List<*>).map { it as String }.toSet()
+        assertEquals(setOf("report 2026.bin", "вложение.txt"), keys)
+
+        val target = File(dir, "extracted/attachment.bin")
+        val extracted =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "report 2026.bin",
+                    "target" to target.absolutePath,
+                ),
+            )
+        assertNull(extracted.errorMessage, extracted.errorCode)
+        assertEquals(5, (extracted.successValue as Number).toInt())
+        assertEquals(listOf<Byte>(1, 2, 3, 4, 5), target.readBytes().toList())
+
+        val unicodeTarget = File(dir, "extracted/attachment2.txt")
+        val unicodeResult =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "вложение.txt",
+                    "target" to unicodeTarget.absolutePath,
+                ),
+            )
+        assertNull(unicodeResult.errorMessage, unicodeResult.errorCode)
+        assertEquals("текст вложения", unicodeTarget.readText(Charsets.UTF_8))
+
+        val missing = File(dir, "extracted/missing.bin")
+        val missingResult =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "no-such-key",
+                    "target" to missing.absolutePath,
+                ),
+            )
+        assertEquals("ENGINE_ERROR", missingResult.errorCode)
+        assertFalse(missing.exists())
+
+        val sameAsSource =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "report 2026.bin",
+                    "target" to pdf.absolutePath,
+                ),
+            )
+        assertEquals("BAD_ARGS", sameAsSource.errorCode)
+
+        val emptyKey =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "   ",
+                    "target" to File(dir, "extracted/empty.bin").absolutePath,
+                ),
+            )
+        assertEquals("BAD_ARGS", emptyKey.errorCode)
+
+        val limited = File(dir, "extracted/limited.bin")
+        val limitResult =
+            call(
+                "extractAttachment",
+                mapOf(
+                    "path" to pdf.absolutePath,
+                    "key" to "report 2026.bin",
+                    "target" to limited.absolutePath,
+                    "maxAttachmentBytes" to 2,
+                ),
+            )
+        assertEquals("ENGINE_ERROR", limitResult.errorCode)
+        assertFalse("Частично записанный файл должен удаляться", limited.exists())
     }
 
     // Примечание: formFields/fillForm требуют AcroForm, а PDDocumentCatalog.getAcroForm()

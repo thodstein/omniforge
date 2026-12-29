@@ -30,12 +30,15 @@ data class ParsedExternalIntent(
     val outputDir: String? = null,
     val languages: List<String> = emptyList(),
     val outputFormat: String? = null,
+    val requestId: String? = null,
+    val returnText: Boolean = false,
 ) {
     /**
      * JSON вида
      * `{"type":"pipeline|convert|ocr","pipeline_id"?:...,"pipeline_name"?:...,
      *   "paths":[...],"target_format"?:...,"output_dir"?:...,
-     *   "languages"?:[...],"output_format"?:...}`.
+     *   "languages"?:[...],"output_format"?:...,"request_id"?:...,
+     *   "return_text"?:true}`.
      */
     fun toJson(): String {
         val fields = LinkedHashMap<String, Any?>()
@@ -47,6 +50,8 @@ data class ParsedExternalIntent(
         if (outputDir != null) fields["output_dir"] = outputDir
         if (languages.isNotEmpty()) fields["languages"] = languages
         if (outputFormat != null) fields["output_format"] = outputFormat
+        if (requestId != null) fields["request_id"] = requestId
+        if (returnText) fields["return_text"] = true
         return MiniJson.stringify(fields)
     }
 }
@@ -83,8 +88,14 @@ sealed class ExternalIntentParseResult {
  *    по умолчанию `text`; нормализуются `text`/`searchable_pdf`/`tables`/`md`),
  *    `output_dir`, `languages` (alias `extra_lang`; принимает массив или
  *    строку с разделителями `,`/пробел/`;`/`+`, лимит [MAX_LANGUAGES]),
- *    `extra_return_text` (`true` → `output_format = text`; ActivityResult
- *    приложение не возвращает, результат доступен через очередь/историю).
+ *    `extra_return_text` (`true` → `output_format = text` и `return_text`
+ *    в JSON; результат возвращается через ActivityResult-трамплин
+ *    [ExternalActionActivity]).
+ *
+ * Для всех действий поддерживается внутренний `request_id`
+ * ([EXTRA_REQUEST_ID]): трамплин [ExternalActionActivity] кладёт его в Intent
+ * при запуске через `startActivityForResult`, а Dart после выполнения задания
+ * возвращает результат через `completeExternalAction`.
  *
  * Deep Link (`Intent.ACTION_VIEW`, `omniforge://pipeline/<id|name>?...`):
  * чистая функция [parseDeepLink] / [parse] с параметром `data`; пути берутся
@@ -131,6 +142,9 @@ object ExternalIntentParser {
     const val EXTRA_OUTPUT_MODE = "extra_output_mode"
     const val EXTRA_RETURN_TEXT = "extra_return_text"
 
+    /** Внутренний идентификатор запроса ActivityResult (задаёт трамплин). */
+    const val EXTRA_REQUEST_ID = "omniforge_request_id"
+
     const val ERROR_BAD_ARGS = "BAD_ARGS"
     const val DEFAULT_OUTPUT_FORMAT = "text"
     const val MAX_PATHS = 100
@@ -150,6 +164,7 @@ object ExternalIntentParser {
 
     private val LANGUAGE_PATTERN = Regex("^[a-z]{2,8}([_-][a-z0-9]{1,8})?$")
     private val LANGUAGE_SEPARATOR = Regex("[\\s,;+]+")
+    private val REQUEST_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
 
     val HANDLED_ACTIONS: Set<String> = setOf(ACTION_RUN_PIPELINE, ACTION_CONVERT, ACTION_OCR)
 
@@ -182,6 +197,7 @@ object ExternalIntentParser {
             EXTRA_LANG,
             EXTRA_OUTPUT_MODE,
             EXTRA_RETURN_TEXT,
+            EXTRA_REQUEST_ID,
         )
 
     private val OPEN_SCANNER_ACTIONS: Set<String> =
@@ -415,6 +431,7 @@ object ExternalIntentParser {
             pipelineName = pipelineName,
             paths = paths,
             outputDir = outputDir,
+            requestId = parseRequestId(extras),
         )
     }
 
@@ -434,6 +451,7 @@ object ExternalIntentParser {
             paths = paths,
             targetFormat = targetFormat,
             outputDir = outputDir,
+            requestId = parseRequestId(extras),
         )
     }
 
@@ -442,8 +460,9 @@ object ExternalIntentParser {
         streamPaths: List<String>,
         dataPath: String?,
     ): ParsedExternalIntent {
+        val returnText = parseReturnText(extras)
         var outputFormat = parseOutputFormat(extras) ?: DEFAULT_OUTPUT_FORMAT
-        if (parseReturnText(extras)) outputFormat = OUTPUT_TEXT
+        if (returnText) outputFormat = OUTPUT_TEXT
         val outputDir = optionalPath(extras, EXTRA_OUTPUT_DIR)
         val languages = parseLanguages(extras)
         val rawPaths = ArrayList<String>()
@@ -456,7 +475,23 @@ object ExternalIntentParser {
             outputDir = outputDir,
             languages = languages,
             outputFormat = outputFormat,
+            requestId = parseRequestId(extras),
+            returnText = returnText,
         )
+    }
+
+    private fun parseRequestId(extras: Map<String, Any?>): String? {
+        if (!extras.containsKey(EXTRA_REQUEST_ID)) return null
+        val raw = extras[EXTRA_REQUEST_ID] ?: return null
+        if (raw !is String) {
+            throw ParseFailure("Поле $EXTRA_REQUEST_ID должно быть строкой.")
+        }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (!REQUEST_ID_PATTERN.matches(trimmed)) {
+            throw ParseFailure("Некорректный идентификатор запроса $EXTRA_REQUEST_ID.")
+        }
+        return trimmed
     }
 
     private fun parseOutputFormat(extras: Map<String, Any?>): String? {

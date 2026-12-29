@@ -26,12 +26,16 @@ import com.tom_roush.pdfbox.multipdf.Overlay
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.PDPageTree
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDMetadata
+import com.tom_roush.pdfbox.pdmodel.common.PDNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
@@ -70,6 +74,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Base64
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -123,6 +128,14 @@ class PdfToolsController(
 
         private const val MAX_OUTLINE_DEPTH = 64
 
+        private const val MAX_EXTRACT_IMAGES = 500
+        private const val MAX_EXTRACT_IMAGE_PIXELS = 50_000_000L
+        private const val MAX_EXTRACT_IMAGE_BYTES = 64L * 1024L * 1024L
+        private const val MAX_EXTRACT_TOTAL_BYTES = 512L * 1024L * 1024L
+        private const val MAX_ATTACHMENT_TREE_DEPTH = 32
+        private const val DEFAULT_MAX_ATTACHMENT_BYTES = 128L * 1024L * 1024L
+        private const val COPY_BUFFER_BYTES = 64 * 1024
+
         private const val GRID_STEP_PT = 18.0
         private const val RULED_STEP_PT = 24.0
         private const val RULED_MARGIN_X = 48.0
@@ -171,6 +184,9 @@ class PdfToolsController(
                 "convertToPdfA",
                 "formFields",
                 "fillForm",
+                "extractImages",
+                "listAttachments",
+                "extractAttachment",
             )
     }
 
@@ -243,6 +259,9 @@ class PdfToolsController(
                             "convertToPdfA" -> convertToPdfA(args, cancelFlag)
                             "formFields" -> formFields(args, cancelFlag)
                             "fillForm" -> fillForm(args, cancelFlag)
+                            "extractImages" -> extractImages(args, cancelFlag)
+                            "listAttachments" -> listAttachments(args, cancelFlag)
+                            "extractAttachment" -> extractAttachment(args, cancelFlag)
                             else -> throw UnsupportedPdfFeatureException("Метод ${call.method} не поддерживается")
                         }
                     resultPoster { result.success(value) }
@@ -2326,6 +2345,360 @@ class PdfToolsController(
         }
     }
 
+    // -------------------------------------------------- resource extraction
+
+    /**
+     * Извлекает внедрённые изображения PDF в [outDir] (имена `image-0001.jpg|png`).
+     *
+     * Обход страниц и вложенных Form XObject, дедупликация по ссылке на
+     * поток. Изображения с фильтром `DCTDecode` сохраняются байт-в-байт как
+     * JPEG; остальные декодируются через `PDImageXObject.image` и пишутся в
+     * PNG. ImageMask и SMask не извлекаются; JPX/JPEG2000 пропускается
+     * (известное ограничение PDFBox-Android), при отсутствии других
+     * изображений возвращается понятная ошибка UNSUPPORTED.
+     */
+    private fun extractImages(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): List<String> {
+        val sourceFile = requirePdfFile(args.str("path"))
+        val outDir = File(args.str("outDir"))
+        if (outDir.exists() && !outDir.isDirectory) {
+            throw IllegalArgumentException("Каталог для изображений указывает на файл: ${outDir.name}")
+        }
+        if (!outDir.exists() && !outDir.mkdirs() && !outDir.isDirectory) {
+            throw IOException("Не удалось создать каталог для изображений: ${outDir.name}")
+        }
+        val outRoot = canonicalPath(outDir)
+        val password = args.password()
+        checkCancelFlag(cancel)
+        val doc = loadDocument(sourceFile, password)
+        try {
+            val images = mutableListOf<PDImageXObject>()
+            val visitedResources = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+            for (page in doc.pages) {
+                checkCancelFlag(cancel)
+                collectImageXObjects(page.resources, images, visitedResources)
+            }
+            val seenStreams = Collections.newSetFromMap(IdentityHashMap<COSStream, Boolean>())
+            val names = ArrayList<String>()
+            var totalBytes = 0L
+            var jpxSkipped = 0
+            var nextNumber = 1
+            for (image in images) {
+                checkCancelFlag(cancel)
+                val stream = image.cosObject
+                if (!seenStreams.add(stream)) continue
+                if (image.isStencil || stream.getBoolean(COSName.IMAGE_MASK, false)) continue
+                val filterNames = imageFilterNames(stream)
+                if (filterNames.any { it.equals("JPXDecode", ignoreCase = true) }) {
+                    jpxSkipped++
+                    Log.w(TAG, "Изображение JPX/JPEG2000 пропущено: формат не поддерживается на Android")
+                    continue
+                }
+                if (names.size >= MAX_EXTRACT_IMAGES) {
+                    Log.w(TAG, "Достигнут лимит извлекаемых изображений ($MAX_EXTRACT_IMAGES)")
+                    break
+                }
+                val jpeg =
+                    filterNames.size == 1 &&
+                        (
+                            filterNames[0].equals("DCTDecode", ignoreCase = true) ||
+                                filterNames[0].equals("DCT", ignoreCase = true)
+                        )
+                val suffix = if (jpeg) "jpg" else "png"
+                val fileName = "image-${nextNumber.toString().padStart(4, '0')}.$suffix"
+                val target = File(outDir, fileName)
+                val canonicalTarget = canonicalPath(target)
+                if (!canonicalTarget.startsWith(outRoot + File.separator)) {
+                    throw IllegalArgumentException("Недопустимый путь изображения: $fileName")
+                }
+                if (target.exists()) target.delete()
+                var written = 0L
+                try {
+                    if (jpeg) {
+                        stream.createRawInputStream().use { input ->
+                            written = copyStreamLimited(input, target, cancel, MAX_EXTRACT_IMAGE_BYTES)
+                        }
+                    } else {
+                        val width = image.width
+                        val height = image.height
+                        if (width <= 0 || height <= 0) continue
+                        if (width.toLong() * height.toLong() > MAX_EXTRACT_IMAGE_PIXELS) {
+                            Log.w(TAG, "Изображение $width×$height превышает лимит пикселей — пропущено")
+                            continue
+                        }
+                        val bitmap =
+                            try {
+                                image.image
+                            } catch (error: Exception) {
+                                Log.w(
+                                    TAG,
+                                    "Не удалось декодировать изображение $width×$height: ${error.message}",
+                                )
+                                null
+                            } ?: continue
+                        try {
+                            val ok =
+                                FileOutputStream(target).use { output ->
+                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                                }
+                            if (!ok) throw IOException("Не удалось сохранить PNG: $fileName")
+                            written = target.length()
+                        } finally {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                        }
+                    }
+                } catch (error: CancelledByTokenException) {
+                    target.delete()
+                    throw error
+                } catch (error: PdfEngineException) {
+                    target.delete()
+                    Log.w(TAG, "Изображение $fileName пропущено: ${error.message}")
+                    continue
+                } catch (error: IOException) {
+                    target.delete()
+                    Log.w(TAG, "Изображение $fileName пропущено: ${error.message}")
+                    continue
+                } catch (error: Exception) {
+                    target.delete()
+                    Log.w(TAG, "Изображение $fileName пропущено: ${error.message ?: error.javaClass.simpleName}")
+                    continue
+                }
+                if (written <= 0L) {
+                    target.delete()
+                    continue
+                }
+                if (written > MAX_EXTRACT_IMAGE_BYTES || totalBytes + written > MAX_EXTRACT_TOTAL_BYTES) {
+                    target.delete()
+                    Log.w(TAG, "Изображение $fileName превышает общий лимит размера — пропущено")
+                    continue
+                }
+                totalBytes += written
+                names.add(fileName)
+                nextNumber++
+            }
+            if (names.isEmpty() && jpxSkipped > 0) {
+                throw UnsupportedPdfFeatureException(
+                    "В PDF найдены только изображения JPEG2000 (JPX), которые не поддерживаются на Android.",
+                )
+            }
+            return names
+        } finally {
+            doc.close()
+        }
+    }
+
+    private fun copyStreamLimited(
+        input: InputStream,
+        target: File,
+        cancel: AtomicBoolean?,
+        limit: Long,
+    ): Long {
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        var total = 0L
+        FileOutputStream(target).use { output ->
+            while (true) {
+                checkCancelFlag(cancel)
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+                if (total > limit) {
+                    throw PdfEngineException(
+                        "Размер изображения превышает лимит ${limit / (1024 * 1024)} МБ",
+                    )
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        return total
+    }
+
+    private fun listAttachments(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): List<String> {
+        val sourceFile = requirePdfFile(args.str("path"))
+        val password = args.password()
+        checkCancelFlag(cancel)
+        val doc = loadDocument(sourceFile, password)
+        try {
+            return collectAttachmentEntries(doc, cancel).map { it.key }
+        } finally {
+            doc.close()
+        }
+    }
+
+    private fun extractAttachment(
+        args: Map<*, *>,
+        cancel: AtomicBoolean?,
+    ): Int {
+        val sourceFile = requirePdfFile(args.str("path"))
+        val key = (args["key"] as? String)?.trim().orEmpty()
+        if (key.isEmpty() || key.contains('\u0000')) {
+            throw IllegalArgumentException("Некорректный ключ вложения PDF")
+        }
+        val target = File(args.str("target"))
+        ensureTargetNotSource(target, sourceFile)
+        if (target.isDirectory) {
+            throw IllegalArgumentException("Целевой путь указывает на каталог: ${target.name}")
+        }
+        val maxBytes =
+            (args["maxAttachmentBytes"] as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: DEFAULT_MAX_ATTACHMENT_BYTES
+        val password = args.password()
+        checkCancelFlag(cancel)
+        val doc = loadDocument(sourceFile, password)
+        try {
+            val entries = collectAttachmentEntries(doc, cancel)
+            val entry =
+                entries.firstOrNull { it.key == key }
+                    ?: entries.firstOrNull { attachmentFileName(it.specification) == key }
+                    ?: throw PdfEngineException("Вложение «$key» не найдено в PDF")
+            val embedded =
+                embeddedFileFor(entry.specification)
+                    ?: throw PdfEngineException("Вложение «$key» не содержит данных")
+            val declaredSize =
+                try {
+                    embedded.size.toLong()
+                } catch (error: Exception) {
+                    0L
+                }
+            if (declaredSize > maxBytes) {
+                throw PdfEngineException("Вложение «$key» превышает лимит $maxBytes байт")
+            }
+            target.parentFile?.mkdirs()
+            var copied = 0L
+            try {
+                embedded.createInputStream().use { input ->
+                    FileOutputStream(target).use { output ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            checkCancelFlag(cancel)
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            copied += read
+                            if (copied > maxBytes) {
+                                throw PdfEngineException("Вложение «$key» превышает лимит $maxBytes байт")
+                            }
+                            if (copied > Int.MAX_VALUE) {
+                                throw PdfEngineException(
+                                    "Размер вложения «$key» превышает поддерживаемый предел",
+                                )
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                target.delete()
+                throw error
+            }
+            return copied.toInt()
+        } finally {
+            doc.close()
+        }
+    }
+
+    private fun imageFilterNames(stream: COSStream): List<String> {
+        val raw =
+            try {
+                stream.getDictionaryObject(COSName.FILTER)
+            } catch (error: Exception) {
+                Log.w(TAG, "Не удалось прочитать фильтры изображения: ${error.message}")
+                null
+            } ?: return emptyList()
+        return when (raw) {
+            is COSName -> listOf(raw.name)
+            is COSArray -> {
+                val names = ArrayList<String>(raw.size())
+                for (index in 0 until raw.size()) {
+                    val item = raw.getObject(index)
+                    if (item is COSName) names.add(item.name)
+                }
+                names
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun collectAttachmentEntries(
+        doc: PDDocument,
+        cancel: AtomicBoolean?,
+    ): List<AttachmentEntry> {
+        val names = doc.documentCatalog.names ?: return emptyList()
+        val root: PDEmbeddedFilesNameTreeNode = names.embeddedFiles ?: return emptyList()
+        val raw = ArrayList<Pair<String, PDComplexFileSpecification>>()
+        val visited = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+
+        fun walk(
+            node: PDNameTreeNode<PDComplexFileSpecification>,
+            depth: Int,
+        ) {
+            if (depth > MAX_ATTACHMENT_TREE_DEPTH) return
+            if (!visited.add(node.cosObject)) return
+            checkCancelFlag(cancel)
+            val direct =
+                try {
+                    node.names
+                } catch (error: IOException) {
+                    Log.w(TAG, "Не удалось прочитать имена вложений: ${error.message}")
+                    null
+                }
+            if (direct != null) {
+                for ((name, spec) in direct) {
+                    raw.add(name to spec)
+                }
+            }
+            val kids =
+                try {
+                    node.kids
+                } catch (error: IOException) {
+                    Log.w(TAG, "Не удалось прочитать дочерние узлы вложений: ${error.message}")
+                    null
+                }
+            if (kids != null) {
+                for (kid in kids) walk(kid, depth + 1)
+            }
+        }
+        walk(root, 0)
+        val result = ArrayList<AttachmentEntry>(raw.size)
+        val seen = HashSet<String>()
+        for ((rawKey, spec) in raw) {
+            val explicitKey = rawKey.trim()
+            val fileName = attachmentFileName(spec)?.trim().orEmpty()
+            val key = explicitKey.ifEmpty { fileName }
+            if (key.isEmpty() || key.contains('\u0000')) continue
+            if (!seen.add(key)) continue
+            result.add(AttachmentEntry(key, spec))
+        }
+        return result
+    }
+
+    private fun attachmentFileName(spec: PDComplexFileSpecification): String? {
+        val candidates =
+            listOf(
+                runCatching { spec.getFileUnicode() }.getOrNull(),
+                runCatching { spec.getFilename() }.getOrNull(),
+                runCatching { spec.getFile() }.getOrNull(),
+            )
+        return candidates.firstOrNull { !it.isNullOrBlank() }
+    }
+
+    private fun embeddedFileFor(spec: PDComplexFileSpecification): PDEmbeddedFile? {
+        val candidates =
+            listOf(
+                runCatching { spec.getEmbeddedFileUnicode() }.getOrNull(),
+                runCatching { spec.getEmbeddedFile() }.getOrNull(),
+                runCatching { spec.getEmbeddedFileDos() }.getOrNull(),
+                runCatching { spec.getEmbeddedFileMac() }.getOrNull(),
+                runCatching { spec.getEmbeddedFileUnix() }.getOrNull(),
+            )
+        return candidates.firstOrNull { it != null }
+    }
+
     // ------------------------------------------------------------ document helpers
 
     private fun loadDocument(
@@ -2456,6 +2829,11 @@ private data class PageGeometry(
     val rotation: Int,
     val displayWidth: Double,
     val displayHeight: Double,
+)
+
+private data class AttachmentEntry(
+    val key: String,
+    val specification: PDComplexFileSpecification,
 )
 
 private data class RedactionRegion(

@@ -15,6 +15,7 @@ import '../../core/image/image_pdf.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/mail/email_html.dart';
 import '../../core/mail/email_pdf_builder.dart';
+import '../../core/markdown/markdown.dart';
 import '../../core/mail/eml_parser.dart';
 import '../../core/mail/msg_parser.dart';
 import '../../core/ocr/csv_writer.dart';
@@ -402,7 +403,13 @@ Future<JobOutcome> _convertFile(
         unavailable.add('FFmpeg недоступен (не установлен)');
         continue;
       }
-    } else if (converter == ConverterIds.book ||
+    } else if (converter == ConverterIds.libreOfficeMarkdown) {
+      if (!libreOffice.isInstalled) {
+        unavailable.add('LibreOffice недоступен (не установлен)');
+        continue;
+      }
+    } else if (converter == ConverterIds.markdown ||
+        converter == ConverterIds.book ||
         converter == ConverterIds.data ||
         converter == ConverterIds.email ||
         converter == ConverterIds.vcard ||
@@ -531,41 +538,239 @@ Future<JobOutcome> _convertFile(
     };
     await staged.writeAsBytes(outputBytes, flush: true);
     context.progress(0.85, stage: 'Запись результата');
+  } else if (converterId == ConverterIds.libreOfficeMarkdown) {
+    context.progress(0.2, stage: 'Подготовка конвертации в Markdown');
+    final String markdown;
+    try {
+      final work = Directory(
+        context.workspace.resolveInside(context.workspace.workDir, 'office_md'),
+      );
+      await work.create(recursive: true);
+      if (inputExt == 'pptx') {
+        markdown = MarkdownConverter.fromPptx(
+          await _readBytes(source, 'исходный файл'),
+        );
+      } else if (inputExt == 'xlsx') {
+        markdown = MarkdownConverter.fromXlsx(
+          await _readBytes(source, 'исходный файл'),
+          sheetName: context.stringOption('sheetName'),
+        );
+      } else if (inputExt == 'docx') {
+        markdown = MarkdownConverter.fromDocx(
+          await _readBytes(source, 'исходный файл'),
+        );
+      } else if (inputExt == 'html') {
+        markdown = MarkdownConverter.fromHtml(
+          utf8.decode(
+            await _readBytes(source, 'исходный файл'),
+            allowMalformed: true,
+          ),
+        );
+      } else if (inputExt == 'txt') {
+        markdown = MarkdownConverter.fromPlainText(
+          utf8.decode(
+            await _readBytes(source, 'исходный файл'),
+            allowMalformed: true,
+          ),
+        );
+      } else if (_presentationInputExtensions.contains(inputExt)) {
+        final intermediate = File(p.join(work.path, 'intermediate.pptx'));
+        await libreOffice.convert(
+          source,
+          intermediate,
+          targetFormat: 'pptx',
+          sourceFormat: inputExt,
+          cancel: context.cancel,
+          onProgress: (fraction, stage) => _mapEngineProgress(
+            context,
+            fraction,
+            stage,
+            start: 0.25,
+            end: 0.7,
+            fallbackStage: 'Конвертация LibreOffice',
+          ),
+        );
+        markdown = MarkdownConverter.fromPptx(await intermediate.readAsBytes());
+      } else if (_spreadsheetInputExtensions.contains(inputExt)) {
+        final intermediate = File(p.join(work.path, 'intermediate.xlsx'));
+        await libreOffice.convert(
+          source,
+          intermediate,
+          targetFormat: 'xlsx',
+          sourceFormat: inputExt,
+          cancel: context.cancel,
+          onProgress: (fraction, stage) => _mapEngineProgress(
+            context,
+            fraction,
+            stage,
+            start: 0.25,
+            end: 0.7,
+            fallbackStage: 'Конвертация LibreOffice',
+          ),
+        );
+        markdown = MarkdownConverter.fromXlsx(
+          await intermediate.readAsBytes(),
+          sheetName: context.stringOption('sheetName'),
+        );
+      } else {
+        final intermediate = File(p.join(work.path, 'intermediate.html'));
+        await libreOffice.convert(
+          source,
+          intermediate,
+          targetFormat: 'html',
+          sourceFormat: inputExt,
+          cancel: context.cancel,
+          onProgress: (fraction, stage) => _mapEngineProgress(
+            context,
+            fraction,
+            stage,
+            start: 0.25,
+            end: 0.7,
+            fallbackStage: 'Конвертация LibreOffice',
+          ),
+        );
+        markdown = MarkdownConverter.fromHtml(
+          utf8.decode(await intermediate.readAsBytes(), allowMalformed: true),
+        );
+      }
+    } on MarkdownException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    final bytes = utf8.encode(markdown);
+    if (bytes.isEmpty) {
+      throw const EngineException(
+        'Конвертация в Markdown завершилась без результата.',
+      );
+    }
+    await staged.writeAsBytes(bytes, flush: true);
+  } else if (converterId == ConverterIds.markdown) {
+    context.progress(0.2, stage: 'Конвертация Markdown');
+    final Uint8List outputBytes;
+    try {
+      if (targetFormat == 'md') {
+        final inputBytes = await _readBytes(source, 'исходный файл');
+        final sheetName = context.stringOption('sheetName');
+        final markdown = switch (inputExt) {
+          'html' => MarkdownConverter.fromHtml(
+            utf8.decode(inputBytes, allowMalformed: true),
+          ),
+          'docx' => MarkdownConverter.fromDocx(inputBytes),
+          'pptx' => MarkdownConverter.fromPptx(inputBytes),
+          'xlsx' => MarkdownConverter.fromXlsx(
+            inputBytes,
+            sheetName: sheetName,
+          ),
+          'csv' || 'tsv' => MarkdownConverter.fromDelimited(
+            inputBytes,
+            inputExt == 'csv' ? StructuredFormat.csv : StructuredFormat.tsv,
+          ),
+          'json' || 'yaml' || 'xml' => MarkdownConverter.fromStructured(
+            inputBytes,
+            StructuredFormat.parse(inputExt),
+          ),
+          'txt' => MarkdownConverter.fromPlainText(
+            utf8.decode(inputBytes, allowMalformed: true),
+          ),
+          _ => throw EngineException(
+            'Markdown-конвертер не поддерживает входной формат «$inputExt».',
+          ),
+        };
+        outputBytes = Uint8List.fromList(utf8.encode(markdown));
+      } else {
+        final markdown = utf8.decode(
+          await _readBytes(source, 'исходный файл'),
+          allowMalformed: true,
+        );
+        final rawTitle = p.basenameWithoutExtension(source.path).trim();
+        final title = rawTitle.isEmpty ? 'Документ' : rawTitle;
+        outputBytes = switch (targetFormat) {
+          'html' => Uint8List.fromList(
+            utf8.encode(
+              MarkdownConverter.toHtmlDocument(markdown, title: title),
+            ),
+          ),
+          'txt' => Uint8List.fromList(
+            utf8.encode(MarkdownConverter.toPlainText(markdown)),
+          ),
+          'pdf' => await MarkdownConverter.toPdf(markdown, title: title),
+          'docx' => MarkdownConverter.toDocx(markdown, title: title),
+          'pptx' => MarkdownConverter.toPptx(markdown, title: title),
+          'epub' => MarkdownConverter.toEpub(markdown, title: title),
+          'fb2' => MarkdownConverter.toFb2(markdown, title: title),
+          'xlsx' => MarkdownConverter.toXlsx(markdown),
+          'csv' => MarkdownConverter.toDelimited(markdown, tsv: false),
+          'tsv' => MarkdownConverter.toDelimited(markdown, tsv: true),
+          _ => throw EngineException(
+            'Markdown-конвертер не поддерживает целевой формат «$targetFormat».',
+          ),
+        };
+      }
+    } on MarkdownException catch (error) {
+      throw EngineException(error.message, cause: error);
+    } on StructuredDataException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+    if (outputBytes.isEmpty) {
+      throw const EngineException('Результат конвертации пуст.');
+    }
+    context.cancel.throwIfCancelled();
+    context.progress(0.75, stage: 'Сохранение результата');
+    await staged.writeAsBytes(outputBytes, flush: true);
   } else if (converterId == ConverterIds.book) {
     context.progress(0.2, stage: 'Чтение книги');
     final inputBytes = await _readBytes(source, 'исходный файл');
-    final BookDocument book;
     try {
-      if (inputExt == 'epub') {
-        book = EpubReader.readBytes(
-          inputBytes,
+      if (targetFormat == 'md' ||
+          targetFormat == 'txt' ||
+          targetFormat == 'html') {
+        final markdownOrText = await OffloadTasks.booksConvert(
+          context.offload,
+          bytes: inputBytes,
+          format: inputExt,
           sourceName: p.basename(source.path),
+          target: targetFormat,
+          cancel: context.cancel,
         );
-      } else if (inputExt == 'fb2') {
-        book = Fb2Reader.readBytes(
-          inputBytes,
-          sourceName: p.basename(source.path),
-        );
+        context.cancel.throwIfCancelled();
+        context.progress(0.75, stage: 'Сохранение результата');
+        await staged.writeAsBytes(utf8.encode(markdownOrText), flush: true);
+      } else if (targetFormat == 'pdf') {
+        final BookDocument book;
+        if (inputExt == 'epub') {
+          book = EpubReader.readBytes(
+            inputBytes,
+            sourceName: p.basename(source.path),
+          );
+        } else if (inputExt == 'fb2') {
+          book = Fb2Reader.readBytes(
+            inputBytes,
+            sourceName: p.basename(source.path),
+          );
+        } else if (inputExt == 'mobi' ||
+            inputExt == 'azw3' ||
+            inputExt == 'azw' ||
+            inputExt == 'prc') {
+          book = MobiReader.readBytes(
+            inputBytes,
+            sourceName: p.basename(source.path),
+          );
+        } else {
+          throw EngineException(
+            'Книжный конвертер не поддерживает входной формат «$inputExt».',
+          );
+        }
+        context.cancel.throwIfCancelled();
+        context.progress(0.55, stage: 'Формирование PDF');
+        final pdfBytes = await BookPdfWriter().build(book, title: book.title);
+        await staged.writeAsBytes(pdfBytes, flush: true);
       } else {
         throw EngineException(
-          'Книжный конвертер не поддерживает входной формат «$inputExt».',
+          'Книжный конвертер не поддерживает целевой формат «$targetFormat».',
         );
       }
     } on BookFormatException catch (error) {
       throw EngineException(error.message, cause: error);
     }
-    context.cancel.throwIfCancelled();
-    context.progress(0.55, stage: 'Формирование $targetFormat');
-    final List<int> outputBytes = switch (targetFormat) {
-      'md' => utf8.encode(book.toMarkdown()),
-      'txt' => utf8.encode(book.toPlainText()),
-      'html' => utf8.encode(book.toHtml()),
-      'pdf' => await BookPdfWriter().build(book, title: book.title),
-      _ => throw EngineException(
-        'Книжный конвертер не поддерживает целевой формат «$targetFormat».',
-      ),
-    };
-    await staged.writeAsBytes(outputBytes, flush: true);
   } else if (converterId == ConverterIds.ffmpeg) {
     if (!mediaEngine.isInstalled) {
       throw const EngineException('FFmpeg недоступен (не установлен).');
@@ -591,12 +796,14 @@ Future<JobOutcome> _convertFile(
       final from = StructuredFormat.fromExtension(inputExt);
       final to = StructuredFormat.fromExtension(targetFormat);
       final inputBytes = await _readBytes(source, 'исходный файл');
-      outputBytes = StructuredDataConverter.convert(
+      outputBytes = await OffloadTasks.structuredConvert(
+        context.offload,
         bytes: inputBytes,
         from: from,
         to: to,
         sheetName: context.stringOption('sheetName'),
         allSheets: context.boolOption('allSheets'),
+        cancel: context.cancel,
       );
     } on StructuredDataException catch (error) {
       throw EngineException(error.message, cause: error);
@@ -608,16 +815,18 @@ Future<JobOutcome> _convertFile(
     context.progress(0.2, stage: 'Разбор письма');
     final inputBytes = await _readBytes(source, 'файл письма');
     final EmailMessage message;
+    if (inputExt != 'eml' && inputExt != 'msg') {
+      throw EngineException(
+        'Почтовый конвертер не поддерживает входной формат «$inputExt».',
+      );
+    }
     try {
-      if (inputExt == 'eml') {
-        message = parseEmlBytes(inputBytes);
-      } else if (inputExt == 'msg') {
-        message = parseMsgBytes(inputBytes);
-      } else {
-        throw EngineException(
-          'Почтовый конвертер не поддерживает входной формат «$inputExt».',
-        );
-      }
+      message = await OffloadTasks.emailParse(
+        context.offload,
+        bytes: inputBytes,
+        format: inputExt,
+        cancel: context.cancel,
+      );
     } on EmailParseException catch (error) {
       throw EngineException(error.message, cause: error);
     } on MsgParseException catch (error) {
@@ -630,16 +839,21 @@ Future<JobOutcome> _convertFile(
     if (targetFormat == 'pdf') {
       mainBytes = await buildEmailPdf(message, title: message.subject);
     } else if (targetFormat == 'html') {
-      final htmlBody = message.htmlBody;
-      mainBytes = (htmlBody != null && htmlBody.trim().isNotEmpty)
-          ? utf8.encode(htmlBody)
-          : utf8.encode(_emailFallbackHtml(message));
+      mainBytes = utf8.encode(
+        EmailHtmlBuilder.build(message, title: message.subject),
+      );
     } else if (targetFormat == 'txt') {
       final textBody = message.textBody;
       final text = (textBody != null && textBody.trim().isNotEmpty)
           ? textBody
           : EmailHtmlParser.toPlainText(message.htmlBody ?? '');
       mainBytes = utf8.encode(text);
+    } else if (targetFormat == 'md') {
+      try {
+        mainBytes = utf8.encode(MarkdownConverter.fromEmail(message));
+      } on MarkdownException catch (error) {
+        throw EngineException(error.message, cause: error);
+      }
     } else {
       throw EngineException(
         'Почтовый конвертер не поддерживает целевой формат «$targetFormat».',
@@ -684,9 +898,11 @@ Future<JobOutcome> _convertFile(
     context.progress(0.55, stage: 'Формирование PDF');
     final Uint8List pdfBytes;
     try {
-      pdfBytes = await ImagePdfWriter.imageBytesToPdf(
-        inputBytes,
+      pdfBytes = await OffloadTasks.imagePdf(
+        context.offload,
+        imageBytes: inputBytes,
         title: p.basename(source.path),
+        cancel: context.cancel,
       );
     } on ImagePdfException catch (error) {
       throw EngineException(error.message, cause: error);
@@ -796,6 +1012,26 @@ const Set<String> _ftsIndexedTargetFormats = <String>{
   'xml',
 };
 
+const Set<String> _presentationInputExtensions = <String>{
+  'pptx',
+  'pptm',
+  'ppt',
+  'pps',
+  'ppsx',
+  'odp',
+  'otp',
+};
+
+const Set<String> _spreadsheetInputExtensions = <String>{
+  'xlsx',
+  'xlsm',
+  'xls',
+  'ods',
+  'ots',
+  'csv',
+  'tsv',
+};
+
 /// Автоматически индексирует текстовый результат конвертации в FTS5
 /// (SPEC Этап 4: поиск по документам, прошедшим OCR, конвертер или PDF-студию).
 Future<int?> _indexConvertedOutput(
@@ -839,80 +1075,6 @@ Future<int?> _indexConvertedOutput(
     context.log('warn', 'Не удалось проиндексировать результат в FTS5: $error');
     return null;
   }
-}
-
-String _escapeHtml(String value) => value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-
-String _emailDateLabel(EmailMessage message) {
-  final date = message.date;
-  if (date != null) {
-    final utc = date.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${two(utc.day)}.${two(utc.month)}.${utc.year} '
-        '${two(utc.hour)}:${two(utc.minute)} UTC';
-  }
-  return (message.dateRaw ?? '').trim();
-}
-
-String _emailFallbackHtml(EmailMessage message) {
-  final buffer = StringBuffer();
-  buffer.write('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n');
-  buffer.write('<title>${_escapeHtml(message.subject)}</title>\n</head>\n');
-  buffer.write('<body>\n');
-  final subject = message.subject.trim();
-  buffer.write(
-    '<h1>${_escapeHtml(subject.isEmpty ? 'Письмо без темы' : subject)}</h1>\n',
-  );
-  buffer.write('<table>\n');
-  void row(String label, String value) {
-    final text = value.trim();
-    if (text.isEmpty) return;
-    buffer.write(
-      '<tr><th align="left">${_escapeHtml(label)}</th>'
-      '<td>${_escapeHtml(text)}</td></tr>\n',
-    );
-  }
-
-  row('От', message.from?.display ?? '');
-  row('Кому', message.to.map((address) => address.display).join(', '));
-  row('Копия', message.cc.map((address) => address.display).join(', '));
-  row(
-    'Скрытая копия',
-    message.bcc.map((address) => address.display).join(', '),
-  );
-  row('Ответить', message.replyTo.map((address) => address.display).join(', '));
-  row('Дата', _emailDateLabel(message));
-  buffer.write('</table>\n');
-  final textBody = message.textBody?.trim() ?? '';
-  if (textBody.isNotEmpty) {
-    buffer.write('<pre>${_escapeHtml(textBody)}</pre>\n');
-  } else {
-    final html = message.htmlBody?.trim() ?? '';
-    if (html.isNotEmpty) {
-      buffer.write(
-        '<pre>${_escapeHtml(EmailHtmlParser.toPlainText(html))}</pre>\n',
-      );
-    } else {
-      buffer.write('<p>(пустое сообщение)</p>\n');
-    }
-  }
-  if (message.attachments.isNotEmpty) {
-    buffer.write('<h2>Вложения (${message.attachments.length})</h2>\n<ul>\n');
-    for (final attachment in message.attachments) {
-      buffer.write(
-        '<li>${_escapeHtml(attachment.filename)} — '
-        '${attachment.size} Б</li>\n',
-      );
-    }
-    buffer.write('</ul>\n');
-  }
-  buffer.write('</body></html>\n');
-  return buffer.toString();
 }
 
 /* --------------------------------------------------------- text.encoding */

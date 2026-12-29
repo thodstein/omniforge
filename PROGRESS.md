@@ -1390,3 +1390,66 @@ Version metadata 4 с; Guards 39 с; Flutter analyze & tests 3m40s (`No issues f
   автообновлением; `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult.
 - Физическое Android-устройство и интерактивный Windows-трей/меню недоступны; унаследованные ограничения движков
   (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.) без изменений.
+
+## Пятый проход /max (2026-12-29): Markdown, движки, Android-resources/ActivityResult, Isolate-пул
+
+**Что сделано**
+
+- **Markdown в обе стороны (чистый Dart + Pandoc/LibreOffice на Windows).** Добавлены зависимости `markdown ^7.4.0`
+  и `html ^0.15.6`, пакет `lib/core/markdown/` (`HtmlToMarkdown`, `MarkdownConverter`, `MarkdownTables`,
+  `DocxToMarkdown`, `PptxToMarkdown`, `MarkdownDocxWriter`, `MarkdownPptxWriter`, `MarkdownEpubWriter`,
+  `MarkdownFb2Writer`, `MarkdownPdfWriter`). В MD: HTML, DOCX, PPTX, XLSX, CSV/TSV, JSON/YAML/XML, TXT,
+  EML/MSG (шапка/тело/вложения/вложенные письма), PDF, EPUB/FB2/MOBI/AZW3; из MD: HTML, TXT, PDF (Roboto),
+  DOCX, PPTX, EPUB 3, FB2, XLSX, CSV/TSV. `ConversionRegistry`: конвертеры `markdown` и `libreoffice-md`
+  (промежуточный HTML/XLSX/PPTX для `.doc/.odt/.ods/.odp/.wps/...`), Pandoc-маршруты `pptx/xlsx/tsv/txt → md`,
+  `md → pptx`, для `.md` Pandoc пишет `gfm`; `BookHtml._renderTable` исправлен на GFM-раздел.
+  UI: почта → Markdown; подписи конвертеров ru/en. `convert.file`: Markdown-ветки, почтовый HTML через
+  `EmailHtmlBuilder.build`, книга `md/txt/html` через `OffloadTasks.booksConvert`.
+- **MOBI/AZW3/KF8.** `lib/core/books/mobi_reader.dart` (`MobiReader`): PDB/MOBI6 (PalmDOC LZ77, HUFF/CDIC,
+  EXTH/обложка/картинки, cp1252/UTF-8/cp1251), KF8/AZW3 (BOUNDARY/FDST/INDX-TAGX skeleton+fragments, pure KF8 и
+  комбинированные, fallback на MOBI6), DRM → `BookFormatException`. Маршруты `mobi/azw3/azw/prc → md/txt/html/pdf`,
+  `booksConvert` и PDF-ветка `convert_jobs` подключены.
+- **Почта: встроенные MSG/EML и RTF.** `msg_parser.dart` рекурсивно разбирает встроенные MSG (`AttachMethod=5`,
+  CFB-подхранилища, лимиты 5/100/циклы) в `embeddedMessages` + `.eml`-вложение; `eml_parser.dart` рекурсивно
+  разбирает `message/rfc822`/`message/global` (5/8 МиБ/50); `mail_rtf.dart` (LZFu/MELA + RTF→текст/HTML) подключён
+  к MSG-телу `0x1009`; `EmailHtmlBuilder.build`/`buildEmailPdf` рендерят вложенные письма (5/20) и
+  `displayAttachments`; `emailMessageToEml`; Markdown-письмо рекурсивно выводит вложенные письма.
+- **H.266/VVC и 7-Zip 26.06.** Включён `libvvenc` (h266/vvc/libx266/libvvenc → `libvvenc`; `-pix_fmt yuv420p10le`,
+  пресеты faster…slower/0..4, `-qp` 0..63 без `-crf`); псевдо-цели `h266.mp4`/`h266.mkv` в реестре/аргументах;
+  реальные тесты FFmpeg/ffprobe (`codec_name=vvc`) и декодирование. `fetch_engines.ps1`/`engines.lock.json`:
+  7-Zip 26.06 (официальный установщик `7z2606-x64.exe`, bootstrap `7zr.exe`, `7z.exe` + `7z.dll`, SHA-256);
+  `SevenZipEngine`: RAR/RAR5 и ZSTD (`.zst/.zstd/.tar.zst/.tar.zstd/.tzst`) — list/test/extract только чтение,
+  создание отклоняется понятной ошибкой; `engine_registry`, l10n и archive jobs/UI обновлены (`7z.exe`).
+- **Android `pdf.extract` images/attachments.** `PdfToolsController.kt`: `extractImages`, `listAttachments`,
+  `extractAttachment` на PDFBox-Android (XObjects/вложенные формы, JPEG passthrough/PNG/JPEG, дедуп, пропуск
+  JPX/ImageMask, дерево `/EmbeddedFiles`, лимиты/отмена/запрет перезаписи исходника); `PdfExtractionService` —
+  Android-ветка через MethodChannel (`isAndroidOverride` для тестов), на Android `imagesAvailable/attachmentsAvailable`
+  = true; `pdf.extract` в UI на Android получает outputDir по умолчанию, `pdf.extract.hint` обновлён.
+- **Android ActivityResult для внешних действий (`extra_return_text`).** `ExternalActionActivity` (exported,
+  standard, прозрачный трамплин) с intent-filter `RUN_PIPELINE/CONVERT/OCR` (+legacy), `ExternalRequestBridge`,
+  `ExternalResultBuilder` (`extra_extracted_text`, `extra_meta_json`, `EXTRA_STREAM` через FileProvider
+  `result_inbox/`, `FLAG_GRANT_READ_URI_PERMISSION`/ClipData, `extra_error`+`RESULT_CANCELED`); `MainActivity`
+  метод `completeExternalAction`; `ExternalIntentParser`/`ExternalIntent` — `request_id`/`return_text`; Dart
+  `handleExternalIntentRequest` ждёт `terminalJobs`, читает текст/sidecar/основной output и вызывает канал.
+- **Isolate-пул очереди.** `lib/core/isolate/` (`IsolatePool`, `InlineCpuExecutor`, `isolate_wire`, `isolate_tasks`);
+  `JobQueueService(cpuExecutor:)` + `JobRunContext.offloadTask`; `jobQueueProvider` передаёт реальный пул и
+  освобождает его. Подключено: `convert.file` (structured data, книги md/txt/html, email parse, image-pdf),
+  `convert_spreadsheet_jobs` (structured/xlsx diff/merge), `pdf_jobs` (text.diff, image.diff, pdf.tables,
+  N-up/буклет). Отмена убивает воркер и пересоздаёт его; ошибки восстанавливаются с типами; крупные байты через
+  `TransferableTypedData`.
+
+**Проверки (локально, 2026-12-29)**
+
+| Проверка                      | Команда/охват                                                              | Результат                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                         | PASS: 361 файл, 0 изменений; **No issues found**                                                              |
+| Core + security               | `flutter test --no-pub -j 1 test/core test/security`                       | PASS: **654** теста (Markdown core 17, MOBI 17, RTF/EML/MSG/письма, isolate pool, Android external intents)   |
+| Features + integration        | `flutter test --no-pub -j 1 test/features test/integration`                | PASS: **312** тестов (Markdown-конвертация, реальные Pandoc/LibreOffice, PDF-extract Android, ActivityResult) |
+| Engines                       | `flutter test --no-pub -j 1 test/engines`                                  | PASS: **275** тестов (H.266 реальный FFmpeg/ffprobe, 7-Zip 26.06 RAR/ZSTD, Pandoc GFM)                        |
+| Widget + platform             | `flutter test --no-pub -j 1 test/widget test/platform`                     | PASS: **177** тестов (архивы 7z.exe, почта Markdown, PDF-студия, app bootstrap)                               |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub -j 1 test/stress/stress_test.dart`                  | PASS: 2/2 (10 000 файлов; PDF 1200 стр.)                                                                      |
+| Kotlin compile + JVM          | `gradlew :app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1` | PASS: `BUILD SUCCESSFUL in 48s`; **184 JVM-теста**, 0 failures (20 классов)                                   |
+| Windows release               | `flutter build windows --release`                                          | PASS: `omniforge.exe` 224 256 Б (151 с)                                                                       |
+| Guard/обвязка                 | `node scripts/of-guard.mjs all`; plugin-syntax; prettier --check           | PASS: 6/6; 3 плагина OK; форматирование OK                                                                    |
+
+**CI и релиз** — будут добавлены после push (`main`) и отдельного прогона `bundle_engines=true`.

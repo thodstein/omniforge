@@ -24,6 +24,25 @@ class ImageDiffResult {
       totalPixels == 0 ? 0 : (removedPixels + addedPixels) / totalPixels;
 }
 
+/// Результат визуального сравнения в виде PNG-байтов (без файлового ввода-
+/// вывода — пригоден для выполнения в фоновом изоляте).
+class ImageDiffBytesResult {
+  const ImageDiffBytesResult({
+    required this.pngBytes,
+    required this.totalPixels,
+    required this.removedPixels,
+    required this.addedPixels,
+  });
+
+  final Uint8List pngBytes;
+  final int totalPixels;
+  final int removedPixels;
+  final int addedPixels;
+
+  double get changedFraction =>
+      totalPixels == 0 ? 0 : (removedPixels + addedPixels) / totalPixels;
+}
+
 /// Визуальный Diff: совпадающие элементы серые, удалённые — красные,
 /// добавленные — зелёные.
 abstract final class ImageDiff {
@@ -37,8 +56,37 @@ abstract final class ImageDiff {
     if (!await beforePng.exists() || !await afterPng.exists()) {
       throw const EngineException('Не найден файл для визуального сравнения.');
     }
-    final imageA = img.decodeImage(await beforePng.readAsBytes());
-    final imageB = img.decodeImage(await afterPng.readAsBytes());
+    final result = comparePngBytes(
+      await beforePng.readAsBytes(),
+      await afterPng.readAsBytes(),
+      inkThreshold: inkThreshold,
+      tolerance: tolerance,
+    );
+    await targetPng.parent.create(recursive: true);
+    await targetPng.writeAsBytes(result.pngBytes, flush: true);
+    return ImageDiffResult(
+      file: targetPng,
+      totalPixels: result.totalPixels,
+      removedPixels: result.removedPixels,
+      addedPixels: result.addedPixels,
+    );
+  }
+
+  /// Чистое сравнение двух PNG-изображений (без файловых операций).
+  static ImageDiffBytesResult comparePngBytes(
+    List<int> beforeBytes,
+    List<int> afterBytes, {
+    int inkThreshold = 235,
+    int tolerance = 28,
+  }) {
+    final beforeData = beforeBytes is Uint8List
+        ? beforeBytes
+        : Uint8List.fromList(beforeBytes);
+    final afterData = afterBytes is Uint8List
+        ? afterBytes
+        : Uint8List.fromList(afterBytes);
+    final imageA = img.decodeImage(beforeData);
+    final imageB = img.decodeImage(afterData);
     if (imageA == null || imageB == null) {
       throw const EngineException('Не удалось декодировать PNG для сравнения.');
     }
@@ -86,11 +134,9 @@ abstract final class ImageDiff {
         }
       }
     }
-    await targetPng.parent.create(recursive: true);
     final png = Uint8List.fromList(img.encodePng(out));
-    await targetPng.writeAsBytes(png, flush: true);
-    return ImageDiffResult(
-      file: targetPng,
+    return ImageDiffBytesResult(
+      pngBytes: png,
       totalPixels: width * height,
       removedPixels: removed,
       addedPixels: added,

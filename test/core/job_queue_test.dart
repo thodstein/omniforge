@@ -4,9 +4,22 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/error/app_exception.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:path/path.dart' as p;
+
+FutureOr<Object?> _testDoubleTask(Object? args) {
+  final map = (args! as Map).cast<String, Object?>();
+  return (map['value'] as num).toInt() * 2;
+}
+
+FutureOr<Object?> _testDelayTask(Object? args) async {
+  final map = (args! as Map).cast<String, Object?>();
+  final delayMs = (map['delayMs'] as num?)?.toInt() ?? 0;
+  await Future<void>.delayed(Duration(milliseconds: delayMs));
+  return map['value'];
+}
 
 Future<void> _waitFor(
   bool Function() predicate, {
@@ -372,6 +385,110 @@ void main() {
       final job = await database.jobById('tail-cancel');
       expect(job!.status, JobStatus.cancelled);
     });
+
+    test('offload-задачи выполняются через реальный IsolatePool (очередь и runInline)', () async {
+      final pool = IsolatePool(
+        maxWorkers: 1,
+        tasks: <String, IsolateTaskHandler>{'test.double': _testDoubleTask},
+      );
+      final queue = JobQueueService(
+        database: database,
+        tempFileManager: tempManager,
+        maxConcurrent: 1,
+        cpuExecutor: pool,
+      );
+      var queueDisposed = false;
+      addTearDown(() {
+        if (!queueDisposed) queue.dispose();
+        pool.dispose();
+      });
+      queue.registerHandler('test.offload', (context) async {
+        final value = await context.offloadTask<int>('test.double', {
+          'value': context.intOption('value') ?? 0,
+        });
+        return JobOutcome(metrics: <String, Object?>{'result': value});
+      });
+      final id = await queue.enqueue(
+        const JobRequest(
+          kind: 'test.offload',
+          input: <String, Object?>{'value': 21},
+          id: 'offload',
+        ),
+      );
+      await _waitForAsync(
+        () async => !queue.isBusy,
+        reason: 'задание не завершилось',
+      );
+      final job = await database.jobById(id);
+      expect(job!.status, JobStatus.done, reason: job.error);
+      expect(job.outputJson, contains('"result":42'));
+      expect(pool.workerCount, greaterThanOrEqualTo(1));
+
+      final inlineOutcome = await queue.runInline(
+        'test.offload',
+        const <String, Object?>{'value': 5},
+        cancel: CancellationToken(),
+      );
+      expect(inlineOutcome.metrics['result'], 10);
+      expect(tempManager.rootDir.listSync(), isEmpty);
+
+      queue.dispose();
+      queueDisposed = true;
+      expect(pool.isDisposed, isTrue);
+    });
+
+    test(
+      'отмена во время offload убивает задачу пула и освобождает очередь',
+      () async {
+        final pool = IsolatePool(
+          maxWorkers: 1,
+          tasks: <String, IsolateTaskHandler>{
+            'test.delay': _testDelayTask,
+            'test.double': _testDoubleTask,
+          },
+        );
+        final queue = JobQueueService(
+          database: database,
+          tempFileManager: tempManager,
+          maxConcurrent: 1,
+          cpuExecutor: pool,
+        );
+        addTearDown(() {
+          queue.dispose();
+          pool.dispose();
+        });
+        queue.registerHandler('test.offloadDelay', (context) async {
+          await context.offloadTask<Object?>('test.delay', {
+            'delayMs': 10000,
+            'value': 'x',
+          });
+          return const JobOutcome();
+        });
+        final id = await queue.enqueue(
+          const JobRequest(
+            kind: 'test.offloadDelay',
+            input: <String, Object?>{},
+            id: 'offload-cancel',
+          ),
+        );
+        await _waitFor(
+          () => pool.activeTaskCount == 1,
+          reason: 'задача не передана в пул',
+        );
+        await queue.cancel(id);
+        await _waitFor(
+          () => !queue.isBusy,
+          reason: 'отменённое задание не завершилось',
+        );
+        final job = await database.jobById(id);
+        expect(job!.status, JobStatus.cancelled);
+        expect(job.error, 'Отменено пользователем');
+        expect(pool.activeTaskCount, 0);
+        expect(tempManager.rootDir.listSync(), isEmpty);
+        // Пул остаётся работоспособным после убийства воркера.
+        expect(await pool.run<int>('test.double', {'value': 4}), 8);
+      },
+    );
   });
 }
 

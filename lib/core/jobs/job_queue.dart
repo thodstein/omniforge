@@ -7,10 +7,22 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../error/app_exception.dart';
+import '../isolate/isolate_pool.dart';
 import '../logging/app_logger.dart';
 import '../process/cancellation.dart';
 import '../process/temp_file_manager.dart';
 import '../storage/app_database.dart';
+
+export '../isolate/isolate_pool.dart'
+    show
+        CpuExecutor,
+        CpuOffload,
+        InlineCpuExecutor,
+        IsolatePool,
+        IsolateTaskException,
+        IsolateTaskHandler,
+        IsolateTaskNames,
+        OffloadTasks;
 
 /// Итог работы обработчика задания.
 class JobOutcome {
@@ -59,6 +71,7 @@ class JobRunContext {
     required this.onProgress,
     required this.onLog,
     this.pipelineId,
+    this.offload = const InlineCpuExecutor(),
   });
 
   final String jobId;
@@ -71,8 +84,24 @@ class JobRunContext {
   final void Function(double fraction, {String? stage}) onProgress;
   final void Function(String level, String message) onLog;
 
+  /// Исполнитель CPU-тяжёлых чистых подзадач (пул изолятов в production,
+  /// inline в тестах/при отсутствии пула).
+  final CpuExecutor offload;
+
   /// Идентификатор пайплайна, если задание запущено в его составе.
   final String? pipelineId;
+
+  /// Выполняет фоновую задачу [task] через [offload].
+  ///
+  /// По умолчанию передаётся токен отмены задания: при отмене задача пула
+  /// прерывается и воркер пересоздаётся.
+  Future<R> offloadTask<R>(
+    String task,
+    Object? args, {
+    CancellationToken? cancel,
+  }) {
+    return offload.run<R>(task, args, cancel: cancel ?? this.cancel);
+  }
 
   String? get sourcePath {
     final raw = input['source'];
@@ -141,11 +170,18 @@ class JobQueueService extends ChangeNotifier {
     required this.tempFileManager,
     int? maxConcurrent,
     this.uuid = const Uuid(),
+    CpuExecutor? cpuExecutor,
   }) : maxConcurrent =
-           maxConcurrent ?? math.max(1, Platform.numberOfProcessors - 1);
+           maxConcurrent ?? math.max(1, Platform.numberOfProcessors - 1),
+       cpuExecutor = cpuExecutor ?? const InlineCpuExecutor();
 
   final AppDatabase database;
   final TempFileManager tempFileManager;
+
+  /// Исполнитель фоновых CPU-задач для обработчиков (`context.offloadTask`).
+  ///
+  /// Владелец — очередь: [dispose] освобождает исполнителя.
+  final CpuExecutor cpuExecutor;
 
   /// Число одновременно выполняемых заданий (по умолчанию N = Threads_Count - 1).
   final int maxConcurrent;
@@ -229,6 +265,7 @@ class JobQueueService extends ChangeNotifier {
         database: database,
         tempFileManager: tempFileManager,
         pipelineId: pipelineId,
+        offload: cpuExecutor,
         onProgress: (fraction, {stage}) {
           final clamped = fraction.isFinite
               ? fraction.clamp(0.0, 1.0).toDouble()
@@ -458,6 +495,7 @@ class JobQueueService extends ChangeNotifier {
         onProgress: reportProgress,
         onLog: reportLog,
         pipelineId: job.request.pipelineId,
+        offload: cpuExecutor,
       );
       token.throwIfCancelled();
       final outcome = await handler(context);
@@ -564,6 +602,7 @@ class JobQueueService extends ChangeNotifier {
       running.token.cancel('Приложение закрывается');
     }
     _pending.clear();
+    cpuExecutor.dispose();
     unawaited(_terminalController.close());
     super.dispose();
   }

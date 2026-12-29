@@ -41,6 +41,8 @@ class ExternalIntentParserTest {
         assertEquals("languages", ExternalIntentParser.EXTRA_LANGUAGES)
         assertEquals("BAD_ARGS", ExternalIntentParser.ERROR_BAD_ARGS)
         assertEquals("text", ExternalIntentParser.DEFAULT_OUTPUT_FORMAT)
+        assertEquals("omniforge_request_id", ExternalIntentParser.EXTRA_REQUEST_ID)
+        assertEquals("extra_return_text", ExternalIntentParser.EXTRA_RETURN_TEXT)
         assertEquals(100, ExternalIntentParser.MAX_PATHS)
         assertEquals(16, ExternalIntentParser.MAX_LANGUAGES)
         assertEquals(
@@ -825,8 +827,116 @@ class ExternalIntentParserTest {
                     ExternalIntentParser.EXTRA_LANG,
                     ExternalIntentParser.EXTRA_OUTPUT_MODE,
                     ExternalIntentParser.EXTRA_RETURN_TEXT,
+                    ExternalIntentParser.EXTRA_REQUEST_ID,
                 ),
             ),
         )
+    }
+
+    @Test
+    fun requestIdAndReturnTextAreParsedAndSerialized() {
+        val ocr =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_OUTPUT_FORMAT to "searchable_pdf",
+                        ExternalIntentParser.EXTRA_RETURN_TEXT to true,
+                        ExternalIntentParser.EXTRA_REQUEST_ID to " 550e8400-e29b-41d4-a716-446655440000 ",
+                    ),
+                ),
+            )
+        assertEquals(ExternalIntentType.OCR, ocr.type)
+        assertEquals("text", ocr.outputFormat)
+        assertEquals(true, ocr.returnText)
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", ocr.requestId)
+        val ocrJson = MiniJson.parse(ocr.toJson()) as Map<*, *>
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", ocrJson["request_id"])
+        assertEquals(true, ocrJson["return_text"])
+        assertEquals("text", ocrJson["output_format"])
+
+        val plainOcr =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_OUTPUT_FORMAT to "searchable_pdf",
+                        ExternalIntentParser.EXTRA_RETURN_TEXT to false,
+                    ),
+                ),
+            )
+        assertEquals("searchable_pdf", plainOcr.outputFormat)
+        assertEquals(false, plainOcr.returnText)
+        assertNull(plainOcr.requestId)
+        val plainJson = MiniJson.parse(plainOcr.toJson()) as Map<*, *>
+        assertFalse(plainJson.containsKey("request_id"))
+        assertFalse(plainJson.containsKey("return_text"))
+
+        val pipeline =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_RUN_PIPELINE,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_PIPELINE_ID to "p1",
+                        ExternalIntentParser.EXTRA_INPUT_PATH to "/docs/a.pdf",
+                        ExternalIntentParser.EXTRA_REQUEST_ID to "req_123",
+                    ),
+                ),
+            )
+        assertEquals("req_123", pipeline.requestId)
+        assertEquals(
+            "req_123",
+            (MiniJson.parse(pipeline.toJson()) as Map<*, *>)["request_id"],
+        )
+
+        val convert =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_CONVERT,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/a.docx",
+                        ExternalIntentParser.EXTRA_TARGET_FORMAT to "pdf",
+                        ExternalIntentParser.EXTRA_REQUEST_ID to "req-2",
+                    ),
+                ),
+            )
+        assertEquals("req-2", convert.requestId)
+        assertEquals(false, convert.returnText)
+    }
+
+    @Test
+    fun invalidRequestIdIsRejected() {
+        val badValues: List<Any?> =
+            listOf(
+                42,
+                "bad id",
+                "a".repeat(65),
+                "req/1",
+                "req\u0007",
+            )
+        for (bad in badValues) {
+            val result =
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_REQUEST_ID to bad,
+                    ),
+                )
+            assertEquals("Ожидался Invalid для $bad", "BAD_ARGS", invalid(result).code)
+        }
+        val blank =
+            parsed(
+                parse(
+                    ExternalIntentParser.ACTION_OCR,
+                    mapOf(
+                        ExternalIntentParser.EXTRA_SOURCE_PATH to "/in/scan.jpg",
+                        ExternalIntentParser.EXTRA_REQUEST_ID to "   ",
+                    ),
+                ),
+            )
+        assertNull(blank.requestId)
     }
 }

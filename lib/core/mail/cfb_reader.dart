@@ -288,7 +288,9 @@ class CfbReader {
     final streams = <String, _DirEntry>{};
     final visitedIds = <int>{};
     void walk(int id, String parentPath, int depth) {
-      if (id == _noStream || id >= entries.length || depth > 64) return;
+      // Запас по глубине для вложенных MSG-хранилищ (AttachMethod=5);
+      // от циклов защищает visitedIds.
+      if (id == _noStream || id >= entries.length || depth > 256) return;
       if (!visitedIds.add(id)) return;
       final entry = entries[id];
       walk(entry.left, parentPath, depth + 1);

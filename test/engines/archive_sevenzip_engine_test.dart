@@ -41,7 +41,7 @@ void main() {
   final paths = SidecarPaths.locate();
   final engine = SevenZipEngine(paths: paths);
   final available = Platform.isWindows && engine.isInstalled;
-  const skipReason = '7-Zip CLI 9.20 не установлен (engines/7za.exe)';
+  const skipReason = '7-Zip CLI 26.06 не установлен (engines/7z.exe, 7z.dll)';
 
   late Directory root;
   late Directory sourceDocs;
@@ -77,11 +77,13 @@ void main() {
     }
   });
 
-  group('SevenZipEngine (реальный 7za 9.20)', () {
-    test('probe сообщает версию 7-Zip', () async {
+  group('SevenZipEngine (реальный 7z 26.06)', () {
+    test('probe сообщает версию 7-Zip 26.06', () async {
       final health = await engine.probe();
       expect(health.available, isTrue, reason: health.message);
-      expect(health.version, contains('9.20'));
+      expect(health.version, '26.06');
+      expect(health.details['executable'], '7z.exe');
+      expect(health.details['library'], '7z.dll');
       expect(engine.isInstalled, isTrue);
     }, skip: available ? false : skipReason);
 
@@ -518,36 +520,259 @@ void main() {
           );
           expect(await engine.test(file), isTrue);
         }
-
-        final zst = File(p.join(dir.path, 'fake.zst'));
-        await zst.writeAsBytes(utf8.encode('not an archive'));
-        await expectLater(
-          engine.list(zst),
-          throwsA(
-            isA<ArchiveException>().having(
-              (error) => error.message,
-              'message',
-              contains('ZSTD'),
-            ),
-          ),
-        );
-        await expectLater(
-          engine.create(
-            <FileSystemEntity>[helloFile],
-            File(p.join(dir.path, 'bad.zst')),
-            options: const ArchiveCreateOptions(format: ArchiveFormat.gzip),
-          ),
-          throwsA(
-            isA<ArchiveException>().having(
-              (error) => error.message,
-              'message',
-              contains('ZSTD'),
-            ),
-          ),
-        );
       },
       skip: available ? false : skipReason,
     );
+
+    test('ZSTD (7-Zip 26.06): список, тест, распаковка .zst/.zstd/.tar.zst/.tzst и запрет создания', () async {
+      final dir = await testDir('zstd');
+      final zstSrc = File(
+        p.join('test', 'fixtures', 'archive', 'hello.txt.zst'),
+      );
+      final zst = File(p.join(dir.path, 'hello.txt.zst'));
+      await zstSrc.copy(zst.path);
+
+      final listing = await engine.listArchive(zst);
+      expect(listing.formatType, 'zstd');
+      expect(listing.entries, hasLength(1));
+      expect(listing.entries.single.path, 'hello.txt');
+      expect(listing.entries.single.isFile, isTrue);
+      expect(await engine.test(zst), isTrue);
+
+      final out = Directory(p.join(dir.path, 'zst_out'));
+      final extracted = await engine.extract(zst, out);
+      expect(extracted, hasLength(1));
+      expect(p.basename(extracted.single), 'hello.txt');
+      expect(
+        await File(extracted.single).readAsString(),
+        'OmniForge ZSTD test\n' * 20,
+      );
+
+      final alias = File(p.join(dir.path, 'alias.txt.zstd'));
+      await zstSrc.copy(alias.path);
+      final aliasEntries = await engine.list(alias);
+      expect(aliasEntries.single.path, 'alias.txt');
+      final aliasOut = Directory(p.join(dir.path, 'zstd_alias_out'));
+      final aliasFiles = await engine.extract(alias, aliasOut);
+      expect(aliasFiles, hasLength(1));
+      expect(p.basename(aliasFiles.single), 'alias.txt');
+
+      final tarZst = File(p.join(dir.path, 'docs.tar.zst'));
+      await File(p.join('test', 'fixtures', 'archive', 'docs.tar.zst'))
+          .copy(tarZst.path);
+      final tarZstListing = await engine.listArchive(tarZst);
+      expect(tarZstListing.formatType, 'zstd');
+      expect(tarZstListing.entries, hasLength(1));
+      expect(tarZstListing.entries.single.path, 'docs.tar');
+      expect(await engine.test(tarZst), isTrue);
+      final tarOut = Directory(p.join(dir.path, 'tar_zst_out'));
+      final tarFiles = await engine.extract(tarZst, tarOut);
+      expect(tarFiles, hasLength(1));
+      expect(p.basename(tarFiles.single), 'docs.tar');
+      final innerEntries = await engine.list(File(tarFiles.single));
+      expect(
+        innerEntries.map((entry) => entry.path),
+        contains('docs/hello.txt'),
+      );
+      final innerOut = Directory(p.join(dir.path, 'tar_zst_inner_out'));
+      final innerFiles = await engine.extract(File(tarFiles.single), innerOut);
+      expect(innerFiles, hasLength(1));
+      expect(
+        await File(innerFiles.single).readAsString(),
+        contains('Hello from tar.zst!'),
+      );
+
+      final tzst = File(p.join(dir.path, 'docs.tzst'));
+      await tarZst.copy(tzst.path);
+      expect((await engine.list(tzst)).single.path, 'docs.tar');
+      expect(await engine.test(tzst), isTrue);
+
+      final badZst = File(p.join(dir.path, 'bad.zst'));
+      await expectLater(
+        engine.create(
+          <FileSystemEntity>[helloFile],
+          badZst,
+          options: const ArchiveCreateOptions(format: ArchiveFormat.zstd),
+        ),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('ZSTD'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(await badZst.exists(), isFalse);
+
+      final implicitZst = File(p.join(dir.path, 'implicit.zst'));
+      await expectLater(
+        engine.create(<FileSystemEntity>[helloFile], implicitZst),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('ZSTD'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(await implicitZst.exists(), isFalse);
+    }, skip: available ? false : skipReason);
+
+    test('RAR (RAR4/RAR5, только чтение): список, тест, распаковка, симлинки, пароль и запрет создания', () async {
+      final dir = await testDir('rar');
+      final storedSrc = File(
+        p.join('test', 'fixtures', 'archive', 'rar5_stored.rar'),
+      );
+      final stored = File(p.join(dir.path, 'rar5_stored.rar'));
+      await storedSrc.copy(stored.path);
+
+      final listing = await engine.listArchive(stored);
+      expect(listing.formatType!.toLowerCase(), contains('rar'));
+      expect(listing.entries, hasLength(1));
+      final entry = listing.entries.single;
+      expect(entry.path, 'helloworld.txt');
+      expect(entry.size, 29);
+      expect(entry.isDirectory, isFalse);
+      expect(entry.encrypted, isFalse);
+      expect(entry.method ?? '', contains('m0'));
+      expect(await engine.test(stored), isTrue);
+
+      final out = Directory(p.join(dir.path, 'rar_out'));
+      final extracted = await engine.extract(stored, out);
+      expect(extracted, hasLength(1));
+      expect(p.basename(extracted.single), 'helloworld.txt');
+      expect(
+        (await File(extracted.single).readAsString()).trim(),
+        'hello libarchive test suite!',
+      );
+
+      final multiple = File(p.join(dir.path, 'rar5_multiple_files.rar'));
+      await File(
+        p.join('test', 'fixtures', 'archive', 'rar5_multiple_files.rar'),
+      ).copy(multiple.path);
+      final multipleEntries = await engine.list(multiple);
+      expect(
+        multipleEntries.map((e) => e.path),
+        containsAll(<String>[
+          'test1.bin',
+          'test2.bin',
+          'test3.bin',
+          'test4.bin',
+        ]),
+      );
+      expect(multipleEntries.every((e) => e.size == 4096), isTrue);
+      expect(await engine.test(multiple), isTrue);
+      final multipleOut = Directory(p.join(dir.path, 'rar_multi_out'));
+      final multipleFiles = await engine.extract(multiple, multipleOut);
+      expect(multipleFiles, hasLength(4));
+      for (final file in multipleFiles) {
+        expect(await File(file).length(), 4096);
+      }
+
+      final symlink = File(p.join(dir.path, 'rar4_symlink.rar'));
+      await File(p.join('test', 'fixtures', 'archive', 'rar4_symlink.rar'))
+          .copy(symlink.path);
+      final symlinkEntries = await engine.list(symlink);
+      expect(symlinkEntries.any((e) => e.path == 'test.txt'), isTrue);
+      expect(
+        symlinkEntries.firstWhere((e) => e.path == 'testlink').isSymlink,
+        isTrue,
+      );
+      expect(symlinkEntries.any((e) => e.isDirectory), isTrue);
+      expect(await engine.test(symlink), isTrue);
+      final symlinkOut = Directory(p.join(dir.path, 'rar_symlink_out'));
+      await expectLater(
+        engine.extract(symlink, symlinkOut),
+        throwsA(isA<ArchivePathException>()),
+      );
+      expect(await symlinkOut.exists(), isFalse);
+      final linkOut = Directory(p.join(dir.path, 'rar_link_out'));
+      await expectLater(
+        engine.extract(symlink, linkOut, entries: const <String>['testlink']),
+        throwsA(isA<ArchivePathException>()),
+      );
+      expect(await linkOut.exists(), isFalse);
+      final safeOut = Directory(p.join(dir.path, 'rar_safe_out'));
+      final safeFiles = await engine.extract(
+        symlink,
+        safeOut,
+        entries: const <String>['test.txt'],
+      );
+      expect(safeFiles, hasLength(1));
+      expect(await File(safeFiles.single).length(), 20);
+
+      final encrypted = File(p.join(dir.path, 'rar5_encrypted.rar'));
+      await File(p.join('test', 'fixtures', 'archive', 'rar5_encrypted.rar'))
+          .copy(encrypted.path);
+      final encryptedEntries = await engine.list(encrypted);
+      expect(
+        encryptedEntries.firstWhere((e) => e.path == 'b.txt').encrypted,
+        isTrue,
+      );
+      expect(
+        encryptedEntries.firstWhere((e) => e.path == 'd.txt').encrypted,
+        isTrue,
+      );
+      expect(
+        encryptedEntries.firstWhere((e) => e.path == 'a.txt').encrypted,
+        isFalse,
+      );
+      await expectLater(
+        engine.test(encrypted),
+        throwsA(isA<ArchivePasswordException>()),
+      );
+      try {
+        await engine.test(encrypted, password: 'Wrong-Pass');
+        fail('ожидалось исключение пароля');
+      } on ArchivePasswordException catch (error) {
+        expect(error.message, isNot(contains('Wrong-Pass')));
+      }
+      final wrongOut = Directory(p.join(dir.path, 'rar_wrong_out'));
+      await expectLater(
+        engine.extract(encrypted, wrongOut, password: 'Wrong-Pass'),
+        throwsA(isA<ArchivePasswordException>()),
+      );
+      expect(await wrongOut.exists(), isFalse);
+
+      final corrupt = File(p.join(dir.path, 'corrupt.rar'));
+      await corrupt.writeAsBytes(
+        List<int>.generate(128, (i) => (i * 11 + 5) % 256),
+        flush: true,
+      );
+      await expectLater(
+        engine.list(corrupt),
+        throwsA(isA<ArchiveCorruptedException>()),
+      );
+      expect(await engine.test(corrupt), isFalse);
+
+      final badRar = File(p.join(dir.path, 'bad.rar'));
+      await expectLater(
+        engine.create(
+          <FileSystemEntity>[helloFile],
+          badRar,
+          options: const ArchiveCreateOptions(format: ArchiveFormat.rar),
+        ),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('RAR'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(await badRar.exists(), isFalse);
+      await expectLater(
+        engine.create(<FileSystemEntity>[helloFile], badRar),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('RAR'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(await badRar.exists(), isFalse);
+    }, skip: available ? false : skipReason);
 
     test(
       'Битый и усечённый архив: ArchiveCorruptedException, test=false',

@@ -259,29 +259,25 @@ void main() {
       expect(wav.supportsAttachedCover, isFalse);
     });
 
-    test('h266 отклоняется с понятным сообщением про libx266', () {
-      expect(
-        () => MediaTargetSpec.parse(File('/tmp/movie.h266.mp4')),
-        throwsA(
-          isA<MediaFormatException>().having(
-            (error) => error.message,
-            'message',
-            contains('libx266'),
-          ),
-        ),
-      );
-      expect(
-        () => normalizeVideoCodec('h266'),
-        throwsA(isA<MediaFormatException>()),
-      );
-      expect(
-        () => normalizeVideoCodec('libx266'),
-        throwsA(isA<MediaFormatException>()),
-      );
-      expect(
-        () => normalizeVideoCodec('libvvenc'),
-        throwsA(isA<MediaFormatException>()),
-      );
+    test('h266/h266.mkv и алиасы H.266/VVC нормализуются в libvvenc', () {
+      final mp4 = MediaTargetSpec.parse(File('/tmp/movie.h266.mp4'));
+      expect(mp4.extension, 'mp4');
+      expect(mp4.pseudoCodec, 'h266');
+      expect(mp4.isVideoContainer, isTrue);
+      expect(mp4.supportsFastStart, isTrue);
+
+      final mkv = MediaTargetSpec.parse(File('/tmp/h266.mkv'));
+      expect(mkv.extension, 'mkv');
+      expect(mkv.pseudoCodec, 'h266');
+      expect(mkv.isVideoContainer, isTrue);
+      expect(mkv.supportsFastStart, isFalse);
+
+      expect(kH266CodecName, 'libvvenc');
+      expect(normalizeVideoCodec('h266'), 'libvvenc');
+      expect(normalizeVideoCodec('H266'), 'libvvenc');
+      expect(normalizeVideoCodec('vvc'), 'libvvenc');
+      expect(normalizeVideoCodec('libvvenc'), 'libvvenc');
+      expect(normalizeVideoCodec('libx266'), 'libvvenc');
     });
 
     test('пустое расширение отклоняется', () {
@@ -407,26 +403,133 @@ void main() {
       expect(av1, containsAllInOrder(<String>['-movflags', '+faststart']));
     });
 
-    test('h266 отклоняется до запуска процесса', () {
+    test('h266.mp4/h266.mkv: libvvenc, yuv420p10le, пресет и -qp', () {
+      final mp4 = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\movie.h266.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\movie.h266.mp4')),
+        preset: 'faster',
+        crf: 30,
+        audioCodec: 'aac',
+        audioBitrateKbps: 64,
+      );
+      expect(
+        mp4,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libvvenc',
+          '-pix_fmt',
+          'yuv420p10le',
+          '-preset',
+          'faster',
+          '-qp',
+          '30',
+        ]),
+      );
+      expect(mp4, isNot(contains('-crf')));
+      expect(mp4, containsAllInOrder(<String>['-c:a', 'aac', '-b:a', '64k']));
+      expect(mp4, containsAllInOrder(<String>['-movflags', '+faststart']));
+
+      final mkv = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\movie.h266.mkv',
+        target: MediaTargetSpec.parse(File(r'C:\out\movie.h266.mkv')),
+        videoCodec: 'h266',
+        preset: '2',
+        crf: 63,
+        audioCodec: 'aac',
+      );
+      expect(
+        mkv,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libvvenc',
+          '-pix_fmt',
+          'yuv420p10le',
+          '-preset',
+          'medium',
+          '-qp',
+          '63',
+        ]),
+      );
+      expect(mkv, isNot(contains('-crf')));
+      expect(mkv, isNot(contains('-movflags')));
+
+      final defaults = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\default.h266.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\default.h266.mp4')),
+        videoCodec: 'libvvenc',
+      );
+      expect(
+        defaults,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libvvenc',
+          '-pix_fmt',
+          'yuv420p10le',
+        ]),
+      );
+      expect(defaults, isNot(contains('-preset')));
+      expect(defaults, isNot(contains('-qp')));
+      expect(defaults, isNot(contains('-crf')));
+
       expect(
         () => buildConvertArgs(
           probe: _probe(),
           source: source,
           outputPath: r'C:\out\bad.h266.mp4',
           target: MediaTargetSpec.parse(File(r'C:\out\bad.h266.mp4')),
+          preset: 'veryfast',
         ),
-        throwsA(isA<MediaFormatException>()),
+        throwsA(isA<EngineException>()),
       );
       expect(
         () => buildConvertArgs(
           probe: _probe(),
           source: source,
-          outputPath: r'C:\out\out.mp4',
-          target: MediaTargetSpec.parse(File(r'C:\out\out.mp4')),
-          videoCodec: 'libx266',
+          outputPath: r'C:\out\bad.h266.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\bad.h266.mp4')),
+          crf: 64,
         ),
-        throwsA(isA<MediaFormatException>()),
+        throwsA(isA<EngineException>()),
       );
+      expect(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\bad.h266.mp4',
+          target: MediaTargetSpec.parse(File(r'C:\out\bad.h266.mp4')),
+          videoCodec: 'h264',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+
+      final h264 = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\out.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\out.mp4')),
+        videoCodec: 'h264',
+        preset: 'veryfast',
+        crf: 23,
+      );
+      expect(
+        h264,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '23',
+        ]),
+      );
+      expect(h264, isNot(contains('-pix_fmt')));
+      expect(h264, isNot(contains('-qp')));
     });
 
     test('конфликт кодека из имени файла и videoCodec', () {
@@ -982,6 +1085,29 @@ void main() {
       expect(custom, containsAllInOrder(<String>['-c:v', 'libx265']));
       expect(custom, containsAllInOrder(<String>['-c:a', 'libmp3lame']));
 
+      final vvc = buildTrimReencodeArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\trim.h266.mkv',
+        target: MediaTargetSpec.parse(File(r'C:\out\trim.h266.mkv')),
+        start: Duration.zero,
+        duration: const Duration(seconds: 1),
+      );
+      expect(
+        vvc,
+        containsAllInOrder(<String>[
+          '-c:v',
+          'libvvenc',
+          '-pix_fmt',
+          'yuv420p10le',
+          '-preset',
+          'fast',
+          '-qp',
+          '23',
+        ]),
+      );
+      expect(vvc, isNot(contains('-crf')));
+
       final audio = buildTrimReencodeArgs(
         probe: _probe(),
         source: source,
@@ -1037,9 +1163,9 @@ void main() {
           target: MediaTargetSpec.parse(File(r'C:\out\trim.mp4')),
           start: Duration.zero,
           duration: const Duration(seconds: 1),
-          videoCodec: 'libx266',
+          videoCodec: 'copy',
         ),
-        throwsA(isA<MediaFormatException>()),
+        throwsA(isA<EngineException>()),
       );
     });
   });

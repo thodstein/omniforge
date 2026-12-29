@@ -6,10 +6,15 @@ import com.tom_roush.pdfbox.multipdf.Overlay
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary
+import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDMetadata
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
@@ -365,6 +370,84 @@ class PdfBoxAndroidIntegrationTest {
                 oldPasswordRejected = true
             }
             assertTrue("Старый пароль не должен подходить после перешифрования", oldPasswordRejected)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun embeddedFilesAndRawImageStreamsSurviveRoundTrip() {
+        val dir = tempDir("omniforge-pdf-extract")
+        try {
+            val file = File(dir, "resources.pdf")
+            val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val payload = "вложение".toByteArray(Charsets.UTF_8)
+            val doc = PDDocument()
+            try {
+                val resources = PDResources()
+                val imageStream = doc.document.createCOSStream()
+                imageStream.setItem(COSName.TYPE, COSName.XOBJECT)
+                imageStream.setItem(COSName.SUBTYPE, COSName.IMAGE)
+                imageStream.setInt(COSName.WIDTH, 2)
+                imageStream.setInt(COSName.HEIGHT, 2)
+                imageStream.setInt(COSName.BITS_PER_COMPONENT, 8)
+                imageStream.setItem(COSName.COLORSPACE, COSName.DEVICERGB)
+                imageStream.setItem(COSName.FILTER, COSName.DCT_DECODE)
+                imageStream.createRawOutputStream().use { it.write(jpeg) }
+                val xobjects = COSDictionary()
+                xobjects.setItem(COSName.getPDFName("Im1"), imageStream)
+                resources.cosObject.setItem(COSName.XOBJECT, xobjects)
+                val page = PDPage(PDRectangle(0f, 0f, 100f, 100f))
+                page.resources = resources
+                doc.addPage(page)
+
+                val catalog = doc.documentCatalog
+                val names = PDDocumentNameDictionary(catalog)
+                val root = PDEmbeddedFilesNameTreeNode()
+                val child = PDEmbeddedFilesNameTreeNode()
+                val spec = PDComplexFileSpecification()
+                spec.setFile("report.bin")
+                spec.setFileUnicode("report.bin")
+                val embedded = PDEmbeddedFile(doc, ByteArrayInputStream(payload))
+                embedded.subtype = "application/octet-stream"
+                spec.setEmbeddedFile(embedded)
+                child.setNames(mapOf("report.bin" to spec))
+                root.setKids(listOf(child))
+                names.setEmbeddedFiles(root)
+                catalog.setNames(names)
+                doc.save(file)
+            } finally {
+                doc.close()
+            }
+
+            val reloaded = PDDocument.load(file, "")
+            try {
+                val page = reloaded.getPage(0)
+                val image = page.resources.getXObject(COSName.getPDFName("Im1"))
+                assertTrue(
+                    "Ожидался PDImageXObject",
+                    image is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject,
+                )
+                val raw =
+                    (image as com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject)
+                        .cosObject
+                        .createRawInputStream()
+                        .use { it.readBytes() }
+                assertTrue(jpeg.contentEquals(raw))
+
+                val embeddedRoot = reloaded.documentCatalog.names?.embeddedFiles
+                assertNotNull(embeddedRoot)
+                val kids = embeddedRoot!!.kids
+                assertEquals(1, kids.size)
+                val stored = kids[0].names?.get("report.bin")
+                assertNotNull(stored)
+                val embedded = stored!!.embeddedFile
+                assertNotNull(embedded)
+                val bytes = embedded!!.createInputStream().use { it.readBytes() }
+                assertTrue(payload.contentEquals(bytes))
+            } finally {
+                reloaded.close()
+            }
         } finally {
             dir.deleteRecursively()
         }

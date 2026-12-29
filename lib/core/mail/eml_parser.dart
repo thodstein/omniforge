@@ -22,6 +22,13 @@ class EmailParseException implements Exception {
 /// Максимальная глубина вложенности multipart-частей.
 const int maxMimeDepth = 20;
 
+/// Максимальный размер вложенного письма (`message/rfc822`), разбираемого
+/// рекурсивно; более крупное сохраняется только сырым вложением.
+const int maxEmbeddedMessageBytes = 8 * 1024 * 1024;
+
+/// Максимальное число вложенных писем в одном письме.
+const int maxEmbeddedMessagesPerMessage = 50;
+
 /// Разбирает EML-письмо из байтов.
 ///
 /// Устойчив к битым письмам: отсутствие заголовков или разделителя
@@ -47,72 +54,7 @@ abstract final class EmlParser {
           'Письмо EML не содержит данных (только пробелы).',
         );
       }
-      final split = _splitHeaderAndBody(data);
-      final headers = split.hasHeaders
-          ? parseHeaderBlockBytes(data.sublist(0, split.headerEnd))
-          : <String, List<String>>{};
-      final body = split.bodyStart < data.length
-          ? Uint8List.sublistView(data, split.bodyStart)
-          : Uint8List(0);
-      final accumulator = _MimeAccumulator();
-      _parseEntity(
-        headers: headers,
-        body: body,
-        depth: 0,
-        accumulator: accumulator,
-      );
-
-      final dateRaw = _firstHeader(headers, 'date')?.trim();
-      final messageIdRaw = _firstHeader(headers, 'message-id')?.trim();
-      final inReplyToRaw = _firstHeader(headers, 'in-reply-to')?.trim();
-      final references = <String>[];
-      for (final value in headers['references'] ?? const <String>[]) {
-        references.addAll(parseMessageIdList(value));
-      }
-      final to = <EmailAddress>[];
-      for (final value in headers['to'] ?? const <String>[]) {
-        to.addAll(parseAddressList(value));
-      }
-      final cc = <EmailAddress>[];
-      for (final value in headers['cc'] ?? const <String>[]) {
-        cc.addAll(parseAddressList(value));
-      }
-      final bcc = <EmailAddress>[];
-      for (final value in headers['bcc'] ?? const <String>[]) {
-        bcc.addAll(parseAddressList(value));
-      }
-      final replyTo = <EmailAddress>[];
-      for (final value in headers['reply-to'] ?? const <String>[]) {
-        replyTo.addAll(parseAddressList(value));
-      }
-      final fromRaw = _firstHeader(headers, 'from');
-      return EmailMessage(
-        subject: (_firstHeader(headers, 'subject') ?? '').trim(),
-        from: fromRaw == null ? null : parseSingleAddress(fromRaw),
-        to: List<EmailAddress>.unmodifiable(to),
-        cc: List<EmailAddress>.unmodifiable(cc),
-        bcc: List<EmailAddress>.unmodifiable(bcc),
-        replyTo: List<EmailAddress>.unmodifiable(replyTo),
-        date: parseEmailDate(dateRaw),
-        dateRaw: (dateRaw == null || dateRaw.isEmpty) ? null : dateRaw,
-        messageId: (messageIdRaw == null || messageIdRaw.isEmpty)
-            ? null
-            : messageIdRaw,
-        inReplyTo: (inReplyToRaw == null || inReplyToRaw.isEmpty)
-            ? null
-            : inReplyToRaw,
-        references: List<String>.unmodifiable(references),
-        textBody: accumulator.textBody,
-        htmlBody: accumulator.htmlBody,
-        attachments: List<EmailAttachment>.unmodifiable(
-          accumulator.attachments,
-        ),
-        headers: Map<String, List<String>>.unmodifiable(
-          headers.map(
-            (key, value) => MapEntry(key, List<String>.unmodifiable(value)),
-          ),
-        ),
-      );
+      return _parseMessageBytes(data, embeddedDepth: 0);
     } on EmailParseException {
       rethrow;
     } catch (error) {
@@ -141,6 +83,77 @@ abstract final class EmlParser {
       );
     }
   }
+}
+
+EmailMessage _parseMessageBytes(Uint8List data, {required int embeddedDepth}) {
+  final split = _splitHeaderAndBody(data);
+  final headers = split.hasHeaders
+      ? parseHeaderBlockBytes(data.sublist(0, split.headerEnd))
+      : <String, List<String>>{};
+  final body = split.bodyStart < data.length
+      ? Uint8List.sublistView(data, split.bodyStart)
+      : Uint8List(0);
+  final accumulator = _MimeAccumulator();
+  _parseEntity(
+    headers: headers,
+    body: body,
+    depth: 0,
+    embeddedDepth: embeddedDepth,
+    accumulator: accumulator,
+  );
+
+  final dateRaw = _firstHeader(headers, 'date')?.trim();
+  final messageIdRaw = _firstHeader(headers, 'message-id')?.trim();
+  final inReplyToRaw = _firstHeader(headers, 'in-reply-to')?.trim();
+  final references = <String>[];
+  for (final value in headers['references'] ?? const <String>[]) {
+    references.addAll(parseMessageIdList(value));
+  }
+  final to = <EmailAddress>[];
+  for (final value in headers['to'] ?? const <String>[]) {
+    to.addAll(parseAddressList(value));
+  }
+  final cc = <EmailAddress>[];
+  for (final value in headers['cc'] ?? const <String>[]) {
+    cc.addAll(parseAddressList(value));
+  }
+  final bcc = <EmailAddress>[];
+  for (final value in headers['bcc'] ?? const <String>[]) {
+    bcc.addAll(parseAddressList(value));
+  }
+  final replyTo = <EmailAddress>[];
+  for (final value in headers['reply-to'] ?? const <String>[]) {
+    replyTo.addAll(parseAddressList(value));
+  }
+  final fromRaw = _firstHeader(headers, 'from');
+  return EmailMessage(
+    subject: (_firstHeader(headers, 'subject') ?? '').trim(),
+    from: fromRaw == null ? null : parseSingleAddress(fromRaw),
+    to: List<EmailAddress>.unmodifiable(to),
+    cc: List<EmailAddress>.unmodifiable(cc),
+    bcc: List<EmailAddress>.unmodifiable(bcc),
+    replyTo: List<EmailAddress>.unmodifiable(replyTo),
+    date: parseEmailDate(dateRaw),
+    dateRaw: (dateRaw == null || dateRaw.isEmpty) ? null : dateRaw,
+    messageId: (messageIdRaw == null || messageIdRaw.isEmpty)
+        ? null
+        : messageIdRaw,
+    inReplyTo: (inReplyToRaw == null || inReplyToRaw.isEmpty)
+        ? null
+        : inReplyToRaw,
+    references: List<String>.unmodifiable(references),
+    textBody: accumulator.textBody,
+    htmlBody: accumulator.htmlBody,
+    attachments: List<EmailAttachment>.unmodifiable(accumulator.attachments),
+    embeddedMessages: List<EmailMessage>.unmodifiable(
+      accumulator.embeddedMessages,
+    ),
+    headers: Map<String, List<String>>.unmodifiable(
+      headers.map(
+        (key, value) => MapEntry(key, List<String>.unmodifiable(value)),
+      ),
+    ),
+  );
 }
 
 bool _isWhitespaceOnly(Uint8List data) {
@@ -286,6 +299,7 @@ class _MimeAccumulator {
   String? textBody;
   String? htmlBody;
   final List<EmailAttachment> attachments = <EmailAttachment>[];
+  final List<EmailMessage> embeddedMessages = <EmailMessage>[];
   int attachmentCounter = 0;
 }
 
@@ -293,6 +307,7 @@ void _parseEntity({
   required Map<String, List<String>> headers,
   required Uint8List body,
   required int depth,
+  required int embeddedDepth,
   required _MimeAccumulator accumulator,
 }) {
   if (depth > maxMimeDepth) {
@@ -336,6 +351,7 @@ void _parseEntity({
         headers: partHeaders,
         body: partBody,
         depth: depth + 1,
+        embeddedDepth: embeddedDepth,
         accumulator: accumulator,
       );
     }
@@ -375,6 +391,27 @@ void _parseEntity({
   final counter = accumulator.attachmentCounter++;
   final resolvedName = filename ?? _defaultAttachmentName(mime, counter + 1);
   final dateRaw = _firstHeader(headers, 'date');
+
+  EmailMessage? embedded;
+  final isMessageAttachment =
+      mime.type == 'message' &&
+      (mime.subtype == 'rfc822' || mime.subtype == 'global');
+  if (isMessageAttachment &&
+      embeddedDepth < maxEmbeddedMessageDepth &&
+      decoded.length <= maxEmbeddedMessageBytes &&
+      accumulator.embeddedMessages.length < maxEmbeddedMessagesPerMessage &&
+      !_isWhitespaceOnly(decoded)) {
+    try {
+      embedded = _parseMessageBytes(decoded, embeddedDepth: embeddedDepth + 1);
+    } on EmailParseException {
+      embedded = null;
+    } on Object {
+      // Повреждённое вложенное письмо не должно срывать разбор внешнего:
+      // сохраняем его сырым вложением.
+      embedded = null;
+    }
+  }
+  if (embedded != null) accumulator.embeddedMessages.add(embedded);
   accumulator.attachments.add(
     EmailAttachment(
       filename: resolvedName,
@@ -384,6 +421,7 @@ void _parseEntity({
       isInline: isInline,
       contentId: (contentId == null || contentId.isEmpty) ? null : contentId,
       date: parseEmailDate(dateRaw),
+      isEmbeddedMessage: embedded != null,
     ),
   );
 }
@@ -463,6 +501,7 @@ const Map<String, String> _extensionByMime = <String, String>{
   'text/vcard': 'vcf',
   'text/x-vcard': 'vcf',
   'message/rfc822': 'eml',
+  'message/global': 'eml',
   'application/pkcs7-signature': 'p7s',
   'application/x-pkcs7-signature': 'p7s',
 };

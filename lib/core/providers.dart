@@ -185,7 +185,8 @@ final mediaEngineProvider = Provider<MediaEngine>((ref) {
   return engine;
 });
 
-/// 7-Zip CLI (`7za`) — архивы ZIP/7Z/TAR/GZ/BZ2/XZ, AES-256 и тома.
+/// 7-Zip CLI (`7z.exe` + `7z.dll`) — архивы ZIP/7Z/TAR/GZ/BZ2/XZ, чтение RAR/ZSTD,
+/// AES-256 и тома.
 final archiveEngineProvider = Provider<ArchiveEngine>((ref) {
   final engine = SevenZipEngine(paths: ref.watch(sidecarPathsProvider));
   ref.onDispose(engine.dispose);
@@ -270,9 +271,12 @@ final secureCardsServiceProvider = FutureProvider<SecureCardsService>((
 /// обработчики модулей регистрируются при инициализации.
 final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
   final database = await ref.watch(databaseProvider.future);
+  final cpuExecutor = IsolatePool();
+  ref.onDispose(cpuExecutor.dispose);
   final queue = JobQueueService(
     database: database,
     tempFileManager: ref.watch(tempFileManagerProvider),
+    cpuExecutor: cpuExecutor,
   );
   registerImageJobHandlers(queue, ref.watch(imageEngineProvider));
   final secureCards = SecureCardsService(

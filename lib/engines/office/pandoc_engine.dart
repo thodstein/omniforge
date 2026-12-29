@@ -76,10 +76,12 @@ class PandocEngine implements DocumentConvertEngine {
   };
 
   static const Map<String, String> _outputFormats = <String, String>{
-    'md': 'markdown',
+    // Целевой .md пишем в GitHub Flavored Markdown: pipe-таблицы, task lists
+    // и предсказуемая разметка для дальнейшей обработки/просмотра.
+    'md': 'gfm',
     'markdown': 'markdown',
-    'mdown': 'markdown',
-    'mkd': 'markdown',
+    'mdown': 'gfm',
+    'mkd': 'gfm',
     'markdown_mmd': 'markdown_mmd',
     'markdown_phpextra': 'markdown_phpextra',
     'markdown_strict': 'markdown_strict',

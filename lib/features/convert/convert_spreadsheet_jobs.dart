@@ -17,10 +17,12 @@ Future<File> _asXlsxInput(
   }
   try {
     final bytes = await source.readAsBytes();
-    final converted = StructuredDataConverter.convert(
+    final converted = await OffloadTasks.structuredConvert(
+      context.offload,
       bytes: bytes,
       from: StructuredFormat.fromExtension(ext),
       to: StructuredFormat.xlsx,
+      cancel: context.cancel,
     );
     final dir = Directory(
       context.workspace.resolveInside(
@@ -42,6 +44,17 @@ Future<File> _asXlsxInput(
     throw EngineException(
       'Не удалось подготовить таблицу ${p.basename(source.path)}: '
       '${error.message}',
+      cause: error,
+    );
+  }
+}
+
+Future<List<int>> _readXlsxBytesForOffload(File file) async {
+  try {
+    return await file.readAsBytes();
+  } on FileSystemException catch (error) {
+    throw SpreadsheetException(
+      'Не удалось прочитать файл XLSX «${file.path}»: ${error.message}',
       cause: error,
     );
   }
@@ -69,7 +82,15 @@ Future<JobOutcome> _spreadsheetDiff(JobRunContext context) async {
     final leftXlsx = await _asXlsxInput(context, left, 'left');
     final rightXlsx = await _asXlsxInput(context, right, 'right');
     context.cancel.throwIfCancelled();
-    diff = await XlsxDiff.compare(leftXlsx, rightXlsx);
+    final leftBytes = await _readXlsxBytesForOffload(leftXlsx);
+    final rightBytes = await _readXlsxBytesForOffload(rightXlsx);
+    context.cancel.throwIfCancelled();
+    diff = await OffloadTasks.xlsxDiff(
+      context.offload,
+      left: leftBytes,
+      right: rightBytes,
+      cancel: context.cancel,
+    );
   } on SpreadsheetException catch (error) {
     throw EngineException(error.message, cause: error);
   }
@@ -186,10 +207,19 @@ Future<JobOutcome> _spreadsheetMerge(JobRunContext context) async {
         ? null
         : await _asXlsxInput(context, baseFile, 'base');
     context.cancel.throwIfCancelled();
-    result = await XlsxMerger.merge(
-      inputs: xlsxInputs,
-      base: baseXlsx,
+    final inputBytes = <List<int>>[
+      for (final file in xlsxInputs) await _readXlsxBytesForOffload(file),
+    ];
+    final baseBytes = baseXlsx == null
+        ? null
+        : await _readXlsxBytesForOffload(baseXlsx);
+    context.cancel.throwIfCancelled();
+    result = await OffloadTasks.xlsxMerge(
+      context.offload,
+      inputs: inputBytes,
+      base: baseBytes,
       strategy: strategy,
+      cancel: context.cancel,
     );
   } on SpreadsheetException catch (error) {
     throw EngineException(error.message, cause: error);

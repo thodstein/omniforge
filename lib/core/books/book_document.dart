@@ -814,7 +814,7 @@ class _HtmlRenderer {
   }
 
   String _renderTable(_HtmlNode node) {
-    final rows = <String>[];
+    final rows = <List<String>>[];
     void visit(_HtmlNode current) {
       for (final child in current.children) {
         if (!child.isElement) continue;
@@ -826,12 +826,13 @@ class _HtmlRenderer {
               cells.add(
                 _renderInlines(cell.children)
                     .replaceAll(RegExp(r'\s+'), ' ')
+                    .replaceAll('|', r'\|')
                     .trim(),
               );
             }
           }
           if (cells.any((cell) => cell.isNotEmpty)) {
-            rows.add(cells.join(' | '));
+            rows.add(cells);
           }
         } else if (tag == 'thead' || tag == 'tbody' || tag == 'tfoot') {
           visit(child);
@@ -840,7 +841,24 @@ class _HtmlRenderer {
     }
 
     visit(node);
-    return rows.join('\n');
+    if (rows.isEmpty) return '';
+    var columns = 0;
+    for (final row in rows) {
+      if (row.length > columns) columns = row.length;
+    }
+    List<String> pad(List<String> row) => <String>[
+      for (var i = 0; i < columns; i++) i < row.length ? row[i] : '',
+    ];
+    if (mode == _RenderMode.plain) {
+      return rows.map((row) => pad(row).join(' | ')).join('\n');
+    }
+    final buffer = StringBuffer()
+      ..writeln('| ${pad(rows.first).join(' | ')} |')
+      ..writeln('| ${List<String>.filled(columns, '---').join(' | ')} |');
+    for (final row in rows.skip(1)) {
+      buffer.writeln('| ${pad(row).join(' | ')} |');
+    }
+    return buffer.toString().trimRight();
   }
 }
 

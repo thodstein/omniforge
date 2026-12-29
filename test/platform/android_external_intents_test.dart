@@ -86,6 +86,84 @@ void main() {
       expect(ocr.toJson()['output_format'], 'searchable_pdf');
     });
 
+    test('request_id и return_text: нормализация и сериализация', () {
+      final ocr = ExternalIntent.fromJson(<String, Object?>{
+        'type': 'ocr',
+        'paths': <String>['/in/a.png'],
+        'request_id': ' 550e8400-e29b-41d4-a716-446655440000 ',
+        'return_text': true,
+      });
+      expect(ocr.requestId, '550e8400-e29b-41d4-a716-446655440000');
+      expect(ocr.returnText, isTrue);
+      final json = ocr.toJson();
+      expect(json['request_id'], '550e8400-e29b-41d4-a716-446655440000');
+      expect(json['return_text'], isTrue);
+      final restored = ExternalIntent.fromJsonString(ocr.toJsonString());
+      expect(restored.requestId, '550e8400-e29b-41d4-a716-446655440000');
+      expect(restored.returnText, isTrue);
+
+      final plain = ExternalIntent.fromJson(<String, Object?>{
+        'type': 'ocr',
+        'paths': <String>['/in/a.png'],
+        'request_id': '   ',
+        'return_text': false,
+      });
+      expect(plain.requestId, isNull);
+      expect(plain.returnText, isFalse);
+      expect(plain.toJson().containsKey('request_id'), isFalse);
+      expect(plain.toJson().containsKey('return_text'), isFalse);
+
+      final pipeline = const ExternalIntent(
+        type: ExternalIntentType.pipeline,
+        pipelineId: 'p1',
+        paths: <String>['/a.pdf'],
+        requestId: 'req-1',
+      );
+      expect(pipeline.toJson()['request_id'], 'req-1');
+      expect(pipeline.toJson().containsKey('return_text'), isFalse);
+      expect(
+        ExternalIntent.fromJsonString(pipeline.toJsonString()).requestId,
+        'req-1',
+      );
+    });
+
+    test('fromJson отклоняет некорректные request_id и return_text', () {
+      final invalid = <Map<String, Object?>>[
+        <String, Object?>{
+          'type': 'ocr',
+          'paths': <String>['/a'],
+          'request_id': 5,
+        },
+        <String, Object?>{
+          'type': 'ocr',
+          'paths': <String>['/a'],
+          'request_id': 'bad id',
+        },
+        <String, Object?>{
+          'type': 'ocr',
+          'paths': <String>['/a'],
+          'request_id': List<String>.filled(65, 'a').join(),
+        },
+        <String, Object?>{
+          'type': 'ocr',
+          'paths': <String>['/a'],
+          'return_text': 'true',
+        },
+        <String, Object?>{
+          'type': 'ocr',
+          'paths': <String>['/a'],
+          'return_text': 1,
+        },
+      ];
+      for (final json in invalid) {
+        expect(
+          () => ExternalIntent.fromJson(json),
+          throwsFormatException,
+          reason: 'Ожидалась ошибка для $json',
+        );
+      }
+    });
+
     test('fromJson отклоняет некорректную структуру', () {
       final invalid = <Object?>[
         <String, Object?>{
@@ -493,6 +571,100 @@ void main() {
       expect(await intents.events.toList(), isEmpty);
       await intents.dispose();
     });
+
+    test('completeExternalAction передаёт результат в канал', () async {
+      responder = (MethodCall call) async {
+        expect(call.method, 'completeExternalAction');
+        return true;
+      };
+      final intents = AndroidExternalIntents(isAndroidOverride: true);
+      addTearDown(intents.dispose);
+
+      final delivered = await intents.completeExternalAction(
+        requestId: ' req-1 ',
+        ok: true,
+        text: 'Полный текст',
+        metaJson: '{"schema_version":"1.0"}',
+        outputPath: '/out/result.txt',
+      );
+      expect(delivered, isTrue);
+      final call = calls.single;
+      expect(call.arguments, <String, Object?>{
+        'requestId': 'req-1',
+        'ok': true,
+        'text': 'Полный текст',
+        'metaJson': '{"schema_version":"1.0"}',
+        'outputPath': '/out/result.txt',
+      });
+
+      calls.clear();
+      await intents.completeExternalAction(
+        requestId: 'req-2',
+        ok: false,
+        error: 'Задание завершилось с ошибкой.',
+      );
+      expect(calls.single.arguments, <String, Object?>{
+        'requestId': 'req-2',
+        'ok': false,
+        'error': 'Задание завершилось с ошибкой.',
+      });
+    });
+
+    test(
+      'completeExternalAction: пустой requestId, не-Android, ошибки',
+      () async {
+        final intents = AndroidExternalIntents(isAndroidOverride: true);
+        addTearDown(intents.dispose);
+        await expectLater(
+          intents.completeExternalAction(requestId: '  ', ok: true),
+          throwsArgumentError,
+        );
+        expect(calls, isEmpty);
+
+        responder = (MethodCall call) async => false;
+        expect(
+          await intents.completeExternalAction(requestId: 'req-x', ok: true),
+          isFalse,
+        );
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(_channel, null);
+        expect(
+          await intents.completeExternalAction(requestId: 'req-x', ok: true),
+          isFalse,
+        );
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(_channel, (MethodCall call) async {
+              calls.add(call);
+              throw PlatformException(
+                code: 'BAD_ARGS',
+                message: 'Некорректные параметры результата.',
+              );
+            });
+        await expectLater(
+          intents.completeExternalAction(requestId: 'req-x', ok: true),
+          throwsA(
+            isA<AndroidExternalIntentsException>()
+                .having((e) => e.code, 'code', 'BAD_ARGS')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'Некорректные параметры результата.',
+                ),
+          ),
+        );
+
+        final desktop = AndroidExternalIntents(isAndroidOverride: false);
+        addTearDown(desktop.dispose);
+        final before = calls.length;
+        expect(
+          await desktop.completeExternalAction(requestId: 'req-y', ok: true),
+          isFalse,
+        );
+        expect(calls.length, before);
+      },
+    );
 
     test('на не-Android методы не обращаются к каналу', () async {
       final intents = AndroidExternalIntents(isAndroidOverride: false);

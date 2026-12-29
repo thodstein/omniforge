@@ -254,9 +254,11 @@ omniforge-cli.exe mail-merge `
   * `extra_output_mode` (`String`): Режимы `"SEARCHABLE_PDF"`, `"PLAIN_TEXT"`, `"STRUCTURED_JSON"`.  
   * `extra_return_text` (`boolean`): Необходимость возврата текстового блока прямо в объекте Intent.  
 * **Результат (`ActivityResult`)**:  
-  * `EXTRA_STREAM` (`Uri`): Доступ к обработанному файлу через защищённый `OmniForgeFileProvider`.  
+  * `EXTRA_STREAM` (`Uri`): Доступ к обработанному файлу через защищённый `FileProvider` (`com.thodstein.omniforge.fileprovider`, каталог `cache/result_inbox/`, `FLAG_GRANT_READ_URI_PERMISSION`).  
   * `extra_extracted_text` (`String`): Полный распознанный текст.  
-  * `extra_meta_json` (`String`): Сериализованный блок метаданных.
+  * `extra_meta_json` (`String`): Сериализованный блок метаданных.  
+  * `extra_error` (`String`, при ошибке/отмене): причина; результат — `RESULT_CANCELED`.  
+  * Реализация: прозрачный `ExternalActionActivity` (стандартный launch mode) принимает действия `OCR`/`CONVERT`/`RUN_PIPELINE` (текущие и legacy), передаёт intent в `MainActivity` с внутренним `request_id` и возвращает `ActivityResult` после завершения задания; обычный запуск без ожидания результата не требует `startActivityForResult`.
 
 #### **com.omniforge.action.RUN\_PIPELINE**
 

@@ -1,6 +1,7 @@
 package com.thodstein.omniforge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -122,14 +123,15 @@ class ManifestContractTest {
         assertTrue(actions.contains("android.intent.action.SEND"))
         assertTrue(actions.contains("android.intent.action.SEND_MULTIPLE"))
         assertTrue(actions.contains("android.intent.action.VIEW"))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_CONVERT))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_OCR))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_CONVERT_LEGACY))
-        assertTrue(actions.contains(ExternalIntentParser.ACTION_OCR_LEGACY))
         assertTrue(actions.contains(ExternalIntentParser.ACTION_SCAN_DOCUMENT))
         assertTrue(actions.contains(ExternalIntentParser.ACTION_SCAN_DOCUMENT_LEGACY))
+        // Внешние действия перенесены на прозрачный трамплин ExternalActionActivity.
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE))
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_CONVERT))
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_OCR))
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY))
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_CONVERT_LEGACY))
+        assertFalse(actions.contains(ExternalIntentParser.ACTION_OCR_LEGACY))
 
         val deepLinkFilter =
             filters.firstOrNull { filter ->
@@ -160,5 +162,55 @@ class ManifestContractTest {
                     mimeTypes.contains("text/*")
             }
         assertNotNull("Нет intent-filter для ACTION_VIEW файлов", fileViewFilter)
+    }
+
+    @Test
+    fun externalActionTrampolineDeclaresActionFilters() {
+        val manifest = parseManifest()
+        val activity =
+            elements(manifest, "activity").firstOrNull {
+                it.androidAttr("name") == ".ExternalActionActivity"
+            }
+        assertNotNull("ExternalActionActivity не найдена", activity)
+        assertEquals("true", activity!!.androidAttr("exported"))
+        assertEquals("standard", activity.androidAttr("launchMode"))
+        assertEquals("true", activity.androidAttr("excludeFromRecents"))
+        assertTrue(
+            "Ожидалась полупрозрачная тема без заголовка",
+            activity.androidAttr("theme").contains("Translucent"),
+        )
+        val actions =
+            elements(activity, "intent-filter").flatMap { filter ->
+                elements(filter, "action").map { it.androidAttr("name") }
+            }
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE))
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_CONVERT))
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_OCR))
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_RUN_PIPELINE_LEGACY))
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_CONVERT_LEGACY))
+        assertTrue(actions.contains(ExternalIntentParser.ACTION_OCR_LEGACY))
+        val categories =
+            elements(activity, "intent-filter").flatMap { filter ->
+                elements(filter, "category").map { it.androidAttr("name") }
+            }
+        assertTrue(categories.contains("android.intent.category.DEFAULT"))
+    }
+
+    @Test
+    fun fileProviderAllowsResultInboxPath() {
+        val manifest = parseManifest()
+        val provider =
+            elements(manifest, "provider").firstOrNull {
+                it.androidAttr("name") == "androidx.core.content.FileProvider"
+            }
+        assertNotNull("FileProvider не найден", provider)
+        assertEquals("\${applicationId}.fileprovider", provider!!.androidAttr("authorities"))
+        val pathsFile = File(manifestFile().parentFile, "res/xml/file_paths.xml")
+        assertTrue("Нет res/xml/file_paths.xml", pathsFile.isFile)
+        val pathsText = pathsFile.readText()
+        assertTrue(pathsText.contains("result_inbox"))
+        assertTrue(pathsText.contains("path=\"result_inbox/\""))
+        assertTrue(pathsText.contains("shared_inbox"))
+        assertTrue(pathsText.contains("updates"))
     }
 }

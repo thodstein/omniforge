@@ -41,6 +41,10 @@ dependencies:
   archive: ^4.8.0
   xml: ^7.4.0
 
+  # Markdown/HTML: качественная конвертация в/из Markdown (BSD-3-Clause / MIT)
+  markdown: ^7.4.0
+  html: ^0.15.6
+
   # Platform integration
   # 0.8.4 is the newest desktop_drop compatible with file_picker 13.x (cross_file 0.3.x).
   desktop_drop: 0.8.4

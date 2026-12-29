@@ -427,7 +427,7 @@ const Map<String, String> kStringsRu = <String, String>{
   'pdf.extract.part.tables': 'Таблицы (CSV)',
   'pdf.extract.part.images': 'Изображения',
   'pdf.extract.part.attachments': 'Вложения',
-  'pdf.extract.hint': 'Текст и таблицы работают через PDF-движок; изображения (mutool) и вложения (qpdf) доступны в Windows-версии. Существующие файлы не перезаписываются.',
+  'pdf.extract.hint': 'Текст и таблицы извлекаются PDF-движком; изображения и вложения — через mutool/qpdf в Windows-версии и через PDFBox в Android-версии. Существующие файлы не перезаписываются.',
   'pdf.extract.emptyParts': 'Выберите хотя бы одну часть для извлечения.',
 
   // PDF-студия: разбиение
@@ -855,6 +855,8 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.converter.ics': 'Конвертер календарей (Dart)',
   'convert.converter.pdf-text': 'PDF-движок (MuPDF/PDFBox)',
   'convert.converter.image-pdf': 'Изображение → PDF (Dart)',
+  'convert.converter.markdown': 'Markdown-конвертер (Dart)',
+  'convert.converter.libreoffice-md': 'LibreOffice → Markdown',
   'convert.converter.unknown': 'Неизвестный конвертер',
   'convert.mode.convert': 'Конвертация',
   'convert.mode.convert.desc': 'Универсальная конвертация по реестру форматов: LibreOffice, Pandoc, DjVuLibre, FFmpeg и Dart-конвертеры',
@@ -899,6 +901,7 @@ const Map<String, String> kStringsRu = <String, String>{
   'convert.mail.format.pdf': 'PDF с шапкой письма',
   'convert.mail.format.html': 'HTML',
   'convert.mail.format.txt': 'TXT',
+  'convert.mail.format.md': 'Markdown',
   'convert.mail.extractAttachments': 'Извлекать вложения в подпапку',
   'convert.mail.hint': 'Сохраняется шапка (Отправитель, Получатель, Копия, Дата, Тема); вложения извлекаются в изолированную подпапку.',
   'convert.mail.needTypes': 'Выберите файлы EML или MSG',
@@ -1094,9 +1097,8 @@ const Map<String, String> kStringsRu = <String, String>{
   'archiveTools.enqueueError': 'Не удалось добавить задания в очередь: {error}',
   'archiveTools.processing': 'Постановка в очередь…',
   'archiveTools.validation': 'Проверьте параметры: {error}',
-  'archiveTools.engineUnavailable':
-      '7-Zip недоступен: проверьте engines/7za.exe (scripts/fetch_engines.ps1)',
-  'archiveTools.engineUnavailableHint': 'Архивные операции выполняются через 7za.exe в Windows-версии; установите движок скриптом scripts/fetch_engines.ps1.',
+  'archiveTools.engineUnavailable': '7-Zip недоступен: проверьте engines/7z.exe и 7z.dll (scripts/fetch_engines.ps1)',
+  'archiveTools.engineUnavailableHint': 'Архивные операции выполняются через 7z.exe + 7z.dll в Windows-версии; установите движок скриптом scripts/fetch_engines.ps1.',
   'archiveTools.filesHint.create':
       'Файлы и папки для упаковки; для GZ, BZ2 и XZ — ровно один файл',
   'archiveTools.filesHint.extract': 'Ровно один архив для распаковки',

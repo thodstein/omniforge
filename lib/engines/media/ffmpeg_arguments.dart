@@ -100,6 +100,22 @@ const List<String> kFfmpegVideoPresets = <String>[
   'placebo',
 ];
 
+/// Допустимые именованные пресеты кодера H.266/VVC (`libvvenc`).
+///
+/// В FFmpeg значения AVOption `-preset` у libvvenc — целые 0..4, но FFmpeg
+/// принимает и имена (0 — faster, 1 — fast, 2 — medium, 3 — slow,
+/// 4 — slower).
+const List<String> kLibvvencPresets = <String>[
+  'faster',
+  'fast',
+  'medium',
+  'slow',
+  'slower',
+];
+
+/// Псевдо-кодек H.266/VVC, который кодируется доступным в сборке `libvvenc`.
+const String kH266CodecName = 'libvvenc';
+
 /// Целевой формат/пресет, определяемый по имени выходного файла.
 class MediaTargetSpec {
   const MediaTargetSpec({
@@ -110,9 +126,10 @@ class MediaTargetSpec {
   });
 
   /// Разбирает имя выходного файла: расширение и псевдо-кодек
-  /// (`movie.h265.mp4`, `movie.av1.mkv`, `voice.3cx.wav`).
+  /// (`movie.h265.mp4`, `movie.h266.mp4`, `movie.h266.mkv`, `movie.av1.mkv`,
+  /// `voice.3cx.wav`).
   ///
-  /// H.266/VVC немедленно отклоняется [MediaFormatException].
+  /// Псевдо-кодек `h266` кодируется через `libvvenc` (H.266/VVC).
   factory MediaTargetSpec.parse(File target) {
     final fileName = p.basename(target.path);
     final lower = fileName.toLowerCase();
@@ -134,12 +151,6 @@ class MediaTargetSpec {
         break;
       }
     }
-    if (pseudo == 'h266') {
-      throw const MediaFormatException(
-        'Кодек H.266/VVC (libx266) отсутствует в сборке FFmpeg; '
-        'конвертация в H.266/VVC недоступна.',
-      );
-    }
     return MediaTargetSpec(
       fileName: fileName,
       extension: extension,
@@ -152,7 +163,7 @@ class MediaTargetSpec {
   /// Расширение без точки в нижнем регистре (`mp4`, `mp3`, `jpg`, ...).
   final String extension;
 
-  /// Псевдо-кодек из имени файла: `h264`, `h265`, `av1` или `null`.
+  /// Псевдо-кодек из имени файла: `h264`, `h265`, `h266`, `av1` или `null`.
   final String? pseudoCodec;
 
   /// Составное расширение `3cx.wav` (телефонный пресет: mono 8 кГц PCM).
@@ -184,7 +195,10 @@ class MediaTargetSpec {
   }.contains(extension);
 }
 
-/// Нормализует имя видеокодека. H.266/VVC (`libx266`) отсутствует в сборке.
+/// Нормализует имя видеокодека.
+///
+/// H.266/VVC (`h266`, `vvc`, `libx266`, `libvvenc`) кодируется через
+/// `libvvenc` — доступный в сборке FFmpeg энкодер H.266/VVC.
 String normalizeVideoCodec(String raw) {
   final value = raw.trim().toLowerCase();
   switch (value) {
@@ -215,10 +229,7 @@ String normalizeVideoCodec(String raw) {
     case 'vvc':
     case 'libx266':
     case 'libvvenc':
-      throw const MediaFormatException(
-        'Кодек H.266/VVC (libx266) отсутствует в сборке FFmpeg; '
-        'конвертация в H.266/VVC недоступна.',
-      );
+      return kH266CodecName;
     case 'copy':
       throw const EngineException(
         'Для копирования видеопотока используйте copyVideo = true.',
@@ -331,10 +342,16 @@ String normalizeStillImageFormat(String raw) {
   return normalized;
 }
 
-/// Проверяет значение CRF для конкретного кодека.
+/// Проверяет значение CRF (у libvvenc — QP) для конкретного кодека.
+///
+/// Для `libvvenc` допустим диапазон 0..63 (AVOption `-qp` 0..63); для
+/// libx264/libx265 — 0..51, для AV1/VP9 — 0..63.
 void validateCrfForCodec(String codec, int crf) {
   final maxCrf =
-      (codec == 'libaom-av1' || codec == 'libsvtav1' || codec == 'libvpx-vp9')
+      (codec == 'libaom-av1' ||
+          codec == 'libsvtav1' ||
+          codec == 'libvpx-vp9' ||
+          codec == kH266CodecName)
       ? 63
       : 51;
   if (crf < 0 || crf > maxCrf) {
@@ -353,6 +370,37 @@ void validatePreset(String preset) {
       'Допустимы: ${kFfmpegVideoPresets.join(', ')}.',
     );
   }
+}
+
+/// Проверяет пресет с учётом ограничений конкретного кодека и возвращает
+/// каноническое имя для передачи в `-preset`.
+///
+/// `libvvenc` (H.266/VVC) принимает только пресеты `faster`…`slower`
+/// (числовые 0..4 приводятся к именам); остальные пресеты libx264/libx265
+/// проверяются общим [validatePreset].
+String normalizePresetForCodec(String codec, String preset) {
+  final value = preset.trim().toLowerCase();
+  if (codec == kH266CodecName) {
+    switch (value) {
+      case '0':
+        return 'faster';
+      case '1':
+        return 'fast';
+      case '2':
+        return 'medium';
+      case '3':
+        return 'slow';
+      case '4':
+        return 'slower';
+    }
+    if (kLibvvencPresets.contains(value)) return value;
+    throw EngineException(
+      'Кодек H.266/VVC (libvvenc) поддерживает пресеты '
+      '${kLibvvencPresets.join(', ')} (получено «$preset»).',
+    );
+  }
+  validatePreset(value);
+  return value;
 }
 
 /// Проверяет размер (ширину/высоту) в пикселях.
@@ -504,7 +552,9 @@ String? _resolveVideoCodec({
 /// Аргументы FFmpeg для операции [MediaEngine.convert].
 ///
 /// Чистая функция: не запускает процессы и не трогает файловую систему,
-/// поэтому пригодна для юнит-тестов.
+/// поэтому пригодна для юнит-тестов. Для H.266/VVC (`libvvenc`) добавляет
+/// `-pix_fmt yuv420p10le`, проверяет пресеты `faster`…`slower` и передаёт
+/// качество через `-qp` вместо `-crf`.
 List<String> buildConvertArgs({
   required MediaProbe probe,
   required File source,
@@ -535,7 +585,6 @@ List<String> buildConvertArgs({
   if (audioBitrateKbps != null) validateAudioBitrateKbps(audioBitrateKbps);
   if (width != null) validateDimension(width, 'Ширина');
   if (height != null) validateDimension(height, 'Высота');
-  if (preset != null) validatePreset(preset);
 
   final resolvedVideoCodec = _resolveVideoCodec(
     target: target,
@@ -675,6 +724,9 @@ List<String> buildConvertArgs({
   }
   final effectiveVideoCodec =
       resolvedVideoCodec ?? defaultVideoCodecForExtension(target.extension);
+  final normalizedPreset = preset != null
+      ? normalizePresetForCodec(effectiveVideoCodec, preset)
+      : null;
   if (crf != null) validateCrfForCodec(effectiveVideoCodec, crf);
 
   if (probe.hasVideo) {
@@ -682,10 +734,20 @@ List<String> buildConvertArgs({
       args.addAll(const <String>['-c:v', 'copy']);
     } else {
       args.addAll(<String>['-c:v', effectiveVideoCodec]);
-      if (preset != null) {
-        args.addAll(<String>['-preset', preset.trim().toLowerCase()]);
+      if (effectiveVideoCodec == kH266CodecName) {
+        // libvvenc поддерживает только 10-битный yuv420p10le.
+        args.addAll(const <String>['-pix_fmt', 'yuv420p10le']);
       }
-      if (crf != null) args.addAll(<String>['-crf', '$crf']);
+      if (normalizedPreset != null) {
+        args.addAll(<String>['-preset', normalizedPreset]);
+      }
+      if (crf != null) {
+        // У libvvenc нет -crf: качество задаётся параметром -qp (0..63).
+        args.addAll(<String>[
+          effectiveVideoCodec == kH266CodecName ? '-qp' : '-crf',
+          '$crf',
+        ]);
+      }
     }
     if (width != null || height != null) {
       args.addAll(<String>[
@@ -935,7 +997,17 @@ List<String> buildTrimReencodeArgs({
     if (probe.hasVideo) {
       final codec =
           resolvedVideoCodec ?? defaultVideoCodecForExtension(target.extension);
-      args.addAll(<String>['-c:v', codec, '-preset', 'veryfast', '-crf', '23']);
+      final isVvenc = codec == kH266CodecName;
+      final preset = normalizePresetForCodec(
+        codec,
+        isVvenc ? 'fast' : 'veryfast',
+      );
+      args.addAll(<String>['-c:v', codec]);
+      if (isVvenc) {
+        args.addAll(const <String>['-pix_fmt', 'yuv420p10le']);
+      }
+      args.addAll(<String>['-preset', preset]);
+      args.addAll(<String>[isVvenc ? '-qp' : '-crf', '23']);
     }
     if (probe.hasAudio) {
       final codec =

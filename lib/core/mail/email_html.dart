@@ -7,6 +7,8 @@
 // декодирование HTML-сущностей. Скрипты, стили, `<head>` и комментарии
 // удаляются; изображения и CSS не рендерятся.
 
+import 'email_message.dart';
+
 /// Фрагмент текста с грубым стилем.
 class EmailHtmlRun {
   const EmailHtmlRun(
@@ -692,4 +694,258 @@ class _HtmlBlockBuilder {
     }
     return attrs;
   }
+}
+
+/// Собирает автономный HTML-документ письма: шапка, тело (безопасно
+/// отрендеренное из HTML или текста), список вложений и вложенные письма
+/// рекурсивно (до [maxEmbeddedMessageDepth] уровней и
+/// [maxRenderedEmbeddedMessages] писем).
+abstract final class EmailHtmlBuilder {
+  static const int maxRenderedEmbeddedMessages = 20;
+
+  /// Строит HTML-документ письма.
+  static String build(EmailMessage message, {String? title}) {
+    final buffer = StringBuffer();
+    final documentTitle = _htmlResolveTitle(message, title);
+    buffer
+      ..write('<!DOCTYPE html>\n<html lang="ru">\n<head>\n')
+      ..write('<meta charset="utf-8">\n')
+      ..write('<title>${_escapeHtmlText(documentTitle)}</title>\n')
+      ..write(
+        '<style>'
+        'body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;'
+        'line-height:1.45;color:#1f2328;margin:24px;}'
+        'table.email-headers{border-collapse:collapse;margin:12px 0;}'
+        'table.email-headers th{text-align:left;vertical-align:top;'
+        'padding:2px 12px 2px 0;color:#5f6b7a;font-weight:600;'
+        'white-space:nowrap;}'
+        'table.email-headers td{padding:2px 0;vertical-align:top;}'
+        'pre.email-text{white-space:pre-wrap;word-break:break-word;'
+        'font-family:inherit;}'
+        'section.embedded-message{border-left:3px solid #d0d7de;'
+        'padding-left:14px;margin:18px 0;}'
+        'h2.embedded-heading{font-size:1.15em;}'
+        '</style>\n',
+      )
+      ..write('</head>\n<body>\n');
+    final budget = _EmbeddedHtmlBudget(maxRenderedEmbeddedMessages);
+    _writeHtmlMessage(
+      buffer,
+      message,
+      isRoot: true,
+      depth: 0,
+      budget: budget,
+      titleOverride: documentTitle,
+    );
+    if (budget.truncated) {
+      buffer.write(
+        '<p><em>Часть вложенных писем не показана '
+        '(превышен лимит вложенности).</em></p>\n',
+      );
+    }
+    buffer.write('</body>\n</html>\n');
+    return buffer.toString();
+  }
+
+  static void _writeHtmlMessage(
+    StringBuffer buffer,
+    EmailMessage message, {
+    required bool isRoot,
+    required int depth,
+    required _EmbeddedHtmlBudget budget,
+    String? titleOverride,
+  }) {
+    if (isRoot) {
+      buffer.write(
+        '<h1>${_escapeHtmlText(titleOverride ?? _htmlResolveTitle(message, null))}</h1>\n',
+      );
+    } else {
+      final subject = message.subject.trim();
+      final heading =
+          'Вложенное письмо: ${subject.isEmpty ? 'без темы' : subject}';
+      final level = (depth + 1).clamp(2, 4);
+      buffer.write(
+        '<h$level class="embedded-heading">${_escapeHtmlText(heading)}</h$level>\n',
+      );
+    }
+    _writeHtmlHeaderTable(buffer, message);
+    _writeHtmlBody(buffer, message);
+    final attachments = message.displayAttachments;
+    if (attachments.isNotEmpty) {
+      buffer.write('<h3>Вложения (${attachments.length})</h3>\n<ul>\n');
+      for (final attachment in attachments) {
+        final suffix = StringBuffer(' — ${_formatEmailSize(attachment.size)}');
+        if (attachment.isInline) suffix.write(', встроено');
+        buffer.write(
+          '<li>${_escapeHtmlText(attachment.filename)}'
+          '${_escapeHtmlText(suffix.toString())}</li>\n',
+        );
+      }
+      buffer.write('</ul>\n');
+    }
+    if (message.embeddedMessages.isEmpty) return;
+    for (final embedded in message.embeddedMessages) {
+      final childDepth = depth + 1;
+      if (childDepth > maxEmbeddedMessageDepth || !budget.take()) {
+        budget.truncated = true;
+        continue;
+      }
+      buffer.write('<section class="embedded-message">\n');
+      _writeHtmlMessage(
+        buffer,
+        embedded,
+        isRoot: false,
+        depth: childDepth,
+        budget: budget,
+      );
+      buffer.write('</section>\n');
+    }
+  }
+
+  static void _writeHtmlHeaderTable(StringBuffer buffer, EmailMessage message) {
+    final rows = <(String, String)>[];
+    final from = message.from?.display.trim() ?? '';
+    rows.add(('От', from.isEmpty ? '—' : from));
+    final to = message.to.map((address) => address.display).join(', ').trim();
+    rows.add(('Кому', to.isEmpty ? '—' : to));
+    final cc = message.cc.map((address) => address.display).join(', ').trim();
+    if (cc.isNotEmpty) rows.add(('Копия', cc));
+    final bcc = message.bcc.map((address) => address.display).join(', ').trim();
+    if (bcc.isNotEmpty) rows.add(('Скрытая копия', bcc));
+    final replyTo = message.replyTo
+        .map((address) => address.display)
+        .join(', ')
+        .trim();
+    if (replyTo.isNotEmpty) rows.add(('Ответить', replyTo));
+    final date = _formatEmailDate(message.date, message.dateRaw);
+    rows.add(('Дата', date ?? '—'));
+    buffer.write('<table class="email-headers">\n');
+    for (final row in rows) {
+      buffer.write(
+        '<tr><th>${_escapeHtmlText(row.$1)}</th>'
+        '<td>${_escapeHtmlText(row.$2)}</td></tr>\n',
+      );
+    }
+    buffer.write('</table>\n');
+  }
+
+  static void _writeHtmlBody(StringBuffer buffer, EmailMessage message) {
+    final htmlBody = message.htmlBody?.trim();
+    if (htmlBody != null && htmlBody.isNotEmpty) {
+      final blocks = EmailHtmlParser.parse(htmlBody);
+      final hasVisible = blocks.any(
+        (block) =>
+            block.kind == EmailHtmlBlockKind.separator ||
+            block.text.trim().isNotEmpty,
+      );
+      if (hasVisible) {
+        _writeHtmlBlocks(buffer, blocks);
+        return;
+      }
+    }
+    final rawText = message.textBody;
+    final text = rawText == null
+        ? ''
+        : rawText
+              .replaceAll('\r\n', '\n')
+              .replaceAll('\r', '\n')
+              .replaceAll(RegExp(r'\n+$'), '');
+    if (text.trim().isEmpty) {
+      buffer.write('<p class="empty">(пустое сообщение)</p>\n');
+      return;
+    }
+    buffer.write('<pre class="email-text">${_escapeHtmlText(text)}</pre>\n');
+  }
+
+  static void _writeHtmlBlocks(
+    StringBuffer buffer,
+    List<EmailHtmlBlock> blocks,
+  ) {
+    for (final block in blocks) {
+      switch (block.kind) {
+        case EmailHtmlBlockKind.separator:
+          buffer.write('<hr>\n');
+        case EmailHtmlBlockKind.heading:
+          final level = block.headingLevel.clamp(1, 6);
+          buffer.write(
+            '<h$level>${_writeHtmlRuns(block.runs, suppressBold: true)}</h$level>\n',
+          );
+        case EmailHtmlBlockKind.listItem:
+          final indent = block.indent > 0
+              ? ' style="margin-left:${block.indent.round()}px"'
+              : '';
+          buffer.write(
+            '<p class="list-item"$indent>${_escapeHtmlText(block.prefix)}'
+            '${_writeHtmlRuns(block.runs, suppressBold: false)}</p>\n',
+          );
+        case EmailHtmlBlockKind.paragraph:
+          buffer.write(
+            '<p>${_writeHtmlRuns(block.runs, suppressBold: false)}</p>\n',
+          );
+      }
+    }
+  }
+
+  static String _writeHtmlRuns(
+    List<EmailHtmlRun> runs, {
+    required bool suppressBold,
+  }) {
+    final buffer = StringBuffer();
+    for (final run in runs) {
+      var value = _escapeHtmlText(run.text).replaceAll('\n', '<br>\n');
+      if (run.italic) value = '<em>$value</em>';
+      if (run.bold && !suppressBold) value = '<strong>$value</strong>';
+      if (run.isLink) value = '<span class="email-link">$value</span>';
+      buffer.write(value);
+    }
+    return buffer.toString();
+  }
+
+  static String _htmlResolveTitle(EmailMessage message, String? title) {
+    final custom = title?.trim() ?? '';
+    if (custom.isNotEmpty) return custom;
+    final subject = message.subject.trim();
+    return subject.isEmpty ? 'Письмо без темы' : subject;
+  }
+}
+
+class _EmbeddedHtmlBudget {
+  _EmbeddedHtmlBudget(this.remaining);
+
+  int remaining;
+  bool truncated = false;
+
+  bool take() {
+    if (remaining <= 0) return false;
+    remaining--;
+    return true;
+  }
+}
+
+String _escapeHtmlText(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+String? _formatEmailDate(DateTime? date, String? raw) {
+  if (date != null) {
+    final utc = date.toUtc();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(utc.day)}.${two(utc.month)}.${utc.year} '
+        '${two(utc.hour)}:${two(utc.minute)} UTC';
+  }
+  if (raw != null && raw.trim().isNotEmpty) return raw.trim();
+  return null;
+}
+
+String _formatEmailSize(int bytes) {
+  if (bytes < 1024) return '$bytes Б';
+  if (bytes < 1024 * 1024) {
+    final kb = (bytes / 1024).toStringAsFixed(1).replaceAll('.', ',');
+    return '$kb КБ';
+  }
+  final mb = (bytes / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',');
+  return '$mb МБ';
 }

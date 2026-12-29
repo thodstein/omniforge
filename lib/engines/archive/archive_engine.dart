@@ -4,14 +4,16 @@ import '../../core/error/app_exception.dart';
 import '../../core/process/cancellation.dart';
 import '../base_engine.dart';
 
-/// Поддерживаемые форматы архивов (7-Zip CLI 9.20).
+/// Поддерживаемые форматы архивов (7-Zip CLI 26.06, `7z.exe` + `7z.dll`).
 ///
-/// ZSTD в 7-Zip 9.20 отсутствует (`7za i` не содержит zstd), поэтому формат
-/// не заявляется и отклоняется с явным сообщением.
-enum ArchiveFormat { zip, sevenZip, tar, gzip, bzip2, xz }
+/// RAR (RAR4/RAR5) и ZSTD поддерживаются только на чтение (список, проверка
+/// целостности, распаковка): официальный 7-Zip 26.06 умеет распаковывать эти
+/// форматы, но не создаёт их. Попытка создания отклоняется
+/// [ArchiveException] с понятным сообщением.
+enum ArchiveFormat { zip, sevenZip, tar, gzip, bzip2, xz, rar, zstd }
 
 extension ArchiveFormatInfo on ArchiveFormat {
-  /// Имя типа для `7za -t<type>`.
+  /// Имя типа для `7z -t<type>`.
   String get cliType {
     switch (this) {
       case ArchiveFormat.zip:
@@ -26,6 +28,10 @@ extension ArchiveFormatInfo on ArchiveFormat {
         return 'bzip2';
       case ArchiveFormat.xz:
         return 'xz';
+      case ArchiveFormat.rar:
+        return 'rar';
+      case ArchiveFormat.zstd:
+        return 'zstd';
     }
   }
 
@@ -44,6 +50,10 @@ extension ArchiveFormatInfo on ArchiveFormat {
         return '.bz2';
       case ArchiveFormat.xz:
         return '.xz';
+      case ArchiveFormat.rar:
+        return '.rar';
+      case ArchiveFormat.zstd:
+        return '.zst';
     }
   }
 
@@ -61,18 +71,45 @@ extension ArchiveFormatInfo on ArchiveFormat {
         return 'BZIP2';
       case ArchiveFormat.xz:
         return 'XZ';
+      case ArchiveFormat.rar:
+        return 'RAR';
+      case ArchiveFormat.zstd:
+        return 'ZSTD';
     }
   }
 
-  /// GZIP/BZIP2/XZ сжимают только один файл (не каталог и не несколько входов).
+  /// Поддерживается ли создание архива этим форматом.
+  ///
+  /// Официальный 7-Zip 26.06 читает RAR и ZSTD, но не умеет их создавать.
+  bool get supportsCreate =>
+      this != ArchiveFormat.rar && this != ArchiveFormat.zstd;
+
+  /// GZIP/BZIP2/XZ/ZSTD сжимают только один файл (не каталог и не несколько
+  /// входов).
   bool get supportsSingleFileOnly =>
       this == ArchiveFormat.gzip ||
       this == ArchiveFormat.bzip2 ||
-      this == ArchiveFormat.xz;
+      this == ArchiveFormat.xz ||
+      this == ArchiveFormat.zstd;
 
   /// Многотомные архивы (`-v<size>b`) поддерживаются для ZIP и 7Z.
   bool get supportsSplitVolumes =>
       this == ArchiveFormat.zip || this == ArchiveFormat.sevenZip;
+}
+
+/// Понятное сообщение об отказе создания формата, доступного только на чтение.
+String archiveReadOnlyCreateMessage(ArchiveFormat format) {
+  switch (format) {
+    case ArchiveFormat.rar:
+      return 'Создание RAR-архивов не поддерживается: 7-Zip работает с RAR '
+          'только на чтение (список, проверка целостности и распаковка).';
+    case ArchiveFormat.zstd:
+      return 'Создание архивов ZSTD не поддерживается установленным 7-Zip: '
+          'ZSTD поддерживается только на чтение (список, проверка целостности '
+          'и распаковка).';
+    default:
+      return 'Формат ${format.displayName} не поддерживает создание архивов.';
+  }
 }
 
 /// Определяет формат по строке из опций/`options['format']`.
@@ -96,13 +133,20 @@ ArchiveFormat? archiveFormatFromCliType(String raw) {
       return ArchiveFormat.bzip2;
     case 'xz':
       return ArchiveFormat.xz;
+    case 'rar':
+    case 'rar5':
+      return ArchiveFormat.rar;
+    case 'zstd':
+    case 'zst':
+      return ArchiveFormat.zstd;
     default:
       return null;
   }
 }
 
 /// Определяет формат архива по расширению пути (`zip`, `7z`, `tar`, `gz`/`tgz`,
-/// `bz2`/`tbz2`, `xz`/`txz`). Возвращает `null`, если расширение неизвестно.
+/// `bz2`/`tbz2`, `xz`/`txz`, `rar`, `zst`/`zstd`/`tzst`). Возвращает `null`,
+/// если расширение неизвестно.
 ArchiveFormat? archiveFormatFromPath(String path) {
   final lower = path.trim().toLowerCase();
   if (lower.isEmpty) return null;
@@ -115,19 +159,30 @@ ArchiveFormat? archiveFormatFromPath(String path) {
   if (lower.endsWith('.tar.xz') || lower.endsWith('.txz')) {
     return ArchiveFormat.xz;
   }
+  if (lower.endsWith('.tar.zst') ||
+      lower.endsWith('.tar.zstd') ||
+      lower.endsWith('.tzst')) {
+    return ArchiveFormat.zstd;
+  }
   if (lower.endsWith('.zip')) return ArchiveFormat.zip;
   if (lower.endsWith('.7z')) return ArchiveFormat.sevenZip;
   if (lower.endsWith('.tar')) return ArchiveFormat.tar;
   if (lower.endsWith('.gz')) return ArchiveFormat.gzip;
   if (lower.endsWith('.bz2')) return ArchiveFormat.bzip2;
   if (lower.endsWith('.xz')) return ArchiveFormat.xz;
+  if (lower.endsWith('.rar')) return ArchiveFormat.rar;
+  if (lower.endsWith('.zst') || lower.endsWith('.zstd')) {
+    return ArchiveFormat.zstd;
+  }
   return null;
 }
 
-/// Путь с расширением ZSTD (не поддерживается 7-Zip 9.20).
+/// Путь с расширением ZSTD (`.zst`, `.zstd`, `.tzst`, `.tar.zst`).
 bool isZstdArchivePath(String path) {
   final lower = path.trim().toLowerCase();
-  return lower.endsWith('.zst') || lower.endsWith('.zstd');
+  return lower.endsWith('.zst') ||
+      lower.endsWith('.zstd') ||
+      lower.endsWith('.tzst');
 }
 
 /// Ошибка архивного движка.
@@ -180,7 +235,7 @@ class ArchiveEntryInfo {
   /// Строка атрибутов 7-Zip (`D....`, `....A`, ...).
   final String? attributes;
 
-  /// Метод сжатия/шифрования из `7za l -slt` (`LZMA:16 7zAES:19`, `AES-256 Deflate`, ...).
+  /// Метод сжатия/шифрования из `7z l -slt` (`LZMA:16 7zAES:19`, `AES-256 Deflate`, ...).
   final String? method;
   final DateTime? modified;
   final String? crc;
@@ -219,7 +274,7 @@ class ArchiveListResult {
 
   final List<ArchiveEntryInfo> entries;
 
-  /// Тип архива из заголовка `7za l -slt` (`7z`, `zip`, `tar`, `gzip`, ...).
+  /// Тип архива из заголовка `7z l -slt` (`7z`, `zip`, `tar`, `gzip`, `Rar5`, `zstd`, ...).
   final String? formatType;
   final int? physicalSize;
   final String? method;
@@ -274,6 +329,9 @@ class ArchiveCreateOptions {
 
   /// Проверяет параметры; бросает [ArchiveException] с русским сообщением.
   void validate() {
+    if (!format.supportsCreate) {
+      throw ArchiveException(archiveReadOnlyCreateMessage(format));
+    }
     if (compressionLevel < 1 || compressionLevel > 9) {
       throw ArchiveException(
         'Уровень сжатия должен быть в диапазоне 1..9 '
@@ -377,7 +435,7 @@ abstract class ArchiveEngine implements ProcessingEngineAdapter {
     void Function(double fraction, String? stage)? onProgress,
   });
 
-  /// Проверяет целостность архива (`7za t`).
+  /// Проверяет целостность архива (`7z t`).
   ///
   /// Возвращает `false` для повреждённого архива; неверный пароль
   /// ([ArchivePasswordException]) и отсутствие файла ([ArchiveException])

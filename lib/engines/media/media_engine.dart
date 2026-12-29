@@ -8,7 +8,8 @@ import '../base_engine.dart';
 /// Тип дорожки медиафайла (соответствует `codec_type` в выводе ffprobe).
 enum MediaStreamKind { video, audio, subtitle, data, other }
 
-/// Ошибка формата/кодека, который отсутствует в сборке FFmpeg (например, H.266/VVC).
+/// Ошибка неподдерживаемого формата/кодека медиа (например, отсутствующего
+/// в текущей сборке FFmpeg).
 class MediaFormatException extends EngineException {
   const MediaFormatException(super.message, {super.cause, super.exitCode});
 }
@@ -249,9 +250,10 @@ abstract class MediaEngine implements ProcessingEngineAdapter {
   /// Конвертирует медиафайл в [target].
   ///
   /// Кодеки можно задать явно ([videoCodec]/[audioCodec]) либо псевдо-целью
-  /// в имени файла (`video.h265.mp4`, `video.av1.mp4`, `audio.3cx.wav`).
-  /// H.266/VVC (`libx266`) отсутствует в сборке FFmpeg и отклоняется
-  /// [MediaFormatException].
+  /// в имени файла (`video.h265.mp4`, `video.h266.mp4`, `video.h266.mkv`,
+  /// `video.av1.mp4`, `audio.3cx.wav`). H.266/VVC кодируется через
+  /// `libvvenc` (`-pix_fmt yuv420p10le`, пресеты `faster`…`slower`,
+  /// качество через `-qp`).
   Future<File> convert(
     File source,
     File target, {

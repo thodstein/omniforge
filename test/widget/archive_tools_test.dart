@@ -292,7 +292,7 @@ void main() {
     );
     await stage5PumpAsync(tester);
     expect(find.textContaining('7-Zip недоступен'), findsOneWidget);
-    expect(find.textContaining('engines/7za.exe'), findsWidgets);
+    expect(find.textContaining('engines/7z.exe'), findsWidgets);
     expect(find.text('Добавить папку'), findsOneWidget);
     expect(stage5FilledButton(tester, 'Создать архив').onPressed, isNull);
 

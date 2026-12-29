@@ -7,21 +7,25 @@ description: "Движки OmniForge: манифест движков/модел
 
 ## Манифест (Windows x64 → `engines/`, модели → `models/`)
 
-| Компонент            | Бинарник/файл                           | Актуальный источник (2026-12-26)                                                                           | Примечание                                                               |
-| -------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 7-Zip CLI            | `7za.exe`                               | `https://www.7-zip.org/a/7za920.zip`                                                                       | Нужен также для распаковки `.7z` (ImageMagick, RapidOCR-json)            |
-| MuPDF                | `mutool.exe` (+ dll)                    | `https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip`                                      | 1.24.4 из `FETCH_SCRIPTS.md` — 404                                       |
-| QPDF                 | `qpdf.exe` + dll                        | GitHub `qpdf/qpdf` latest `*-msvc64.zip` (12.4.4)                                                          | `bin/*` из архива                                                        |
-| FFmpeg/FFprobe       | `ffmpeg.exe`, `ffprobe.exe`             | `BtbN/FFmpeg-Builds` latest `ffmpeg-master-latest-win64-gpl.zip`                                           | gpl-сборка                                                               |
-| ImageMagick          | `magick.exe` + Portable                 | GitHub `ImageMagick/ImageMagick` latest `ImageMagick-*-portable-Q16-x64.7z` (7.1.2-39)                     | Только `.7z`, распаковка `7za.exe`                                       |
-| Pandoc               | `pandoc.exe`                            | GitHub `jgm/pandoc` latest `*windows-x86_64.zip` (3.15)                                                    |                                                                          |
-| DjVuLibre            | `ddjvu.exe` + dll                       | `https://downloads.sourceforge.net/project/djvu/DjVuLibre_Windows/3.5.27/djvulibre-win64-3.5.27.zip`       | может быть медленно                                                      |
-| RapidOCR-json        | `RapidOCR-json.exe` + `onnxruntime.dll` | GitHub `hiroi-sora/RapidOCR-json` v0.2.0 `RapidOCR-json_v0.2.0.7z`                                         | только `.7z`; zip v0.2.0 — 404                                           |
-| whisper.cpp          | `whisper-cli.exe` + dll                 | GitHub `ggml-org/whisper.cpp` (или `ggerganov/whisper.cpp`) latest `*bin-x64.zip` (b5907)                  |                                                                          |
-| Whisper-модель       | `models/whisper/ggml-small-q5_1.bin`    | `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin`                            | 190 085 487 байт; зеркало `hf-mirror.com`                                |
-| ONNX-модели PP-OCRv4 | `models/*.onnx`                         | `https://huggingface.co/SWHL/RapidOCR` (PP-OCRv4), `ph99/rapidocr-ppocrv4-mobile`, `ml-resources/RapidOCR` | `monomers/RapidOCR` — 401; точные имена/словари уточнять у RapidOCR-json |
+| Компонент            | Бинарник/файл                           | Актуальный источник (2026-12-26)                                                                           | Примечание                                                                      |
+| -------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 7-Zip CLI            | `7z.exe` + `7z.dll`                     | `https://www.7-zip.org/a/7z2606-x64.exe` (26.06; bootstrap `7zr.exe`)                                      | RAR/ZSTD только чтение; нужен для распаковки `.7z` (ImageMagick, RapidOCR-json) |
+| MuPDF                | `mutool.exe` (+ dll)                    | `https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-windows.zip`                                      | 1.24.4 из `FETCH_SCRIPTS.md` — 404                                              |
+| QPDF                 | `qpdf.exe` + dll                        | GitHub `qpdf/qpdf` latest `*-msvc64.zip` (12.4.4)                                                          | `bin/*` из архива                                                               |
+| FFmpeg/FFprobe       | `ffmpeg.exe`, `ffprobe.exe`             | `BtbN/FFmpeg-Builds` latest `ffmpeg-master-latest-win64-gpl.zip`                                           | gpl-сборка                                                                      |
+| ImageMagick          | `magick.exe` + Portable                 | GitHub `ImageMagick/ImageMagick` latest `ImageMagick-*-portable-Q16-x64.7z` (7.1.2-39)                     | Только `.7z`, распаковка `7za.exe`                                              |
+| Pandoc               | `pandoc.exe`                            | GitHub `jgm/pandoc` latest `*windows-x86_64.zip` (3.15)                                                    |                                                                                 |
+| DjVuLibre            | `ddjvu.exe` + dll                       | `https://downloads.sourceforge.net/project/djvu/DjVuLibre_Windows/3.5.27/djvulibre-win64-3.5.27.zip`       | может быть медленно                                                             |
+| RapidOCR-json        | `RapidOCR-json.exe` + `onnxruntime.dll` | GitHub `hiroi-sora/RapidOCR-json` v0.2.0 `RapidOCR-json_v0.2.0.7z`                                         | только `.7z`; zip v0.2.0 — 404                                                  |
+| whisper.cpp          | `whisper-cli.exe` + dll                 | GitHub `ggml-org/whisper.cpp` (или `ggerganov/whisper.cpp`) latest `*bin-x64.zip` (b5907)                  |                                                                                 |
+| Whisper-модель       | `models/whisper/ggml-small-q5_1.bin`    | `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin`                            | 190 085 487 байт; зеркало `hf-mirror.com`                                       |
+| ONNX-модели PP-OCRv4 | `models/*.onnx`                         | `https://huggingface.co/SWHL/RapidOCR` (PP-OCRv4), `ph99/rapidocr-ppocrv4-mobile`, `ml-resources/RapidOCR` | `monomers/RapidOCR` — 401; точные имена/словари уточнять у RapidOCR-json        |
 
 - Точные URL, размеры и SHA-256 фиксируются в `scripts/engines.lock.json` (режим `-UpdateLock`).
+- 7-Zip 26.06: создание ZIP/7Z/TAR/GZ/BZ2/XZ, чтение RAR/RAR5 и ZSTD (`.zst`/`.zstd`/`.tar.zst`/`.tzst`);
+  создание RAR/ZSTD официальным 7-Zip не поддерживается (понятная ошибка).
+- FFmpeg (сборка BtbN): `h266.mp4`/`h266.mkv` кодируются `libvvenc` (`-pix_fmt yuv420p10le`, пресеты
+  faster/fast/medium/slow/slower или 0..4, качество через `-qp` 0..63 — `-crf` не используется).
 - `scripts/fetch_engines.ps1` (PowerShell 5.1-совместимый, UTF-8 с BOM): ретраи, резервные зеркала, проверка SHA-256,
   smoke-тесты (`-SkipSmokeTest`), опции `-Force`, `-UpdateLock`, `-Proxy`.
 - `scripts/fetch_android_models.sh`: копирует/скачивает ONNX-модели в `android/app/src/main/assets/models/`, формирует

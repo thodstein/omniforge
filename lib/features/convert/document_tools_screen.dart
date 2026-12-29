@@ -347,7 +347,11 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     if (converterId == ConverterIds.pdfText) {
       return engines.pdf.isInstalled;
     }
-    if (converterId == ConverterIds.book ||
+    if (converterId == ConverterIds.libreOfficeMarkdown) {
+      return engines.libreOffice.isInstalled;
+    }
+    if (converterId == ConverterIds.markdown ||
+        converterId == ConverterIds.book ||
         converterId == ConverterIds.data ||
         converterId == ConverterIds.email ||
         converterId == ConverterIds.vcard ||
@@ -387,6 +391,8 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       ConverterIds.ics,
       ConverterIds.pdfText,
       ConverterIds.imagePdf,
+      ConverterIds.markdown,
+      ConverterIds.libreOfficeMarkdown,
     };
     if (!known.contains(converterId)) {
       return l10n.tr('convert.converter.unknown');
@@ -1131,7 +1137,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
           _dropdown<String>(
             label: l10n.tr('convert.mail.target'),
             value: _mailTarget,
-            items: const <String>['pdf', 'html', 'txt'],
+            items: const <String>['pdf', 'html', 'txt', 'md'],
             labelBuilder: (value) => l10n.tr('convert.mail.format.$value'),
             onChanged: (value) => setState(() => _mailTarget = value),
           ),

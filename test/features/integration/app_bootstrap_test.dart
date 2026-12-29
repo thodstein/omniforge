@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/error/app_exception.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/providers.dart';
@@ -618,6 +619,187 @@ void main() {
         throwsA(isA<FormatException>()),
       );
     });
+  });
+
+  group('handleExternalIntentRequest (ActivityResult)', () {
+    const externalChannel = MethodChannel(AndroidExternalIntents.channelName);
+    late Directory sandbox;
+    late AppDatabase db;
+    late TempFileManager tempManager;
+    late JobQueueService queue;
+    late AndroidExternalIntents intents;
+    late List<MethodCall> calls;
+    late Directory outDir;
+
+    setUp(() async {
+      sandbox = await Directory.systemTemp.createTemp(
+        'omniforge_external_result_',
+      );
+      db = AppDatabase.memory();
+      tempManager = TempFileManager(Directory(p.join(sandbox.path, 'temp')));
+      queue = JobQueueService(
+        database: db,
+        tempFileManager: tempManager,
+        maxConcurrent: 1,
+      );
+      intents = AndroidExternalIntents(isAndroidOverride: true);
+      calls = <MethodCall>[];
+      outDir = Directory(p.join(sandbox.path, 'out'))..createSync();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(externalChannel, (MethodCall call) async {
+            calls.add(call);
+            if (call.method == 'completeExternalAction') return true;
+            return null;
+          });
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(externalChannel, null);
+      await intents.dispose();
+      queue.dispose();
+      await db.close();
+      if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+    });
+
+    ExternalIntent ocrIntent({
+      String? requestId,
+      bool returnText = false,
+      String outputFormat = 'text',
+    }) {
+      return ExternalIntent(
+        type: ExternalIntentType.ocr,
+        paths: <String>[p.join(sandbox.path, 'scan.png')],
+        outputFormat: outputFormat,
+        outputDir: outDir.path,
+        requestId: requestId,
+        returnText: returnText,
+      );
+    }
+
+    void registerOcr({
+      required String text,
+      required String metaJson,
+      bool fail = false,
+    }) {
+      queue.registerHandler('ocr.recognize', (JobRunContext context) async {
+        if (fail) {
+          throw const EngineException('Тестовый сбой OCR');
+        }
+        final directory = context.stringOption('outputDir')!;
+        final txt = File(p.join(directory, 'scan_extract.txt'));
+        await txt.writeAsString(text, encoding: utf8, flush: true);
+        final md = File(p.join(directory, 'scan_extract.md'));
+        await md.writeAsString('# scan\n\n$text\n', flush: true);
+        final sidecar = File(p.join(directory, 'scan.png.omniforge.json'));
+        await sidecar.writeAsString(metaJson, encoding: utf8, flush: true);
+        return JobOutcome(outputs: <String>[txt.path, md.path, sidecar.path]);
+      });
+    }
+
+    test(
+      'OCR с request_id: ждёт задание и возвращает текст/метаданные/путь',
+      () async {
+        registerOcr(
+          text: 'Полный распознанный текст',
+          metaJson: '{"schema_version":"1.0","source":{"original_filename":"scan.png"}}',
+        );
+        await handleExternalIntentRequest(
+          intent: ocrIntent(requestId: 'req-1', returnText: true),
+          database: db,
+          queue: queue,
+          externalIntents: intents,
+          defaultOutputDir: Directory(p.join(sandbox.path, 'default')),
+        );
+        final completeCalls = calls
+            .where((call) => call.method == 'completeExternalAction')
+            .toList(growable: false);
+        expect(completeCalls, hasLength(1));
+        final args = (completeCalls.single.arguments as Map)
+            .cast<String, Object?>();
+        expect(args['requestId'], 'req-1');
+        expect(args['ok'], isTrue);
+        expect(args['text'], 'Полный распознанный текст');
+        expect(
+          args['metaJson'],
+          '{"schema_version":"1.0","source":{"original_filename":"scan.png"}}',
+        );
+        // Основной результат — .txt (формат text), не sidecar и не .md.
+        expect(args['outputPath'], endsWith('scan_extract.txt'));
+        expect(File(args['outputPath']! as String).existsSync(), isTrue);
+        expect(args.containsKey('error'), isFalse);
+      },
+    );
+
+    test('ошибка задания при request_id → ok=false и текст ошибки', () async {
+      registerOcr(text: '', metaJson: '{}', fail: true);
+      await handleExternalIntentRequest(
+        intent: ocrIntent(requestId: 'req-err', returnText: true),
+        database: db,
+        queue: queue,
+        externalIntents: intents,
+        defaultOutputDir: Directory(p.join(sandbox.path, 'default')),
+      );
+      final completeCalls = calls
+          .where((call) => call.method == 'completeExternalAction')
+          .toList(growable: false);
+      expect(completeCalls, hasLength(1));
+      final args = (completeCalls.single.arguments as Map)
+          .cast<String, Object?>();
+      expect(args['requestId'], 'req-err');
+      expect(args['ok'], isFalse);
+      expect(args['error'], contains('Тестовый сбой OCR'));
+      expect(args.containsKey('text'), isFalse);
+      expect(args.containsKey('outputPath'), isFalse);
+      expect(args.containsKey('metaJson'), isFalse);
+    });
+
+    test('ошибка разбора intent при request_id → ok=false', () async {
+      final broken = const ExternalIntent(
+        type: ExternalIntentType.ocr,
+        paths: <String>[],
+        outputFormat: 'text',
+        requestId: 'req-bad',
+      );
+      await handleExternalIntentRequest(
+        intent: broken,
+        database: db,
+        queue: queue,
+        externalIntents: intents,
+        defaultOutputDir: Directory(p.join(sandbox.path, 'default')),
+      );
+      final completeCalls = calls
+          .where((call) => call.method == 'completeExternalAction')
+          .toList(growable: false);
+      expect(completeCalls, hasLength(1));
+      final args = (completeCalls.single.arguments as Map)
+          .cast<String, Object?>();
+      expect(args['requestId'], 'req-bad');
+      expect(args['ok'], isFalse);
+      expect(args['error'], contains('Не переданы файлы для OCR'));
+    });
+
+    test(
+      'без request_id задания ставятся, completeExternalAction не вызывается',
+      () async {
+        registerOcr(text: 'Текст', metaJson: '{}');
+        final done = queue.terminalJobs.first;
+        await handleExternalIntentRequest(
+          intent: ocrIntent(),
+          database: db,
+          queue: queue,
+          externalIntents: intents,
+          defaultOutputDir: Directory(p.join(sandbox.path, 'default')),
+        );
+        final job = await done;
+        expect(job.kind, 'ocr.recognize');
+        expect(job.status, JobStatus.done);
+        expect(
+          calls.where((call) => call.method == 'completeExternalAction'),
+          isEmpty,
+        );
+      },
+    );
   });
 
   group('ContentProvider: buildProviderRows / handleContentProviderQuery', () {

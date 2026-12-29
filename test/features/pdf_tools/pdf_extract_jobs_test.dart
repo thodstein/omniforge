@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:omniforge/core/jobs/job_queue.dart';
@@ -714,6 +714,80 @@ void main() {
           nothing.error ?? '',
           contains('Не удалось извлечь ни одной части'),
         );
+        h.expectTempCleaned();
+      },
+    );
+
+    test(
+      'Android: изображения и вложения через MethodChannel PDFBox',
+      () async {
+        const channel = MethodChannel(PdfExtractionService.androidChannelName);
+        final calls = <MethodCall>[];
+        final attachmentPayload = utf8.encode('вложение');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+              calls.add(call);
+              final args = (call.arguments as Map).cast<String, Object?>();
+              switch (call.method) {
+                case 'extractImages':
+                  final outDir = Directory(args['outDir']! as String);
+                  await File(p.join(outDir.path, 'image-0001.jpg'))
+                      .writeAsBytes(<int>[0xFF, 0xD8, 0xFF, 0xD9], flush: true);
+                  await File(p.join(outDir.path, 'image-0002.png'))
+                      .writeAsBytes(<int>[0x89, 0x50, 0x4E, 0x47], flush: true);
+                  return <String>['image-0001.jpg', 'image-0002.png'];
+                case 'listAttachments':
+                  return <String>['отчёт.txt'];
+                case 'extractAttachment':
+                  final target = File(args['target']! as String);
+                  await target.writeAsBytes(attachmentPayload, flush: true);
+                  return attachmentPayload.length;
+                default:
+                  throw StateError('Неожиданный метод ${call.method}');
+              }
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+        final h = await _ExtractHarness.create(
+          extractionService: PdfExtractionService(
+            paths: SidecarPaths.locate(),
+            channel: channel,
+            isAndroidOverride: true,
+          ),
+        );
+        addTearDown(h.dispose);
+        final source = await h.writeFile('scan.pdf', <int>[1, 2, 3]);
+        final job = await h.runJob('pdf.extract', <String, Object?>{
+          'source': source.path,
+          'outputDir': h.outputDir.path,
+          'parts': <String>['images', 'attachments'],
+        });
+        final outputs = _outputs(job);
+        expect(outputs.map((path) => p.basename(path)).toSet(), <String>{
+          'scan_image_0001.jpg',
+          'scan_image_0002.png',
+          'scan_attachment_отчёт.txt',
+        });
+        expect(
+          await File(p.join(h.outputDir.path, 'scan_image_0001.jpg'))
+              .readAsBytes(),
+          <int>[0xFF, 0xD8, 0xFF, 0xD9],
+        );
+        expect(
+          await File(p.join(h.outputDir.path, 'scan_attachment_отчёт.txt'))
+              .readAsBytes(),
+          attachmentPayload,
+        );
+        expect(calls.map((call) => call.method).toSet(), <String>{
+          'extractImages',
+          'listAttachments',
+          'extractAttachment',
+        });
+        final metrics = _metrics(job);
+        expect(metrics['images'], 2);
+        expect(metrics['attachments'], 1);
         h.expectTempCleaned();
       },
     );

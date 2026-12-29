@@ -52,7 +52,7 @@ class EngineRegistry {
       id: '7zip',
       displayName: '7-Zip CLI',
       kind: EngineKind.archive,
-      executableName: '7za.exe',
+      executableName: '7z.exe',
       versionArguments: <String>['i'],
       versionPattern: r'7-Zip[^\d]*(\d+\.\d+)',
     ),

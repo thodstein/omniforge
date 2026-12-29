@@ -36,7 +36,7 @@ Future<JobOutcome> _archiveCreate(
   }
   if (!engine.isInstalled) {
     throw const EngineException(
-      'Архивный движок 7-Zip CLI недоступен: 7za.exe не найден '
+      'Архивный движок 7-Zip CLI недоступен: 7z.exe/7z.dll не найдены '
       '(scripts/fetch_engines.ps1).',
     );
   }
@@ -45,7 +45,7 @@ Future<JobOutcome> _archiveCreate(
   if (parsedFormat == null) {
     throw EngineException(
       'Неизвестный формат архива «$formatRaw» '
-      '(допустимо: zip, 7z, tar, gz, bz2, xz).',
+      '(допустимо: zip, 7z, tar, gz, bz2, xz; rar и zst — только чтение).',
     );
   }
   final format = parsedFormat;
@@ -245,9 +245,12 @@ String _archiveBaseName(String sourcePath) {
     '.tar.gz',
     '.tar.bz2',
     '.tar.xz',
+    '.tar.zst',
+    '.tar.zstd',
     '.tgz',
     '.tbz2',
     '.txz',
+    '.tzst',
   ];
   for (final suffix in compoundSuffixes) {
     if (lower.endsWith(suffix) && name.length > suffix.length) {
@@ -269,6 +272,9 @@ String _archiveBaseName(String sourcePath) {
       'bz2',
       'xz',
       'rar',
+      'zst',
+      'zstd',
+      'tzst',
       'tgz',
       'tbz2',
       'txz',
@@ -290,7 +296,7 @@ Future<JobOutcome> _archiveExtract(
   final bytesIn = await source.length();
   if (!engine.isInstalled) {
     throw const EngineException(
-      'Архивный движок 7-Zip CLI недоступен: 7za.exe не найден '
+      'Архивный движок 7-Zip CLI недоступен: 7z.exe/7z.dll не найдены '
       '(scripts/fetch_engines.ps1).',
     );
   }

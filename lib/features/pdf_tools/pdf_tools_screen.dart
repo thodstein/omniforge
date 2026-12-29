@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart' hide ImageInfo;
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/crypto/cms_inspector.dart';
 import '../../core/jobs/job_queue.dart';
@@ -1796,6 +1797,21 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     );
   }
 
+  /// Каталог результатов pdf.extract на Android: app-specific внешний
+  /// каталог `OmniForge` (доступен без разрешений на scoped storage).
+  Future<String> _resolveAndroidExtractOutputDir() async {
+    Directory root;
+    try {
+      final external = await getExternalStorageDirectory();
+      root = external ?? await getApplicationDocumentsDirectory();
+    } on Object {
+      root = await getApplicationDocumentsDirectory();
+    }
+    final dir = Directory(p.join(root.path, 'OmniForge'));
+    await dir.create(recursive: true);
+    return dir.path;
+  }
+
   Future<void> _actionExtract() async {
     final files = _requireFiles(1);
     final source = files.first;
@@ -1807,15 +1823,29 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     if (parts.isEmpty) {
       throw _ValidationError(context.tr('pdf.extract.emptyParts'));
     }
-    await _submit(
-      'pdf.extract',
-      _withOutput(<String, Object?>{
-        'source': source.path,
-        'parts': parts,
-        if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
-      }),
-      'pdf.action.extract',
-    );
+    final input = _withOutput(<String, Object?>{
+      'source': source.path,
+      'parts': parts,
+      if (_sourcePasswordValue != null) 'password': _sourcePasswordValue,
+    });
+    final hasOutput =
+        input['outputDir'] is String &&
+        (input['outputDir']! as String).trim().isNotEmpty;
+    if (!hasOutput && Platform.isAndroid) {
+      final String outputDir;
+      try {
+        outputDir = await _resolveAndroidExtractOutputDir();
+      } on Object {
+        throw _ValidationError(
+          'Не удалось определить каталог результатов на Android.',
+        );
+      }
+      input['outputDir'] = outputDir;
+      if (mounted) {
+        setState(() => _outputDir = outputDir);
+      }
+    }
+    await _submit('pdf.extract', input, 'pdf.action.extract');
   }
 
   /* --------------------------------------------------------------- UI */

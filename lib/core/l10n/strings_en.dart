@@ -414,7 +414,7 @@ const Map<String, String> kStringsEn = <String, String>{
   'pdf.extract.part.tables': 'Tables (CSV)',
   'pdf.extract.part.images': 'Images',
   'pdf.extract.part.attachments': 'Attachments',
-  'pdf.extract.hint': 'Text and tables use the PDF engine; images (mutool) and attachments (qpdf) are available on Windows. Existing files are never overwritten.',
+  'pdf.extract.hint': 'Text and tables are extracted by the PDF engine; images and attachments use mutool/qpdf on Windows and PDFBox on Android. Existing files are never overwritten.',
   'pdf.extract.emptyParts': 'Select at least one part to extract.',
 
   // PDF Studio: split
@@ -840,6 +840,8 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.converter.ics': 'Calendar converter (Dart)',
   'convert.converter.pdf-text': 'PDF engine (MuPDF/PDFBox)',
   'convert.converter.image-pdf': 'Image → PDF (Dart)',
+  'convert.converter.markdown': 'Markdown converter (Dart)',
+  'convert.converter.libreoffice-md': 'LibreOffice → Markdown',
   'convert.converter.unknown': 'Unknown converter',
   'convert.mode.convert': 'Convert',
   'convert.mode.convert.desc': 'Universal conversion via the format registry: LibreOffice, Pandoc, DjVuLibre, FFmpeg and Dart converters',
@@ -885,6 +887,7 @@ const Map<String, String> kStringsEn = <String, String>{
   'convert.mail.format.pdf': 'PDF with mail header',
   'convert.mail.format.html': 'HTML',
   'convert.mail.format.txt': 'TXT',
+  'convert.mail.format.md': 'Markdown',
   'convert.mail.extractAttachments': 'Extract attachments into a subfolder',
   'convert.mail.hint': 'The header is preserved (From, To, Cc, Date, Subject); attachments go into an isolated subfolder.',
   'convert.mail.needTypes': 'Select EML or MSG files',
@@ -1075,9 +1078,8 @@ const Map<String, String> kStringsEn = <String, String>{
   'archiveTools.enqueueError': 'Could not enqueue jobs: {error}',
   'archiveTools.processing': 'Queuing…',
   'archiveTools.validation': 'Check the parameters: {error}',
-  'archiveTools.engineUnavailable':
-      '7-Zip is unavailable: check engines/7za.exe (scripts/fetch_engines.ps1)',
-  'archiveTools.engineUnavailableHint': 'Archive operations use 7za.exe on Windows; install the engine with scripts/fetch_engines.ps1.',
+  'archiveTools.engineUnavailable': '7-Zip is unavailable: check engines/7z.exe and 7z.dll (scripts/fetch_engines.ps1)',
+  'archiveTools.engineUnavailableHint': 'Archive operations use 7z.exe + 7z.dll on Windows; install the engine with scripts/fetch_engines.ps1.',
   'archiveTools.filesHint.create':
       'Files and folders to pack; GZ, BZ2 and XZ take exactly one file',
   'archiveTools.filesHint.extract': 'Exactly one archive to extract',

@@ -30,9 +30,9 @@ enum ExternalIntentType {
 ///
 /// Контракт JSON: `{type:'pipeline'|'convert'|'ocr', pipeline_id?,
 /// pipeline_name?, paths:[...], target_format?, output_dir?, languages?,
-/// output_format?}`. Нативный слой (`ExternalIntentParser.kt`) уже нормализует
-/// строки и гарантирует непустой `paths`; [ExternalIntent.fromJson] проверяет
-/// структуру и типы полей.
+/// output_format?, request_id?, return_text?}`. Нативный слой
+/// (`ExternalIntentParser.kt`) уже нормализует строки и гарантирует непустой
+/// `paths`; [ExternalIntent.fromJson] проверяет структуру и типы полей.
 class ExternalIntent {
   const ExternalIntent({
     required this.type,
@@ -43,6 +43,8 @@ class ExternalIntent {
     this.outputDir,
     this.languages = const <String>[],
     this.outputFormat,
+    this.requestId,
+    this.returnText = false,
   });
 
   final ExternalIntentType type;
@@ -54,10 +56,18 @@ class ExternalIntent {
   final List<String> languages;
   final String? outputFormat;
 
+  /// Идентификатор запроса ActivityResult (`omniforge_request_id`), если
+  /// внешнее действие запущено через `startActivityForResult` из трамплина.
+  final String? requestId;
+
+  /// Запрошен ли возврат полного текста (`extra_return_text`).
+  final bool returnText;
+
   /// Разбирает JSON-объект с валидацией типов.
   ///
   /// Бросает [FormatException] при неизвестном `type`, непустом/некорректном
-  /// `paths`, нестроковых необязательных полях или не-массиве `languages`.
+  /// `paths`, нестроковых необязательных полях, не-массиве `languages`,
+  /// некорректном `request_id` или нелогическом `return_text`.
   factory ExternalIntent.fromJson(Map<String, Object?> json) {
     final type = ExternalIntentType.fromWire(json['type']);
     if (type == null) {
@@ -79,6 +89,8 @@ class ExternalIntent {
       'output_format',
     );
     final languages = _readStringList(json['languages'], 'languages');
+    final requestId = _readRequestId(json['request_id']);
+    final returnText = _readReturnText(json['return_text']);
     return ExternalIntent(
       type: type,
       pipelineId: pipelineId,
@@ -88,6 +100,8 @@ class ExternalIntent {
       outputDir: outputDir,
       languages: languages,
       outputFormat: outputFormat,
+      requestId: requestId,
+      returnText: returnText,
     );
   }
 
@@ -110,7 +124,8 @@ class ExternalIntent {
     return ExternalIntent.fromJson(map);
   }
 
-  /// JSON-объект для канала (опускает `null`-поля и пустой `languages`).
+  /// JSON-объект для канала (опускает `null`-поля, пустой `languages` и
+  /// `return_text: false`).
   Map<String, Object?> toJson() {
     return <String, Object?>{
       'type': type.wireName,
@@ -122,6 +137,8 @@ class ExternalIntent {
       if (languages.isNotEmpty)
         'languages': List<String>.unmodifiable(languages),
       if (outputFormat != null) 'output_format': outputFormat,
+      if (requestId != null) 'request_id': requestId,
+      if (returnText) 'return_text': true,
     };
   }
 
@@ -135,6 +152,31 @@ class ExternalIntent {
     }
     final trimmed = value.trim();
     return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static final RegExp _requestIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+  static String? _readRequestId(Object? value) {
+    if (value == null) return null;
+    if (value is! String) {
+      throw const FormatException('Поле request_id должно быть строкой.');
+    }
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    if (!_requestIdPattern.hasMatch(trimmed)) {
+      throw const FormatException('Некорректный идентификатор запроса.');
+    }
+    return trimmed;
+  }
+
+  static bool _readReturnText(Object? value) {
+    if (value == null) return false;
+    if (value is! bool) {
+      throw const FormatException(
+        'Поле return_text должно быть логическим значением.',
+      );
+    }
+    return value;
   }
 
   static List<String> _readStringList(
@@ -207,6 +249,9 @@ class AndroidExternalIntentsException implements Exception {
 ///    подписке запрашивается нативная очередь (`takePending`);
 ///  - [takePending] — явно забирает локальный буфер и нативную очередь;
 ///  - [ping] — проверка канала и числа ожидающих событий;
+///  - [completeExternalAction] — возвращает результат внешнего действия,
+///    запущенного через `startActivityForResult` (трамплин
+///    `ExternalActionActivity` собирает result Intent);
 ///  - [dispose] — снимает обработчик канала и закрывает поток.
 ///
 /// На не-Android все методы безопасны: [events] — пустой поток,
@@ -310,6 +355,59 @@ class AndroidExternalIntents {
     final local = List<ExternalIntent>.of(_pendingLocal);
     _pendingLocal.clear();
     return <ExternalIntent>[...local, ...native];
+  }
+
+  /// Возвращает результат внешнего действия, запущенного за ActivityResult.
+  ///
+  /// [requestId] должен быть непустым; [text] — полный текст результата,
+  /// [metaJson] — содержимое sidecar `.omniforge.json`, [outputPath] — путь
+  /// к основному выходному файлу (нативный слой копирует его в
+  /// `cache/result_inbox/<requestId>/` и выдаёт через FileProvider), [error]
+  /// — текст ошибки при `ok: false`. Возвращает `true`, если нативный слой
+  /// нашёл ожидающий запрос и принял результат; на не-Android, после
+  /// [dispose] или без плагина — `false` без обращения к каналу. Ошибки
+  /// канала (`PlatformException`) оборачиваются в
+  /// [AndroidExternalIntentsException].
+  Future<bool> completeExternalAction({
+    required String requestId,
+    required bool ok,
+    String? text,
+    String? metaJson,
+    String? outputPath,
+    String? error,
+  }) async {
+    final id = requestId.trim();
+    if (id.isEmpty) {
+      throw ArgumentError.value(
+        requestId,
+        'requestId',
+        'Идентификатор внешнего запроса не может быть пустым.',
+      );
+    }
+    if (!_isAndroid || _disposed) return false;
+    final arguments = <String, Object?>{'requestId': id, 'ok': ok};
+    if (text != null) arguments['text'] = text;
+    if (metaJson != null) arguments['metaJson'] = metaJson;
+    if (outputPath != null) arguments['outputPath'] = outputPath;
+    if (error != null) arguments['error'] = error;
+    try {
+      final delivered = await _channel.invokeMethod<Object?>(
+        'completeExternalAction',
+        arguments,
+      );
+      return delivered == true;
+    } on MissingPluginException {
+      AppLogger.warn(
+        'external',
+        'Нативный канал внешних Intent Android недоступен для возврата результата.',
+      );
+      return false;
+    } on PlatformException catch (error) {
+      throw _wrapPlatformException(
+        error,
+        'Не удалось вернуть результат внешнего действия Android.',
+      );
+    }
   }
 
   Future<Object?> _handlePlatformCall(MethodCall call) async {

@@ -1273,3 +1273,84 @@ ggml-small-q5_1.bin`, override `OMNIFORGE_WHISPER_MODEL`), `WhisperOptions` (я�
   используется автообновлением; `bundle_engines=true` в CI не запускался; `extra_return_text` без ActivityResult;
   физическое Android-устройство и интерактивный Windows-трей/меню недоступны; унаследованные ограничения движков
   (ZSTD/RAR, H.266, MOBI/AZW3/KF8, MSG и т.д.).
+
+### 14.12. Пятый проход /max (2026-12-29): Markdown, движки, Android-resources/ActivityResult, Isolate-пул
+
+Пункты этого раздела снимают ограничения из §14.10–14.11 (кроме явно перечисленных в конце).
+
+- **Markdown в обе стороны (чистый Dart).** Добавлены зависимости `markdown ^7.4.0` (BSD-3-Clause) и
+  `html ^0.15.6` (MIT); пакет `lib/core/markdown/`:
+  `HtmlToMarkdown` (DOM→GFM: заголовки, абзацы, инлайн-форматирование, ссылки/изображения, вложенные списки,
+  чекбоксы, цитаты, fenced code с языком, GFM-таблицы с выравниванием/colspan/caption, `dl`, `details/summary`;
+  вырезает `script/style/iframe/on*`/`javascript:`), `MarkdownConverter` (в MD: HTML, DOCX, PPTX, XLSX, CSV/TSV,
+  JSON/YAML/XML, TXT, EML/MSG, PDF, EPUB/FB2/MOBI/AZW3; из MD: HTML, TXT, PDF, DOCX, PPTX, EPUB 3, FB2, XLSX,
+  CSV/TSV), `MarkdownTables` (извлечение/рендер GFM-таблиц, структурированный JSON/YAML/XML → Markdown),
+  `DocxToMarkdown`/`PptxToMarkdown` (OOXML ZIP+XML без внешних движков), `MarkdownDocxWriter`, `MarkdownPptxWriter`
+  (слайды по `h1`/`h2`, маркеры, таблицы, гиперссылки, `title`-placeholder), `MarkdownEpubWriter`,
+  `MarkdownFb2Writer`, `MarkdownPdfWriter` (Roboto: заголовки, списки, цитаты, код, таблицы, ссылки, нумерация
+  страниц). `BookHtml._renderTable` теперь выдаёт GFM-разделитель заголовка.
+  - `ConversionRegistry`: новые конвертеры `markdown` (чистый Dart) и `libreoffice-md` (LibreOffice →
+    промежуточный HTML/XLSX/PPTX → Dart-конвертер для `.doc/.wps/.odp/.ods/...`); маршруты
+    `html/docx/pptx/xlsx/csv/tsv/json/yaml/xml/txt/eml/msg → md`, `md → html/txt/pdf/docx/pptx/epub/fb2/xlsx/csv/tsv`;
+    Pandoc-маршруты расширены `pptx/xlsx/tsv/txt → md` и `md → pptx`; для `.md` Pandoc пишет `gfm` (pipe-таблицы).
+  - `convert.file`: ветка `markdown` (офлоад/ошибки `MarkdownException` → `EngineException`), ветка
+    `libreoffice-md` (промежуточные файлы в `workspace/workDir`, реальные тесты `.doc/.ods/.odp`), почта → `md`,
+    почтовый `html` теперь собирается `EmailHtmlBuilder.build` (санитизация + вложенные письма); книга
+    `md/txt/html` идёт через `OffloadTasks.booksConvert`.
+  - UI: почта — вариант «Markdown», подписи конвертеров `markdown`/`libreoffice-md` в ru/en.
+- **MOBI/AZW3/KF8.** `lib/core/books/mobi_reader.dart` (`MobiReader.readBytes`): PDB `BOOKMOBI`/`TEXtREAd`,
+  MOBI6 (PalmDOC LZ77, несжатый, HUFF/CDIC, trailing entries, EXTH-метаданные/обложка, cp1252/UTF-8/cp1251,
+  изображения), KF8/AZW3 (BOUNDARY/FDST/INDX-TAGX skeleton+fragments, pure KF8 и комбинированные файлы с
+  fallback на MOBI6), DRM → понятная `BookFormatException`. Маршруты книг расширены
+  `mobi/azw3/azw/prc → md/txt/html/pdf`; ветка `book` и `OffloadTasks.booksConvert` используют `MobiReader`.
+- **Почта: встроенные MSG/EML и RTF.** `msg_parser.dart`: рекурсивный разбор встроенных MSG
+  (`AttachMethod=5`, `__substg1.0_3701000D`, глубина ≤5, бюджет 100, защита от циклов) в `EmailMessage.embeddedMessages`
+  с дублированием как `.eml`-вложение (`isEmbeddedMessage`); обобщён поиск подхранилищ CFB. `eml_parser.dart`:
+  рекурсивный разбор `message/rfc822`/`message/global` (глубина 5, 8 МиБ, 50 писем). `mail_rtf.dart`:
+  MS-OXRTFCP LZFu/MELA + RTF→текст/HTML (абзацы, `\b`/`\i`/`\ul`, `\par`/`\line`/`\tab`, `\uN`/`\'hh`,
+  пропуск `\fonttbl/\colortbl/\stylesheet/\info/\pict/\object`), подключён к MSG-телу `0x1009` как fallback.
+  `EmailHtmlBuilder.build` и `buildEmailPdf` рендерят вложенные письма (лимиты 5/20) и используют
+  `displayAttachments`; `emailMessageToEml` сериализует встроенные письма. Markdown-конвертер письма также
+  рекурсивно выводит `embeddedMessages` (≤5, 20). RTF-тело в `EmailMessage.bodyFromRtf`.
+- **H.266/VVC и 7-Zip 26.06.** `MediaTargetSpec`/`normalizeVideoCodec`: `h266`, `vvc`, `libx266`, `libvvenc` →
+  `libvvenc`; `h266.mp4`/`h266.mkv` в `ConversionRegistry._compositeTargets`/`videoTargets` и `ffmpeg_arguments`;
+  для VVC: `-pix_fmt yuv420p10le`, пресеты `faster…slower`/0..4, качество `-qp` 0..63 (без `-crf`); реальные
+  тесты кодируют `testsrc` в mp4/mkv и проверяют `ffprobe codec_name=vvc` + декодирование. `fetch_engines.ps1` и
+  `engines.lock.json`: 7-Zip 26.06 (`7z2606-x64.exe`, bootstrap `7zr.exe`, `7z.exe`+`7z.dll`, SHA-256).
+  `SevenZipEngine`: `7z.exe`+`7z.dll`, версия 26.06, форматы `rar`/`zstd` только чтение (list/extract/test;
+  `.zst/.zstd/.tar.zst/.tar.zstd/.tzst`, синтез имён записей, RAR5/симлинки/шифрование/битые архивы, создание
+  отклоняется понятной ошибкой); обновлены `engine_registry.dart`, l10n, archive jobs/UI-подсказки.
+- **Android `pdf.extract` images/attachments.** `PdfToolsController.kt`: методы `extractImages`, `listAttachments`,
+  `extractAttachment` — PDFBox-Android обходит `PDImageXObject` (JPEG passthrough/`image.image` → PNG/JPEG,
+  вложенные `PDFormXObject`, дедуп; JPX/ImageMask пропускаются), дерево имён `/EmbeddedFiles` → ключи/имена/размер,
+  поток вложения в target с лимитом, отменой и запретом перезаписи исходника. `PdfExtractionService` теперь имеет
+  Android-ветку через MethodChannel `com.thodstein.omniforge/pdf_tools` (`isAndroidOverride` для тестов), на
+  Android `imagesAvailable/attachmentsAvailable == true`; UI `pdf.extract` на Android получает outputDir по
+  умолчанию, подсказка `pdf.extract.hint` синхронизирована ru/en.
+- **Android ActivityResult (`extra_return_text`).** `ExternalActionActivity` (exported, `launchMode=standard`,
+  прозрачная, без recents) — intent-filter `RUN_PIPELINE/CONVERT/OCR` (+ legacy) перенесён с MainActivity:
+  без `callingActivity` просто форвардит intent в MainActivity; при запуске за результатом создаёт `request_id`,
+  регистрирует в `ExternalRequestBridge`, передаёт в MainActivity. `ExternalIntentParser`/`ExternalIntent`:
+  поля `request_id` и `return_text`, в `ParsedExternalIntent.toJson()`/`ExternalIntent.fromJson`; `MainActivity`
+  обрабатывает `completeExternalAction` канала `com.thodstein.omniforge/external`. Dart
+  `handleExternalIntentRequest` (app_bootstrap): ставит задания, ждёт `terminalJobs` (таймаут 30 мин), читает
+  текст (`.txt`/`.md`), sidecar `.omniforge.json`, выбирает основной output (для OCR — по `output_format`:
+  searchable PDF/XLSX/TXT/MD), вызывает `completeExternalAction`. `ExternalResultBuilder` формирует result Intent:
+  `extra_extracted_text`, `extra_meta_json`, `EXTRA_STREAM` (`FileProvider` `com.thodstein.omniforge.fileprovider`,
+  путь `cache-path result_inbox/`), `FLAG_GRANT_READ_URI_PERMISSION`+`ClipData`, при ошибке `RESULT_CANCELED`+
+  `extra_error`; копирование результата в `cache/result_inbox/<requestId>/` (≤512 МиБ), таймаут 10 мин, очистка
+  stale-записей. JVM-тесты: `ExternalIntentParserTest`, `ExternalIntentResultTest`, `ManifestContractTest`,
+  `PdfToolsControllerTest`/`PdfBoxAndroidIntegrationTest`; Dart: `android_external_intents_test.dart`,
+  `app_bootstrap_test.dart`, `pdf_extraction_service_test.dart`, `pdf_extract_jobs_test.dart`.
+- **Isolate-пул очереди.** `lib/core/isolate/`: `CpuExecutor` (`run`/`dispose`), `IsolatePool` (ленивые воркеры
+  `min(ядра-1, 4)`, idle-timeout 30 с, переиспользование, `TransferableTypedData` ≥64 КиБ, отмена queued/выполняющейся
+  задачи с kill+пересозданием воркера, лимит параллельности, `dispose`), `InlineCpuExecutor` (тесты/fake-async),
+  `isolate_wire.dart` (упаковка байтов, сериализация/восстановление типизированных исключений),
+  `isolate_tasks.dart` (`OffloadTasks`: `structured.convert`, `xlsx.diff`, `xlsx.merge`, `image.pdf`, `image.diff`,
+  `email.parse`, `books.convert`, `text.diff`, `pdf.tables`, `printLayout.nup`, `printLayout.booklet`).
+  `JobQueueService(cpuExecutor:)` по умолчанию `InlineCpuExecutor` (совместимость тестов), `jobQueueProvider`
+  передаёт реальный `IsolatePool` и освобождает его в `onDispose`/`queue.dispose`; `JobRunContext.offloadTask`.
+  Подключено: `convert.file` (structured data, книги md/txt/html, email parse, image-pdf),
+  `convert_spreadsheet_jobs` (structured/xlsx diff/merge), `pdf_jobs` (text.diff, image.diff, pdf.tables,
+  N-up/буклет). Тесты: `isolate_pool_test.dart` (14), `job_queue_test.dart` (+2), `spreadsheet_jobs_pool_test.dart`.
+- **Проверки и ограничения** — см. `PROGRESS.md`, раздел «Пятый проход /max».

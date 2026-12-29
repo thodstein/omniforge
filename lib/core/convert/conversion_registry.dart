@@ -41,6 +41,8 @@ abstract final class ConverterIds {
   static const String ics = 'ics';
   static const String pdfText = 'pdf-text';
   static const String imagePdf = 'image-pdf';
+  static const String markdown = 'markdown';
+  static const String libreOfficeMarkdown = 'libreoffice-md';
 }
 
 /// Маршрут конвертации: входное расширение → целевое расширение.
@@ -109,6 +111,8 @@ abstract final class ConversionRegistry {
     'h264.mp4',
     'h265.mp4',
     'h265.mkv',
+    'h266.mp4',
+    'h266.mkv',
     'av1.mp4',
   };
 
@@ -317,6 +321,7 @@ abstract final class ConversionRegistry {
     const pandocInputs = <String>[
       'md',
       'html',
+      'txt',
       'docx',
       'odt',
       'rtf',
@@ -330,6 +335,9 @@ abstract final class ConversionRegistry {
       'docbook',
       'json',
       'csv',
+      'tsv',
+      'pptx',
+      'xlsx',
     ];
     const pandocOutputs = <String>[
       'md',
@@ -347,6 +355,7 @@ abstract final class ConversionRegistry {
       'docbook',
       'json',
       'txt',
+      'pptx',
     ];
     add(
       pandocInputs,
@@ -365,16 +374,93 @@ abstract final class ConversionRegistry {
       20,
     );
 
-    // Книги (чистый Dart): EPUB/FB2 → Markdown/TXT/HTML/PDF.
+    // Markdown (чистый Dart): в Markdown из HTML, DOCX, PPTX, таблиц и
+    // структурированных данных; из Markdown — HTML/TXT/PDF/DOCX/EPUB/FB2 и
+    // таблицы (XLSX/CSV/TSV). Всегда доступен на Windows и Android.
     add(
-      const <String>['epub', 'fb2'],
+      const <String>['html', 'docx', 'pptx', 'txt'],
+      const <String>['md'],
+      ConverterIds.markdown,
+      ConversionCategory.document,
+      25,
+    );
+    add(
+      const <String>['xlsx', 'csv', 'tsv', 'json', 'yaml', 'xml'],
+      const <String>['md'],
+      ConverterIds.markdown,
+      ConversionCategory.data,
+      15,
+    );
+    add(
+      const <String>['md'],
+      const <String>[
+        'html',
+        'txt',
+        'pdf',
+        'docx',
+        'pptx',
+        'epub',
+        'fb2',
+        'xlsx',
+        'csv',
+        'tsv',
+      ],
+      ConverterIds.markdown,
+      ConversionCategory.document,
+      30,
+    );
+
+    // LibreOffice → Markdown для устаревших/бинарных офисных форматов:
+    // промежуточный HTML (текст), XLSX (таблицы) или PPTX (презентации),
+    // затем чистый Dart-конвертер в Markdown.
+    add(
+      const <String>[
+        'docx',
+        'doc',
+        'docm',
+        'dot',
+        'dotx',
+        'dotm',
+        'odt',
+        'ott',
+        'rtf',
+        'txt',
+        'wps',
+        'wpt',
+        'fodt',
+        'html',
+        'xml',
+      ],
+      const <String>['md'],
+      ConverterIds.libreOfficeMarkdown,
+      ConversionCategory.office,
+      40,
+    );
+    add(
+      const <String>['xlsx', 'xlsm', 'xls', 'ods', 'ots', 'csv', 'tsv'],
+      const <String>['md'],
+      ConverterIds.libreOfficeMarkdown,
+      ConversionCategory.office,
+      40,
+    );
+    add(
+      const <String>['pptx', 'pptm', 'ppt', 'pps', 'ppsx', 'odp', 'otp'],
+      const <String>['md'],
+      ConverterIds.libreOfficeMarkdown,
+      ConversionCategory.office,
+      40,
+    );
+
+    // Книги (чистый Dart): EPUB/FB2/MOBI/AZW3/KF8 → Markdown/TXT/HTML/PDF.
+    add(
+      const <String>['epub', 'fb2', 'mobi', 'azw3', 'azw', 'prc'],
       const <String>['md', 'txt', 'html'],
       ConverterIds.book,
       ConversionCategory.book,
       5,
     );
     add(
-      const <String>['epub', 'fb2'],
+      const <String>['epub', 'fb2', 'mobi', 'azw3', 'azw', 'prc'],
       const <String>['pdf'],
       ConverterIds.book,
       ConversionCategory.book,
@@ -456,6 +542,8 @@ abstract final class ConversionRegistry {
       'h264.mp4',
       'h265.mp4',
       'h265.mkv',
+      'h266.mp4',
+      'h266.mkv',
       'av1.mp4',
     ];
     add(
@@ -491,10 +579,10 @@ abstract final class ConversionRegistry {
       5,
     );
 
-    // Почта: EML/MSG → PDF/HTML/TXT.
+    // Почта: EML/MSG → PDF/HTML/TXT/Markdown.
     add(
       const <String>['eml', 'msg'],
-      const <String>['pdf', 'html', 'txt'],
+      const <String>['pdf', 'html', 'txt', 'md'],
       ConverterIds.email,
       ConversionCategory.email,
       10,

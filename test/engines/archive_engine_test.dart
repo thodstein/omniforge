@@ -260,6 +260,113 @@ Packed Size = 83
       expect(txz.entries.single.path, 'backup.tar');
     });
 
+    test(
+      'разбирает Rar5 (7-Zip 26.06): сжатые записи и Symbolic/Hard Link',
+      () {
+        const rar = '''
+7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06
+
+Listing archive: docs.rar
+
+--
+Path = docs.rar
+Type = Rar5
+Physical Size = 391
+Solid = -
+Blocks = 4
+Method = v6:128K:m0:m3
+
+----------
+Path = hello.txt
+Folder = -
+Size = 29
+Packed Size = 29
+Modified = 2018-09-26 14:43:42.437184854
+Attributes =  -rw-r--r--
+Encrypted = -
+Method = v6:m0:128K
+
+Path = link.txt
+Folder = -
+Size = 8
+Packed Size = 8
+Attributes = AL
+Encrypted = -
+Symbolic Link = hello.txt
+Hard Link = 
+
+Path = hard.txt
+Folder = -
+Size = 13
+Packed Size = 0
+Attributes = A
+Encrypted = -
+Symbolic Link = 
+Hard Link = hello.txt
+
+Path = dir
+Folder = +
+Size = 0
+Packed Size = 0
+Attributes = D drwxr-xr-x
+Encrypted = -
+''';
+        final result = parseSevenZipListOutput(rar, archivePath: 'docs.rar');
+        expect(result.formatType, 'Rar5');
+        expect(result.physicalSize, 391);
+        expect(result.entries, hasLength(4));
+        final hello = result.entries[0];
+        expect(hello.path, 'hello.txt');
+        expect(hello.size, 29);
+        expect(hello.packedSize, 29);
+        expect(hello.isDirectory, isFalse);
+        expect(hello.isSymlink, isFalse);
+        expect(hello.encrypted, isFalse);
+        expect(hello.modified, DateTime(2018, 9, 26, 14, 43, 42));
+        expect(result.entries[1].path, 'link.txt');
+        expect(result.entries[1].isSymlink, isTrue);
+        expect(result.entries[2].path, 'hard.txt');
+        expect(result.entries[2].isSymlink, isTrue);
+        expect(result.entries[3].path, 'dir');
+        expect(result.entries[3].isDirectory, isTrue);
+      },
+    );
+
+    test('разбирает zstd без Path: имя синтезируется из имени архива', () {
+      const zstd = '''
+7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06
+
+Listing archive: hello.txt.zst
+
+--
+Path = hello.txt.zst
+Type = zstd
+Method = header-open-only: NO-XXH64 single-segments
+
+----------
+Size = 
+Packed Size = 
+''';
+      final result = parseSevenZipListOutput(
+        zstd,
+        archivePath: 'hello.txt.zst',
+      );
+      expect(result.formatType, 'zstd');
+      expect(result.entries, hasLength(1));
+      expect(result.entries.single.path, 'hello.txt');
+      expect(result.entries.single.isFile, isTrue);
+
+      String nameFor(String archive) => parseSevenZipListOutput(
+        zstd,
+        archivePath: archive,
+      ).entries.single.path;
+      expect(nameFor('docs.tar.zst'), 'docs.tar');
+      expect(nameFor('docs.tar.zstd'), 'docs.tar');
+      expect(nameFor('docs.tzst'), 'docs.tar');
+      expect(nameFor('data.zstd'), 'data');
+      expect(nameFor('data.zst'), 'data');
+    });
+
     test('toJson пригоден для сериализации', () {
       final result = parseSevenZipListOutput(_sample7z);
       expect(result.toJson()['count'], 4);
@@ -440,6 +547,34 @@ Packed Size = 83
       expect(gzip, contains('-tgzip'));
       expect(
         () => buildSevenZipCreateArgs(
+          archivePath: r'C:\data\archive.rar',
+          relativeInputs: const <String>['file.txt'],
+          options: const ArchiveCreateOptions(format: ArchiveFormat.rar),
+        ),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('RAR'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(
+        () => buildSevenZipCreateArgs(
+          archivePath: r'C:\data\file.zst',
+          relativeInputs: const <String>['file.txt'],
+          options: const ArchiveCreateOptions(format: ArchiveFormat.zstd),
+        ),
+        throwsA(
+          isA<ArchiveException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('ZSTD'), contains('только на чтение')),
+          ),
+        ),
+      );
+      expect(
+        () => buildSevenZipCreateArgs(
           archivePath: r'C:\data\single.gz',
           relativeInputs: const <String>['a.txt', 'b.txt'],
           options: const ArchiveCreateOptions(format: ArchiveFormat.gzip),
@@ -479,6 +614,35 @@ Packed Size = 83
         ).validate(),
         returnsNormally,
       );
+    });
+
+    test('создание RAR и ZSTD запрещено (только чтение)', () {
+      for (final format in <ArchiveFormat>[
+        ArchiveFormat.rar,
+        ArchiveFormat.zstd,
+      ]) {
+        expect(format.supportsCreate, isFalse);
+        expect(
+          () => ArchiveCreateOptions(format: format).validate(),
+          throwsA(
+            isA<ArchiveException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains(format.displayName), contains('только на чтение')),
+            ),
+          ),
+        );
+      }
+      for (final format in <ArchiveFormat>[
+        ArchiveFormat.zip,
+        ArchiveFormat.sevenZip,
+        ArchiveFormat.tar,
+        ArchiveFormat.gzip,
+        ArchiveFormat.bzip2,
+        ArchiveFormat.xz,
+      ]) {
+        expect(format.supportsCreate, isTrue, reason: format.name);
+      }
     });
 
     test('недопустимые параметры отклоняются', () {
@@ -540,14 +704,25 @@ Packed Size = 83
       expect(archiveFormatFromPath('a.tbz2'), ArchiveFormat.bzip2);
       expect(archiveFormatFromPath('a.xz'), ArchiveFormat.xz);
       expect(archiveFormatFromPath('a.txz'), ArchiveFormat.xz);
-      expect(archiveFormatFromPath('a.zst'), isNull);
+      expect(archiveFormatFromPath('a.zst'), ArchiveFormat.zstd);
+      expect(archiveFormatFromPath('a.zstd'), ArchiveFormat.zstd);
+      expect(archiveFormatFromPath('a.tar.zst'), ArchiveFormat.zstd);
+      expect(archiveFormatFromPath('a.tar.zstd'), ArchiveFormat.zstd);
+      expect(archiveFormatFromPath('a.tzst'), ArchiveFormat.zstd);
+      expect(archiveFormatFromPath('a.rar'), ArchiveFormat.rar);
+      expect(archiveFormatFromPath('a.RAR'), ArchiveFormat.rar);
       expect(archiveFormatFromPath('a.txt'), isNull);
       expect(isZstdArchivePath('a.zst'), isTrue);
       expect(isZstdArchivePath('a.tar.zstd'), isTrue);
+      expect(isZstdArchivePath('a.tzst'), isTrue);
       expect(isZstdArchivePath('a.zip'), isFalse);
       expect(archiveFormatFromCliType('7z'), ArchiveFormat.sevenZip);
       expect(archiveFormatFromCliType('seven_zip'), ArchiveFormat.sevenZip);
       expect(archiveFormatFromCliType('GZ'), ArchiveFormat.gzip);
+      expect(archiveFormatFromCliType('rar'), ArchiveFormat.rar);
+      expect(archiveFormatFromCliType('rar5'), ArchiveFormat.rar);
+      expect(archiveFormatFromCliType('zstd'), ArchiveFormat.zstd);
+      expect(archiveFormatFromCliType('zst'), ArchiveFormat.zstd);
       expect(archiveFormatFromCliType('unknown'), isNull);
     });
 
@@ -556,13 +731,23 @@ Packed Size = 83
       expect(ArchiveFormat.sevenZip.cliType, '7z');
       expect(ArchiveFormat.gzip.extension, '.gz');
       expect(ArchiveFormat.xz.displayName, 'XZ');
+      expect(ArchiveFormat.rar.cliType, 'rar');
+      expect(ArchiveFormat.rar.extension, '.rar');
+      expect(ArchiveFormat.rar.displayName, 'RAR');
+      expect(ArchiveFormat.zstd.cliType, 'zstd');
+      expect(ArchiveFormat.zstd.extension, '.zst');
+      expect(ArchiveFormat.zstd.displayName, 'ZSTD');
       expect(ArchiveFormat.gzip.supportsSingleFileOnly, isTrue);
       expect(ArchiveFormat.bzip2.supportsSingleFileOnly, isTrue);
       expect(ArchiveFormat.xz.supportsSingleFileOnly, isTrue);
+      expect(ArchiveFormat.zstd.supportsSingleFileOnly, isTrue);
       expect(ArchiveFormat.tar.supportsSingleFileOnly, isFalse);
+      expect(ArchiveFormat.rar.supportsSingleFileOnly, isFalse);
       expect(ArchiveFormat.zip.supportsSplitVolumes, isTrue);
       expect(ArchiveFormat.sevenZip.supportsSplitVolumes, isTrue);
       expect(ArchiveFormat.tar.supportsSplitVolumes, isFalse);
+      expect(ArchiveFormat.rar.supportsSplitVolumes, isFalse);
+      expect(ArchiveFormat.zstd.supportsSplitVolumes, isFalse);
     });
   });
 
@@ -654,7 +839,8 @@ Packed Size = 83
         expect(engine.isInstalled, isFalse);
         final health = await engine.probe();
         expect(health.available, isFalse);
-        expect(health.message, isNotEmpty);
+        expect(health.message, contains('7z.exe'));
+        expect(health.message, contains('7z.dll'));
         final archive = File(p.join(sandbox.path, 'missing.zip'));
         await expectLater(
           engine.list(archive),
@@ -673,6 +859,15 @@ Packed Size = 83
           ),
           throwsA(isA<EngineException>()),
         );
+
+        // 7z.exe без 7z.dll: движок остаётся недоступным.
+        await File(p.join(engines.path, '7z.exe')).writeAsBytes(const <int>[]);
+        expect(engine.isInstalled, isFalse);
+        final partial = await engine.probe();
+        expect(partial.available, isFalse);
+        expect(partial.message, contains('7z.dll'));
+        expect(partial.message, isNot(contains('7z.exe')));
+
         await engine.dispose();
       },
     );

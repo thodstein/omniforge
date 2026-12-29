@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omniforge/core/mail/email_html.dart';
 import 'package:omniforge/core/mail/eml_parser.dart';
 import 'package:omniforge/core/mail/mail_charset.dart';
 import 'package:path/path.dart' as p;
@@ -21,6 +22,44 @@ List<int> cp1251(String text) {
 }
 
 String b64(List<int> bytes) => base64.encode(bytes);
+
+/// Строит письмо уровня [level] (0 — внешнее), вложенное в message/rfc822
+/// вплоть до [maxLevel]. На самом глубоком уровне — обычное вложение.
+String buildNestedEml(int level, int maxLevel) {
+  final buffer = StringBuffer()
+    ..write('From: Отправитель $level <from$level@example.ru>\r\n')
+    ..write('To: Получатель $level <to$level@example.ru>\r\n')
+    ..write('Subject: ${level == 0 ? 'Внешнее' : 'Вложенное $level'}\r\n')
+    ..write('Date: Mon, 28 Dec 2026 10:00:00 +0000\r\n')
+    ..write('Content-Type: multipart/mixed; boundary="mix$level"\r\n')
+    ..write('\r\n')
+    ..write('--mix$level\r\n')
+    ..write('Content-Type: text/plain; charset=utf-8\r\n')
+    ..write('\r\n')
+    ..write('${level == 0 ? 'Внешний текст' : 'Текст вложенного $level'}\r\n');
+  if (level >= maxLevel) {
+    buffer
+      ..write('--mix$level\r\n')
+      ..write('Content-Type: text/plain; name="inner$level.txt"\r\n')
+      ..write('Content-Disposition: attachment; filename="inner$level.txt"\r\n')
+      ..write('Content-Transfer-Encoding: base64\r\n')
+      ..write('\r\n')
+      ..write(base64.encode(utf8.encode('Вложение $level')))
+      ..write('\r\n');
+  } else {
+    buffer
+      ..write('--mix$level\r\n')
+      ..write('Content-Type: message/rfc822\r\n')
+      ..write(
+        'Content-Disposition: attachment; '
+        'filename="nested_${level + 1}.eml"\r\n',
+      )
+      ..write('\r\n')
+      ..write(buildNestedEml(level + 1, maxLevel));
+  }
+  buffer.write('--mix$level--\r\n');
+  return buffer.toString();
+}
 
 void main() {
   group('EML: простое письмо', () {
@@ -214,6 +253,115 @@ void main() {
         utf8.decode(msg.attachments.single.bytes),
         contains('Subject: inner'),
       );
+      expect(msg.embeddedMessages.length, 1);
+      expect(msg.embeddedMessages.single.subject, 'inner');
+      expect(msg.embeddedMessages.single.from!.email, 'a@b.ru');
+      expect(msg.embeddedMessages.single.textBody, 'inner body\r\n');
+      expect(msg.attachments.single.isEmbeddedMessage, isTrue);
+    });
+
+    test(
+      'вложенное message/rfc822 со своим вложением: разбор и HTML',
+      () async {
+        final raw = buildNestedEml(0, 1);
+        final msg = parseEmlBytes(utf8.encode(raw));
+        expect(msg.subject, 'Внешнее');
+        expect(msg.textBody, 'Внешний текст');
+        expect(msg.attachments.length, 1);
+
+        final rawAttachment = msg.attachments.single;
+        expect(rawAttachment.filename, 'nested_1.eml');
+        expect(rawAttachment.contentType, 'message/rfc822');
+        expect(rawAttachment.isEmbeddedMessage, isTrue);
+        expect(
+          utf8.decode(rawAttachment.bytes),
+          contains('Subject: Вложенное 1'),
+        );
+        expect(msg.displayAttachments, isEmpty);
+
+        expect(msg.embeddedMessages.length, 1);
+        final inner = msg.embeddedMessages.single;
+        expect(inner.subject, 'Вложенное 1');
+        expect(inner.from!.name, 'Отправитель 1');
+        expect(inner.from!.email, 'from1@example.ru');
+        expect(inner.to.single.name, 'Получатель 1');
+        expect(inner.to.single.email, 'to1@example.ru');
+        expect(inner.date, DateTime.utc(2026, 12, 28, 10));
+        expect(inner.textBody, 'Текст вложенного 1');
+        expect(inner.embeddedMessages, isEmpty);
+        expect(inner.attachments.length, 1);
+        expect(inner.attachments.single.filename, 'inner1.txt');
+        expect(inner.attachments.single.contentType, 'text/plain');
+        expect(inner.attachments.single.isEmbeddedMessage, isFalse);
+        expect(utf8.decode(inner.attachments.single.bytes), 'Вложение 1');
+
+        final html = EmailHtmlBuilder.build(msg);
+        expect(html, contains('<h1>Внешнее</h1>'));
+        expect(html, contains('Вложенное письмо: Вложенное 1'));
+        expect(html, contains('Текст вложенного 1'));
+        expect(html, contains('Вложения (1)'));
+        expect(html, contains('inner1.txt'));
+        expect(RegExp('Вложенное письмо:').allMatches(html).length, 1);
+        expect(html, isNot(contains('nested_1.eml')));
+
+        final dir = await Directory.systemTemp.createTemp(
+          'omniforge_eml_nest_',
+        );
+        try {
+          final files = await msg.saveAttachments(dir);
+          expect(files.length, 1);
+          expect(files.single.uri.pathSegments.last, 'nested_1.eml');
+          expect(
+            utf8.decode(files.single.readAsBytesSync()),
+            contains('Subject: Вложенное 1'),
+          );
+        } finally {
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test('битое/пустое вложенное message/rfc822 остаётся вложением', () {
+      final raw =
+          'Subject: broken nested\r\n'
+          'Content-Type: multipart/mixed; boundary="b"\r\n'
+          '\r\n'
+          '--b\r\n'
+          'Content-Type: text/plain; charset=utf-8\r\n'
+          '\r\n'
+          'body\r\n'
+          '--b\r\n'
+          'Content-Type: message/rfc822\r\n'
+          'Content-Disposition: attachment; filename="empty.eml"\r\n'
+          '\r\n'
+          '   \r\n'
+          '--b--\r\n';
+      final msg = parseEmlBytes(utf8.encode(raw));
+      expect(msg.textBody, 'body');
+      expect(msg.embeddedMessages, isEmpty);
+      expect(msg.attachments.length, 1);
+      expect(msg.attachments.single.filename, 'empty.eml');
+      expect(msg.attachments.single.contentType, 'message/rfc822');
+      expect(msg.attachments.single.isEmbeddedMessage, isFalse);
+    });
+
+    test('лимит глубины вложенных message/rfc822 (5 уровней)', () {
+      final msg = parseEmlBytes(utf8.encode(buildNestedEml(0, 7)));
+      var current = msg;
+      var depth = 0;
+      while (current.embeddedMessages.isNotEmpty) {
+        depth++;
+        expect(current.embeddedMessages.length, 1);
+        current = current.embeddedMessages.single;
+        expect(current.subject, 'Вложенное $depth');
+        expect(current.textBody, 'Текст вложенного $depth');
+      }
+      expect(depth, 5);
+      expect(current.subject, 'Вложенное 5');
+      expect(current.attachments.length, 1);
+      expect(current.attachments.single.filename, 'nested_6.eml');
+      expect(current.attachments.single.contentType, 'message/rfc822');
+      expect(current.attachments.single.isEmbeddedMessage, isFalse);
     });
   });
 

@@ -8,13 +8,13 @@ import 'archive_engine.dart';
 /// Аргумент пароля для 7-Zip CLI.
 ///
 /// Пустой `-p` (без значения) отключает интерактивный запрос пароля: без него
-/// `7za` зависает на архивах с зашифрованными заголовками, ожидая ввод из stdin.
+/// `7z` зависает на архивах с зашифрованными заголовками, ожидая ввод из stdin.
 String sevenZipPasswordArgument(String? password) {
   if (password == null || password.isEmpty) return '-p';
   return '-p$password';
 }
 
-/// Аргументы `7za l -slt` (полный вывод с заголовком и блоками записей).
+/// Аргументы `7z l -slt` (полный вывод с заголовком и блоками записей).
 List<String> buildSevenZipListArgs(File archive, {String? password}) {
   return <String>[
     'l',
@@ -25,7 +25,7 @@ List<String> buildSevenZipListArgs(File archive, {String? password}) {
   ];
 }
 
-/// Аргументы `7za t` (проверка целостности).
+/// Аргументы `7z t` (проверка целостности).
 List<String> buildSevenZipTestArgs(File archive, {String? password}) {
   return <String>[
     't',
@@ -35,7 +35,7 @@ List<String> buildSevenZipTestArgs(File archive, {String? password}) {
   ];
 }
 
-/// Аргументы `7za x -y` (полная или выборочная распаковка).
+/// Аргументы `7z x -y` (полная или выборочная распаковка).
 List<String> buildSevenZipExtractArgs({
   required String archivePath,
   required String outputDirPath,
@@ -68,7 +68,7 @@ List<String> buildSevenZipExtractArgs({
   return args;
 }
 
-/// Аргументы `7za a` для создания архива.
+/// Аргументы `7z a` для создания архива.
 List<String> buildSevenZipCreateArgs({
   required String archivePath,
   required List<String> relativeInputs,
@@ -342,12 +342,25 @@ String? _singleStreamName(String? archivePath, String? type) {
       }
       if (lower.endsWith('.gz')) return base.substring(0, base.length - 3);
       return base;
+    case 'zstd':
+      if (lower.endsWith('.tar.zst')) {
+        return '${base.substring(0, base.length - 8)}.tar';
+      }
+      if (lower.endsWith('.tar.zstd')) {
+        return '${base.substring(0, base.length - 9)}.tar';
+      }
+      if (lower.endsWith('.tzst')) {
+        return '${base.substring(0, base.length - 5)}.tar';
+      }
+      if (lower.endsWith('.zstd')) return base.substring(0, base.length - 5);
+      if (lower.endsWith('.zst')) return base.substring(0, base.length - 4);
+      return base;
     default:
       return null;
   }
 }
 
-/// Разбирает вывод `7za l -slt -sccUTF-8` (заголовок и блоки записей).
+/// Разбирает вывод `7z l -slt -sccUTF-8` (заголовок и блоки записей).
 ArchiveListResult parseSevenZipListOutput(
   String output, {
   String? archivePath,
@@ -410,14 +423,22 @@ ArchiveListResult parseSevenZipListOutput(
         (mode != null &&
             mode.isNotEmpty &&
             (mode[0].toLowerCase() == 'd' || mode[0] == 'D'));
-    final link = map['Link']?.trim();
+    // 7-Zip 26.06 выводит ссылки в полях «Symbolic Link»/«Hard Link»,
+    // 7-Zip 9.20 — в «Link», 26.06 — «Symbolic Link»/«Hard Link»;
+    // учитываем все варианты и режимы Unix.
+    final legacyLink = map['Link']?.trim() ?? '';
+    final symbolicLink = map['Symbolic Link']?.trim() ?? '';
+    final hardLink = map['Hard Link']?.trim() ?? '';
+    final link = symbolicLink.isNotEmpty
+        ? symbolicLink
+        : (hardLink.isNotEmpty ? hardLink : legacyLink);
     final isSymlink =
         !isDirectory &&
         ((attributes != null &&
                 attributes.isNotEmpty &&
                 attributes[0].toLowerCase() == 'l') ||
             (mode != null && mode.isNotEmpty && mode[0].toLowerCase() == 'l') ||
-            (link != null && link.isNotEmpty));
+            link.isNotEmpty);
     final encrypted = map['Encrypted']?.trim() == '+';
     final sizeRaw = map['Size']?.trim() ?? '';
     final parsedSize = int.tryParse(sizeRaw) ?? 0;

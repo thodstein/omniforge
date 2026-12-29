@@ -14,8 +14,11 @@ import 'sevenzip_support.dart';
 export 'archive_engine.dart';
 export 'sevenzip_support.dart';
 
-/// Архивный движок на 7-Zip CLI (`7za.exe` 9.20): ZIP, 7Z, TAR, GZIP, BZIP2, XZ,
-/// AES-256 для 7Z/ZIP, шифрование заголовков 7Z (`-mhe=on`), многотомные ZIP/7Z.
+/// Архивный движок на 7-Zip CLI (`7z.exe` + `7z.dll` 26.06): ZIP, 7Z, TAR,
+/// GZIP, BZIP2, XZ, AES-256 для 7Z/ZIP, шифрование заголовков 7Z (`-mhe=on`),
+/// многотомные ZIP/7Z. Чтение (список, проверка целостности, распаковка) RAR
+/// (RAR4/RAR5) и ZSTD (`.zst`/`.zstd`/`.tar.zst`/`.tzst`); создание RAR и ZSTD
+/// официальным 7-Zip 26.06 не поддерживается и отклоняется с русским сообщением.
 ///
 /// Все подпроцессы — через [ProcessRunner]; пароль никогда не логируется и
 /// вычищается из сообщений об ошибках. Пути записей архивов проверяются на
@@ -31,7 +34,10 @@ class SevenZipEngine implements ArchiveEngine {
   final ProcessRunner runner;
   final Duration timeout;
 
-  String get executable => paths.executablePath('7za.exe');
+  String get executable => paths.executablePath('7z.exe');
+
+  /// Библиотека кодеков/форматов, без которой `7z.exe` не работает.
+  String get library => paths.executablePath('7z.dll');
 
   @override
   String get id => '7zip';
@@ -43,7 +49,10 @@ class SevenZipEngine implements ArchiveEngine {
   EngineKind get kind => EngineKind.archive;
 
   @override
-  bool get isInstalled => Platform.isWindows && File(executable).existsSync();
+  bool get isInstalled =>
+      Platform.isWindows &&
+      File(executable).existsSync() &&
+      File(library).existsSync();
 
   @override
   Future<void> dispose() async {
@@ -59,13 +68,8 @@ class SevenZipEngine implements ArchiveEngine {
     if (!File(executable).existsSync()) {
       throw EngineNotFoundException(id, path: executable);
     }
-  }
-
-  void _rejectUnsupportedExtension(File archive) {
-    if (isZstdArchivePath(archive.path)) {
-      throw const ArchiveException(
-        'Формат ZSTD не поддерживается сборкой 7-Zip 9.20 (7za i не содержит zstd).',
-      );
+    if (!File(library).existsSync()) {
+      throw EngineNotFoundException(id, path: library);
     }
   }
 
@@ -80,10 +84,16 @@ class SevenZipEngine implements ArchiveEngine {
       );
     }
     final file = File(executable);
-    if (!file.existsSync()) {
+    final missing = <String>[
+      if (!file.existsSync()) '7z.exe',
+      if (!File(library).existsSync()) '7z.dll',
+    ];
+    if (missing.isNotEmpty) {
       return EngineHealth.unavailable(
         id,
-        message: 'Бинарник 7za.exe не найден в ${paths.enginesDir.path}',
+        message:
+            'Не найдены бинарники: ${missing.join(', ')} '
+            '(${paths.enginesDir.path}; scripts/fetch_engines.ps1)',
         path: file.path,
       );
     }
@@ -111,7 +121,10 @@ class SevenZipEngine implements ArchiveEngine {
         version: match?.group(1) ?? 'unknown',
         path: file.path,
         message: 'готов',
-        details: const <String, Object?>{'executable': '7za.exe'},
+        details: const <String, Object?>{
+          'executable': '7z.exe',
+          'library': '7z.dll',
+        },
       );
     } on AppException catch (error) {
       return EngineHealth.unavailable(
@@ -151,7 +164,10 @@ class SevenZipEngine implements ArchiveEngine {
   }
 
   bool _looksLikeCorruption(String lower) {
-    return lower.contains('can not open file as archive') ||
+    return lower.contains('cannot open the file as') ||
+        lower.contains("can't open as archive") ||
+        lower.contains('can not open file as archive') ||
+        lower.contains('unexpected end of archive') ||
         lower.contains('unexpected end of data') ||
         lower.contains('data error') ||
         lower.contains('crc failed') ||
@@ -226,7 +242,6 @@ class SevenZipEngine implements ArchiveEngine {
     if (!await archive.exists()) {
       throw ArchiveException('Архив не найден: ${archive.path}');
     }
-    _rejectUnsupportedExtension(archive);
     final result = await _run(
       buildSevenZipListArgs(archive, password: password),
       action: 'чтение списка',
@@ -311,18 +326,17 @@ class SevenZipEngine implements ArchiveEngine {
     _ensureAvailable();
     cancel?.throwIfCancelled();
     options.validate();
-    if (isZstdArchivePath(archive.path)) {
-      throw const ArchiveException(
-        'Формат ZSTD не поддерживается сборкой 7-Zip 9.20 (7za i не содержит zstd).',
-      );
-    }
     final targetFormat = archiveFormatFromPath(archive.path);
     if (targetFormat == null) {
       throw ArchiveException(
         'Не удалось определить формат архива по расширению файла '
         '«${p.basename(archive.path)}» (поддерживаются .zip, .7z, .tar, .gz/.tgz, '
-        '.bz2/.tbz2, .xz/.txz).',
+        '.bz2/.tbz2, .xz/.txz, .rar, .zst/.zstd/.tzst; создание .rar и .zst '
+        'недоступно).',
       );
+    }
+    if (!targetFormat.supportsCreate) {
+      throw ArchiveException(archiveReadOnlyCreateMessage(targetFormat));
     }
     if (targetFormat != options.format) {
       throw ArchiveException(
@@ -447,7 +461,6 @@ class SevenZipEngine implements ArchiveEngine {
     if (!await archive.exists()) {
       throw ArchiveException('Архив не найден: ${archive.path}');
     }
-    _rejectUnsupportedExtension(archive);
     final listing = await listArchive(
       archive,
       password: password,
@@ -568,7 +581,6 @@ class SevenZipEngine implements ArchiveEngine {
     if (!await archive.exists()) {
       throw ArchiveException('Архив не найден: ${archive.path}');
     }
-    _rejectUnsupportedExtension(archive);
     final result = await runner.run(
       ProcessRequest(
         executable: executable,
@@ -696,7 +708,7 @@ class SevenZipEngine implements ArchiveEngine {
           if (format == null) {
             throw ArchiveException(
               'Неизвестный формат архива «$rawFormat» '
-              '(поддерживаются zip, 7z, tar, gzip, bzip2, xz).',
+              '(поддерживаются zip, 7z, tar, gzip, bzip2, xz, rar, zstd).',
             );
           }
         }

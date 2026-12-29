@@ -49,8 +49,10 @@ import java.util.concurrent.RejectedExecutionException
  *    `onOpenScanner` при запуске сканера из плитки/внешнего Intent;
  *  - `com.thodstein.omniforge/external` — внешние пользовательские Intent Actions
  *    (`RUN_PIPELINE`, `CONVERT`, `OCR` и легаси-aliases `com.omniforge.action.*`) и
- *    Deep Link `omniforge://pipeline/...`: события `onIntent` (JSON-строка) и
- *    очередь `takePending`/`ping`; копирование входов идёт вне главного потока;
+ *    Deep Link `omniforge://pipeline/...`: события `onIntent` (JSON-строка),
+ *    очередь `takePending`/`ping` и возврат результата `completeExternalAction`
+ *    (через трамплин [ExternalActionActivity] и [ExternalRequestBridge]);
+ *    копирование входов идёт вне главного потока;
  *  - `com.thodstein.omniforge/provider` — нативная сторона read-only
  *    ContentProvider (`ProviderBridge`): метод `query` вызывается в Dart-обёртке
  *    `AndroidContentProviderBridge`.
@@ -595,7 +597,47 @@ class MainActivity : FlutterFragmentActivity() {
                 pendingExternalIntents.clear()
                 result.success(items)
             }
+            "completeExternalAction" -> {
+                externalDartReady = true
+                val completion = parseExternalCompletion(call)
+                if (completion == null) {
+                    result.error(
+                        "BAD_ARGS",
+                        "Ожидается объект {requestId, ok, text?, metaJson?, outputPath?, error?}",
+                        null,
+                    )
+                } else {
+                    result.success(ExternalRequestBridge.complete(completion))
+                }
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    private fun parseExternalCompletion(call: MethodCall): ExternalRequestCompletion? {
+        val args = call.arguments as? Map<*, *> ?: return null
+        val requestId = (args["requestId"] as? String)?.trim().orEmpty()
+        if (requestId.isEmpty() || requestId.length > 64) return null
+        if (requestId.any { it.code < 0x20 || it.code == 0x7F }) return null
+        val ok = args["ok"] as? Boolean ?: return null
+
+        fun optionalString(key: String): String? =
+            when (val value = args[key]) {
+                null -> null
+                is String -> value
+                else -> throw IllegalArgumentException("Поле $key должно быть строкой")
+            }
+        return try {
+            ExternalRequestCompletion(
+                requestId = requestId,
+                ok = ok,
+                text = optionalString("text"),
+                metaJson = optionalString("metaJson"),
+                outputPath = optionalString("outputPath"),
+                error = optionalString("error"),
+            )
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 
@@ -620,13 +662,6 @@ class MainActivity : FlutterFragmentActivity() {
             if (!ExternalIntentParser.isHandledAction(action) && !deepLink) return
             val extras = readIntentExtras(intent)
             val streamValues = readStreamValues(extras)
-            if (extras.containsKey(ExternalIntentParser.EXTRA_RETURN_TEXT)) {
-                Log.i(
-                    TAG,
-                    "Внешний Intent запросил extra_return_text: ActivityResult не используется, " +
-                        "результат OCR доступен через очередь задач",
-                )
-            }
             try {
                 intent.action = null
                 intent.replaceExtras(null)

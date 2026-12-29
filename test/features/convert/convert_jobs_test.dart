@@ -468,7 +468,13 @@ void main() {
         });
         final htmlPath = jobOutputs(toHtml).single;
         expect(p.basename(htmlPath), 'html.html');
-        expect((await File(htmlPath).readAsString()).trim(), htmlBody);
+        final builtHtml = await File(htmlPath).readAsString();
+        expect(builtHtml, contains('<!DOCTYPE html>'));
+        expect(builtHtml, contains('Привет'));
+        expect(builtHtml, contains('<strong>'));
+        expect(builtHtml, contains('мир'));
+        expect(builtHtml, contains('Отчёт'));
+        expect(builtHtml, isNot(contains('<script')));
 
         final toTxtFromHtml = await h.runJob('convert.file', <String, Object?>{
           'source': htmlSource.path,

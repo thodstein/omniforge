@@ -130,7 +130,7 @@ void main() {
       expect(PandocEngine.resolveReader('txt'), 'markdown');
       expect(PandocEngine.resolveReader('unknown'), isNull);
 
-      expect(PandocEngine.resolveWriter('md'), 'markdown');
+      expect(PandocEngine.resolveWriter('md'), 'gfm');
       expect(PandocEngine.resolveWriter('htm'), 'html');
       expect(PandocEngine.resolveWriter('txt'), 'plain');
       expect(PandocEngine.resolveWriter('plain'), 'plain');
@@ -426,7 +426,7 @@ void main() {
       expect(tempRoot.listSync(), isEmpty);
     });
 
-    test('алиас txt→md: -f markdown, -t markdown, без standalone', () async {
+    test('алиас txt→md: -f markdown, -t gfm, без standalone', () async {
       writeFakePandoc();
       final txtSource = File(p.join(sandbox.path, 'plain.txt'))
         ..writeAsStringSync('text');
@@ -441,7 +441,7 @@ void main() {
         '-f',
         'markdown',
         '-t',
-        'markdown',
+        'gfm',
         '-o',
       ]);
       expect(args[6], endsWith('output.md'));

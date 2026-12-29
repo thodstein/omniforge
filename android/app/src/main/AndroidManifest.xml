@@ -69,17 +69,6 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="*/*"/>
             </intent-filter>
-            <!-- Внешние приложения: запуск пайплайна, конвертация и OCR (явные action с extras). -->
-            <intent-filter>
-                <action android:name="com.thodstein.omniforge.action.RUN_PIPELINE"/>
-                <action android:name="com.thodstein.omniforge.action.CONVERT"/>
-                <action android:name="com.thodstein.omniforge.action.OCR"/>
-                <!-- Легаси-aliases из INTEGRATION_API §2.3. -->
-                <action android:name="com.omniforge.action.RUN_PIPELINE"/>
-                <action android:name="com.omniforge.action.CONVERT"/>
-                <action android:name="com.omniforge.action.OCR"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-            </intent-filter>
             <!-- Запуск мобильного сканера документов из внешних приложений. -->
             <intent-filter>
                 <action android:name="com.thodstein.omniforge.action.SCAN_DOCUMENT"/>
@@ -110,6 +99,30 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation"/>
                 <data android:mimeType="text/*"/>
                 <data android:mimeType="image/*"/>
+            </intent-filter>
+        </activity>
+
+        <!-- Прозрачный трамплин внешних действий (RUN_PIPELINE/CONVERT/OCR):
+             MainActivity singleTask не может надёжно быть целью startActivityForResult,
+             поэтому трамплин принимает intent, передаёт его в MainActivity и при запуске
+             за результатом возвращает ActivityResult (extra_extracted_text, extra_meta_json,
+             EXTRA_STREAM). -->
+        <activity
+            android:name=".ExternalActionActivity"
+            android:exported="true"
+            android:launchMode="standard"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
+            <intent-filter>
+                <action android:name="com.thodstein.omniforge.action.RUN_PIPELINE"/>
+                <action android:name="com.thodstein.omniforge.action.CONVERT"/>
+                <action android:name="com.thodstein.omniforge.action.OCR"/>
+                <!-- Легаси-aliases из INTEGRATION_API §2.3. -->
+                <action android:name="com.omniforge.action.RUN_PIPELINE"/>
+                <action android:name="com.omniforge.action.CONVERT"/>
+                <action android:name="com.omniforge.action.OCR"/>
+                <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
 

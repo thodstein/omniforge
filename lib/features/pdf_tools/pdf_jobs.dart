@@ -13,7 +13,6 @@ import '../../core/error/app_exception.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
-import '../../core/pdf/image_diff.dart';
 import '../../core/pdf/pdf_extraction.dart';
 import '../../core/pdf/pdf_overlay_builder.dart';
 import '../../core/pdf/pdf_print_layout.dart';
@@ -1996,7 +1995,13 @@ Future<JobOutcome> _diff(JobRunContext context, PdfEngine engine) async {
       password: passwordB,
       cancel: context.cancel,
     );
-    final diff = TextDiff.compare(textA, textB, mode: textMode);
+    final diff = await OffloadTasks.textDiff(
+      context.offload,
+      before: textA,
+      after: textB,
+      mode: textMode,
+      cancel: context.cancel,
+    );
     final report = diff.toReport(
       labelA: p.basename(fileA.path),
       labelB: p.basename(fileB.path),
@@ -2093,7 +2098,17 @@ Future<JobOutcome> _diff(JobRunContext context, PdfEngine engine) async {
         await _writeBlankPng(pngB, geoA[page], dpi);
       }
       final diffPng = File(p.join(work.path, 'diff_$page.png'));
-      final result = await ImageDiff.compareFrames(pngA, pngB, diffPng);
+      final beforeBytes = await pngA.readAsBytes();
+      final afterBytes = await pngB.readAsBytes();
+      context.cancel.throwIfCancelled();
+      final result = await OffloadTasks.imageDiff(
+        context.offload,
+        beforePng: beforeBytes,
+        afterPng: afterBytes,
+        cancel: context.cancel,
+      );
+      await diffPng.parent.create(recursive: true);
+      await diffPng.writeAsBytes(result.pngBytes, flush: true);
       removedTotal += result.removedPixels;
       addedTotal += result.addedPixels;
       totalPixels += result.totalPixels;
@@ -2208,7 +2223,8 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
           );
         }
         sheets.addAll(
-          PdfPrintLayout.composeNUp(
+          await OffloadTasks.printLayoutNUp(
+            context.offload,
             pagePngs: chunkPngs,
             perSheet: perSheet,
             landscape: landscape,
@@ -2216,6 +2232,7 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
             gap: gap,
             margin: margin,
             borders: borders,
+            cancel: context.cancel,
           ),
         );
         context.progress(
@@ -2272,11 +2289,11 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
         );
       }
       context.progress(0.65, stage: 'Спуск полос буклета');
-      final sides = PdfPrintLayout.composeBooklet(
-        pageCount: pageCount,
-        pageByOrder: (index) =>
-            index >= 0 && index < pagePngs.length ? pagePngs[index] : null,
+      final sides = await OffloadTasks.printLayoutBooklet(
+        context.offload,
+        pagePngs: pagePngs,
         dpi: dpi,
+        cancel: context.cancel,
       );
       return _commitPrintSheets(
         context,
@@ -2844,7 +2861,11 @@ Future<JobOutcome> _extractPdf(
       cancel: context.cancel,
     );
     context.cancel.throwIfCancelled();
-    final tables = PdfTableExtractor.extract(structured);
+    final tables = await OffloadTasks.pdfTables(
+      context.offload,
+      structured: structured,
+      cancel: context.cancel,
+    );
     if (tables.hasTables) {
       final staged = _stageFile(context, 'tables.csv');
       await staged.writeAsBytes(tables.toCsvBytes(), flush: true);

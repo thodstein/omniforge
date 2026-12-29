@@ -220,4 +220,152 @@ void main() {
       expect(looksLikePdf(noList), isTrue);
     },
   );
+
+  test(
+    'EmailHtmlBuilder: шапка, тело, вложения и вложенные письма без дублей',
+    () {
+      final deep = const EmailMessage(
+        subject: 'Глубокое письмо',
+        from: EmailAddress(email: 'deep@example.ru'),
+        to: <EmailAddress>[EmailAddress(email: 'to-deep@example.ru')],
+        textBody: 'Глубокий текст',
+      );
+      final inner = EmailMessage(
+        subject: 'Вложенное <письмо>',
+        from: const EmailAddress(name: 'Внутренний', email: 'inner@example.ru'),
+        to: const <EmailAddress>[EmailAddress(email: 'to@example.ru')],
+        date: DateTime.utc(2026, 12, 28, 9, 30),
+        textBody: 'Текст вложенного письма',
+        attachments: <EmailAttachment>[
+          EmailAttachment(
+            filename: 'inner.pdf',
+            contentType: 'application/pdf',
+            bytes: Uint8List(10),
+            size: 10,
+          ),
+        ],
+        embeddedMessages: <EmailMessage>[deep],
+      );
+      final outer = EmailMessage(
+        subject: 'Внешнее <script>',
+        from: const EmailAddress(name: 'Внешний', email: 'outer@example.ru'),
+        to: const <EmailAddress>[EmailAddress(email: 'dest@example.ru')],
+        textBody: 'Внешний текст <b>',
+        attachments: <EmailAttachment>[
+          EmailAttachment(
+            filename: 'file.txt',
+            contentType: 'text/plain',
+            bytes: Uint8List(3),
+            size: 3,
+          ),
+          EmailAttachment(
+            filename: 'inner.eml',
+            contentType: 'message/rfc822',
+            bytes: Uint8List(20),
+            size: 20,
+            isEmbeddedMessage: true,
+          ),
+        ],
+        embeddedMessages: <EmailMessage>[inner],
+      );
+
+      final html = EmailHtmlBuilder.build(outer);
+      expect(html, startsWith('<!DOCTYPE html>'));
+      expect(html, contains('<h1>Внешнее &lt;script&gt;</h1>'));
+      expect(html, contains('Внешний текст &lt;b&gt;'));
+      expect(html, contains('Вложения (1)'));
+      expect(html, contains('file.txt'));
+      expect(html, isNot(contains('inner.eml')));
+      expect(html, contains('Вложенное письмо: Вложенное &lt;письмо&gt;'));
+      expect(html, contains('Текст вложенного письма'));
+      expect(html, contains('inner.pdf'));
+      expect(html, contains('Вложенное письмо: Глубокое письмо'));
+      expect(html, contains('Глубокий текст'));
+      expect(RegExp('Вложенное письмо:').allMatches(html).length, 2);
+      expect(RegExp(r'Вложения \(1\)').allMatches(html).length, 2);
+
+      final sanitized = EmailHtmlBuilder.build(
+        const EmailMessage(
+          subject: 'HTML',
+          htmlBody:
+              '<p>Привет <b>жирный</b>'
+              '<script>alert(1)</script></p>',
+        ),
+      );
+      expect(sanitized, contains('Привет'));
+      expect(sanitized, contains('<strong>'));
+      expect(sanitized, contains('жирный</strong>'));
+      expect(sanitized, isNot(contains('alert')));
+      expect(sanitized, isNot(contains('<script')));
+    },
+  );
+
+  test('EmailHtmlBuilder: лимит отображаемых вложенных писем', () {
+    final many = EmailMessage(
+      subject: 'Лимит',
+      embeddedMessages: <EmailMessage>[
+        for (var i = 0; i < 25; i++)
+          EmailMessage(subject: 'Письмо $i', textBody: 'Текст $i'),
+      ],
+    );
+    final html = EmailHtmlBuilder.build(many);
+    expect(html, contains('Часть вложенных писем не показана'));
+    expect(RegExp('Вложенное письмо:').allMatches(html).length, 20);
+  });
+
+  test(
+    'PDF: вложенные письма рендерятся рекурсивно и добавляют страницы',
+    () async {
+      final longBody = List<String>.generate(
+        120,
+        (i) => 'Строка вложенного письма ${i + 1}: проверка вёрстки.',
+      ).join('\n');
+      final inner = EmailMessage(
+        subject: 'Вложенное письмо',
+        from: const EmailAddress(name: 'Внутренний', email: 'inner@example.ru'),
+        to: const <EmailAddress>[EmailAddress(email: 'to@example.ru')],
+        date: DateTime.utc(2026, 12, 28, 9, 30),
+        textBody: longBody,
+        attachments: <EmailAttachment>[
+          EmailAttachment(
+            filename: 'inner.pdf',
+            contentType: 'application/pdf',
+            bytes: Uint8List(12),
+            size: 12,
+          ),
+        ],
+      );
+      final outer = EmailMessage(
+        subject: 'Внешнее письмо',
+        from: const EmailAddress(email: 'outer@example.ru'),
+        to: const <EmailAddress>[EmailAddress(email: 'dest@example.ru')],
+        textBody: 'Короткий внешний текст',
+        attachments: <EmailAttachment>[
+          EmailAttachment(
+            filename: 'inner.eml',
+            contentType: 'message/rfc822',
+            bytes: Uint8List(10),
+            size: 10,
+            isEmbeddedMessage: true,
+          ),
+        ],
+        embeddedMessages: <EmailMessage>[inner],
+      );
+      final outerOnly = EmailMessage(
+        subject: outer.subject,
+        from: outer.from,
+        to: outer.to,
+        textBody: outer.textBody,
+        attachments: outer.attachments,
+      );
+      final pdfWithoutEmbedded = await buildEmailPdf(outerOnly);
+      expect(pdfPageCount(pdfWithoutEmbedded), 1);
+
+      final pdf = await buildEmailPdf(outer);
+      expect(looksLikePdf(pdf), isTrue);
+      expect(pdfPageCount(pdf), greaterThan(1));
+      expect(pdfPageCount(pdf), greaterThan(pdfPageCount(pdfWithoutEmbedded)));
+      expect(pdf.length, greaterThan(5000));
+    },
+  );
 }

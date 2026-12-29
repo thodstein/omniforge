@@ -118,6 +118,10 @@ class _EmailPdfRenderer {
   final List<PdfPage> _pages = <PdfPage>[];
   late PdfGraphics _graphics;
   double _cursorY = _marginTop;
+  int _embeddedRendered = 0;
+  bool _embeddedTruncated = false;
+
+  static const int _maxRenderedEmbeddedMessages = 20;
 
   double get _pageWidth => _format.width;
   double get _pageHeight => _format.height;
@@ -134,10 +138,31 @@ class _EmailPdfRenderer {
   void render() {
     _startPage();
     _renderTitle();
-    _renderHeaderRows();
-    _renderBody();
-    if (includeAttachmentsList && message.attachments.isNotEmpty) {
-      _renderAttachments();
+    _renderHeaderRows(message);
+    _renderBody(message);
+    if (includeAttachmentsList) {
+      _renderAttachments(message.displayAttachments, heading: 'Вложения');
+    }
+    _renderEmbeddedMessages(message, depth: 0);
+    if (_embeddedTruncated) {
+      _renderBlock(
+        const EmailHtmlBlock(
+          kind: EmailHtmlBlockKind.paragraph,
+          runs: <EmailHtmlRun>[
+            EmailHtmlRun(
+              'Часть вложенных писем не показана '
+              '(превышен лимит вложенности).',
+            ),
+          ],
+        ),
+        fontSize: 9,
+        lineHeight: 12.5,
+        boldAll: false,
+        collapseSpaces: true,
+        color: _mutedColor,
+        spaceBefore: 6,
+        spaceAfter: 0,
+      );
     }
     _drawFooters();
   }
@@ -173,23 +198,23 @@ class _EmailPdfRenderer {
     );
   }
 
-  void _renderHeaderRows() {
+  void _renderHeaderRows(EmailMessage target) {
     final rows = <({String label, String value})>[];
-    final from = message.from?.display ?? '';
+    final from = target.from?.display ?? '';
     rows.add((label: 'От', value: from.trim().isEmpty ? '—' : from));
-    final to = message.to.map((a) => a.display).join(', ');
+    final to = target.to.map((a) => a.display).join(', ');
     rows.add((label: 'Кому', value: to.trim().isEmpty ? '—' : to));
-    final cc = message.cc.map((a) => a.display).join(', ');
+    final cc = target.cc.map((a) => a.display).join(', ');
     if (cc.trim().isNotEmpty) rows.add((label: 'Копия', value: cc));
-    final bcc = message.bcc.map((a) => a.display).join(', ');
+    final bcc = target.bcc.map((a) => a.display).join(', ');
     if (bcc.trim().isNotEmpty) {
       rows.add((label: 'Скрытая копия', value: bcc));
     }
-    final replyTo = message.replyTo.map((a) => a.display).join(', ');
+    final replyTo = target.replyTo.map((a) => a.display).join(', ');
     if (replyTo.trim().isNotEmpty) {
       rows.add((label: 'Ответить', value: replyTo));
     }
-    final dateText = _formatDate(message.date, message.dateRaw);
+    final dateText = _formatDate(target.date, target.dateRaw);
     rows.add((label: 'Дата', value: dateText ?? '—'));
 
     for (final row in rows) {
@@ -242,8 +267,8 @@ class _EmailPdfRenderer {
     _cursorY += 1.5;
   }
 
-  void _renderBody() {
-    final html = message.htmlBody?.trim();
+  void _renderBody(EmailMessage target) {
+    final html = target.htmlBody?.trim();
     List<EmailHtmlBlock>? htmlBlocks;
     if (html != null && html.isNotEmpty) {
       final parsed = EmailHtmlParser.parse(html);
@@ -304,7 +329,7 @@ class _EmailPdfRenderer {
       }
       return;
     }
-    final rawText = message.textBody;
+    final rawText = target.textBody;
     final plain = rawText == null
         ? ''
         : rawText
@@ -341,7 +366,11 @@ class _EmailPdfRenderer {
     );
   }
 
-  void _renderAttachments() {
+  void _renderAttachments(
+    List<EmailAttachment> attachments, {
+    required String heading,
+  }) {
+    if (attachments.isEmpty) return;
     _ensureSpace(30);
     _cursorY += 10;
     _drawHorizontalLine(_cursorY);
@@ -350,9 +379,7 @@ class _EmailPdfRenderer {
       EmailHtmlBlock(
         kind: EmailHtmlBlockKind.heading,
         headingLevel: 3,
-        runs: <EmailHtmlRun>[
-          EmailHtmlRun('Вложения (${message.attachments.length})'),
-        ],
+        runs: <EmailHtmlRun>[EmailHtmlRun('$heading (${attachments.length})')],
       ),
       fontSize: 11,
       lineHeight: 15,
@@ -361,7 +388,7 @@ class _EmailPdfRenderer {
       spaceBefore: 0,
       spaceAfter: 4,
     );
-    for (final attachment in message.attachments) {
+    for (final attachment in attachments) {
       final suffix = StringBuffer();
       suffix.write(' — ${_formatSize(attachment.size)}');
       if (attachment.isInline) suffix.write(', встроено');
@@ -381,6 +408,45 @@ class _EmailPdfRenderer {
         spaceBefore: 0,
         spaceAfter: 1.5,
       );
+    }
+  }
+
+  void _renderEmbeddedMessages(EmailMessage parent, {required int depth}) {
+    if (parent.embeddedMessages.isEmpty) return;
+    for (final embedded in parent.embeddedMessages) {
+      final childDepth = depth + 1;
+      if (childDepth > maxEmbeddedMessageDepth ||
+          _embeddedRendered >= _maxRenderedEmbeddedMessages) {
+        _embeddedTruncated = true;
+        continue;
+      }
+      _embeddedRendered++;
+      _ensureSpace(60);
+      _cursorY += 12;
+      _drawHorizontalLine(_cursorY);
+      _cursorY += 10;
+      final subject = embedded.subject.trim();
+      final heading =
+          'Вложенное письмо: ${subject.isEmpty ? 'без темы' : subject}';
+      _renderBlock(
+        EmailHtmlBlock(
+          kind: EmailHtmlBlockKind.heading,
+          headingLevel: 2,
+          runs: <EmailHtmlRun>[EmailHtmlRun(heading)],
+        ),
+        fontSize: 12,
+        lineHeight: 16,
+        boldAll: true,
+        collapseSpaces: true,
+        spaceBefore: 0,
+        spaceAfter: 6,
+      );
+      _renderHeaderRows(embedded);
+      _renderBody(embedded);
+      if (includeAttachmentsList) {
+        _renderAttachments(embedded.displayAttachments, heading: 'Вложения');
+      }
+      _renderEmbeddedMessages(embedded, depth: childDepth);
     }
   }
 

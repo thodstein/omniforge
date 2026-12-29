@@ -1,7 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:omniforge/core/error/app_exception.dart';
@@ -124,6 +125,192 @@ void main() {
         service.listAttachments(missing),
         throwsA(isA<EngineException>()),
       );
+    });
+  });
+
+  group('PdfExtractionService (Android, мок MethodChannel)', () {
+    const channel = MethodChannel(PdfExtractionService.androidChannelName);
+    late Directory sandbox;
+    late List<MethodCall> calls;
+    late Future<Object?> Function(MethodCall call) responder;
+    late PdfExtractionService service;
+    late File source;
+    late Directory workDir;
+
+    PdfExtractionService buildService({Duration? timeout}) {
+      final engines = Directory(p.join(sandbox.path, 'engines'))
+        ..createSync(recursive: true);
+      final models = Directory(p.join(sandbox.path, 'models'))
+        ..createSync(recursive: true);
+      return PdfExtractionService(
+        paths: SidecarPaths(enginesDir: engines, modelsDir: models),
+        channel: channel,
+        isAndroidOverride: true,
+        timeout: timeout ?? const Duration(seconds: 5),
+        maxAttachmentBytes: 8,
+      );
+    }
+
+    setUp(() async {
+      sandbox = await Directory.systemTemp.createTemp('omniforge_pdf_android_');
+      calls = <MethodCall>[];
+      responder = (MethodCall call) async => null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            calls.add(call);
+            return responder(call);
+          });
+      service = buildService();
+      source = File(p.join(sandbox.path, 'doc.pdf'));
+      await source.writeAsBytes(utf8.encode('%PDF-1.7'), flush: true);
+      workDir = Directory(p.join(sandbox.path, 'work'));
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await sandbox.exists()) await sandbox.delete(recursive: true);
+    });
+
+    test('доступность true и пустые причины', () {
+      expect(service.imagesAvailable, isTrue);
+      expect(service.attachmentsAvailable, isTrue);
+      expect(service.imagesUnavailableReason, isEmpty);
+      expect(service.attachmentsUnavailableReason, isEmpty);
+    });
+
+    test('extractImages: канал, фильтрация имён и сортировка', () async {
+      responder = (MethodCall call) async {
+        expect(call.method, 'extractImages');
+        final args = (call.arguments as Map).cast<String, Object?>();
+        expect(args['path'], source.absolute.path);
+        expect(args['password'], 'secret');
+        expect(args['token'], isA<String>());
+        final outDir = Directory(args['outDir']! as String);
+        expect(p.isWithin(workDir.path, outDir.path), isTrue);
+        await File(p.join(outDir.path, 'image-0002.png'))
+            .writeAsBytes(<int>[1, 2], flush: true);
+        await File(p.join(outDir.path, 'image-0001.jpg'))
+            .writeAsBytes(<int>[3], flush: true);
+        await File(p.join(outDir.path, 'empty.png'))
+            .writeAsBytes(<int>[], flush: true);
+        return <String>[
+          'image-0002.png',
+          'image-0001.jpg',
+          'empty.png',
+          '../evil.png',
+        ];
+      };
+      final images = await service.extractImages(
+        source,
+        workDir: workDir,
+        password: 'secret',
+      );
+      expect(images.map((image) => image.sourceName), <String>[
+        'image-0001.jpg',
+        'image-0002.png',
+      ]);
+      expect(images.first.extension, '.jpg');
+      expect(images.last.extension, '.png');
+      expect(images.last.file.lengthSync(), 2);
+    });
+
+    test('listAttachments и extractAttachment через канал', () async {
+      responder = (MethodCall call) async {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        switch (call.method) {
+          case 'listAttachments':
+            expect(args['path'], source.absolute.path);
+            return <String>[
+              'report 2026.bin',
+              ' отчёт.pdf ',
+              '',
+              'report 2026.bin',
+            ];
+          case 'extractAttachment':
+            expect(args['key'], 'report 2026.bin');
+            expect(args['maxAttachmentBytes'], 8);
+            final target = File(args['target']! as String);
+            await target.writeAsBytes(<int>[1, 2, 3], flush: true);
+            return 3;
+          default:
+            throw StateError('Неожиданный метод ${call.method}');
+        }
+      };
+      final entries = await service.listAttachments(source);
+      expect(entries.map((entry) => entry.key), <String>[
+        'report 2026.bin',
+        'отчёт.pdf',
+      ]);
+      final target = File(p.join(sandbox.path, 'out', 'a.bin'));
+      final size = await service.extractAttachment(
+        source,
+        'report 2026.bin',
+        target,
+      );
+      expect(size, 3);
+      expect(await target.readAsBytes(), <int>[1, 2, 3]);
+
+      // Перезапись исходника запрещена.
+      await expectLater(
+        service.extractAttachment(source, 'report 2026.bin', source),
+        throwsA(isA<EngineException>()),
+      );
+
+      // Ошибка канала → EngineException и удаление частичного файла.
+      responder = (MethodCall call) async {
+        if (call.method == 'extractAttachment') {
+          final target = File(((call.arguments as Map)['target']) as String);
+          await target.writeAsBytes(<int>[9], flush: true);
+          throw PlatformException(
+            code: 'ENGINE_ERROR',
+            message: 'Вложение «k» превышает лимит 8 байт',
+          );
+        }
+        return <String>[];
+      };
+      final bad = File(p.join(sandbox.path, 'out', 'bad.bin'));
+      await expectLater(
+        service.extractAttachment(source, 'k', bad),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('превышает лимит'),
+          ),
+        ),
+      );
+      expect(bad.existsSync(), isFalse);
+
+      responder = (MethodCall call) async {
+        throw PlatformException(code: 'CANCELLED', message: 'Отменено');
+      };
+      await expectLater(
+        service.extractAttachment(source, 'k', bad),
+        throwsA(isA<CancelledException>()),
+      );
+      expect(bad.existsSync(), isFalse);
+    });
+
+    test('таймаут Android-вызова → cancel и EngineException', () async {
+      final gate = Completer<Object?>();
+      responder = (MethodCall call) async {
+        if (call.method == 'cancel') return null;
+        return gate.future;
+      };
+      final fast = buildService(timeout: const Duration(milliseconds: 50));
+      await expectLater(
+        fast.listAttachments(source),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.message,
+            'message',
+            contains('таймаут'),
+          ),
+        ),
+      );
+      expect(calls.any((call) => call.method == 'cancel'), isTrue);
+      gate.complete(null);
     });
   });
 

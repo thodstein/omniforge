@@ -138,9 +138,12 @@ void main() {
         'ghfile.geekertao.top',
         // XML-неймспейсы и схемы (не сетевые запросы).
         'omniforge.local',
+        'purl.org',
         'schemas.openxmlformats.org',
         'www.aiim.org',
         'www.color.org',
+        'www.gribuser.ru',
+        'www.idpf.org',
         'www.w3.org',
       };
       final urlPattern = RegExp(r'https?://([A-Za-z0-9._<>-]+)');

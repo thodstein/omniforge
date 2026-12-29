@@ -24,6 +24,10 @@ class EmailAddress {
   String toString() => display;
 }
 
+/// Максимальная глубина рекурсивного разбора вложенных писем
+/// (MSG `AttachMethod=5` и EML `message/rfc822`).
+const int maxEmbeddedMessageDepth = 5;
+
 /// Вложение письма (обычное или встроенное/related с Content-ID).
 class EmailAttachment {
   const EmailAttachment({
@@ -34,6 +38,7 @@ class EmailAttachment {
     this.isInline = false,
     this.contentId,
     this.date,
+    this.isEmbeddedMessage = false,
   });
 
   final String filename;
@@ -44,9 +49,18 @@ class EmailAttachment {
   final String? contentId;
   final DateTime? date;
 
+  /// `true`, если вложение — сырая копия вложенного письма
+  /// (`message/rfc822`), которое разобрано в [EmailMessage.embeddedMessages].
+  ///
+  /// Такие вложения сохраняются [EmailMessage.saveAttachments] (как `.eml`),
+  /// но не дублируются в списке вложений при рендере PDF/HTML: вложенное
+  /// письмо показывается отдельным блоком.
+  final bool isEmbeddedMessage;
+
   @override
   String toString() =>
-      'EmailAttachment($filename, $contentType, $size байт, inline: $isInline)';
+      'EmailAttachment($filename, $contentType, $size байт, inline: $isInline'
+      '${isEmbeddedMessage ? ', embedded' : ''})';
 }
 
 /// Разобранное электронное письмо (EML или MSG).
@@ -66,6 +80,8 @@ class EmailMessage {
     this.textBody,
     this.htmlBody,
     this.attachments = const <EmailAttachment>[],
+    this.embeddedMessages = const <EmailMessage>[],
+    this.bodyFromRtf = false,
     this.headers = const <String, List<String>>{},
   });
 
@@ -90,9 +106,24 @@ class EmailMessage {
   final String? htmlBody;
   final List<EmailAttachment> attachments;
 
+  /// Вложенные письма (MSG `AttachMethod=5`, EML `message/rfc822`),
+  /// разобранные рекурсивно с ограничением [maxEmbeddedMessageDepth].
+  final List<EmailMessage> embeddedMessages;
+
+  /// `true`, если [textBody] и/или [htmlBody] были заполнены из
+  /// RTF-тела MSG (`PR_RTF_COMPRESSED`, 0x1009), когда обычных тел не было.
+  final bool bodyFromRtf;
+
   /// Заголовки письма: ключ в нижнем регистре, значения развёрнуты и
   /// декодированы из encoded-words (RFC 2047).
   final Map<String, List<String>> headers;
+
+  /// Вложения для списка в PDF/HTML: без сырых копий вложенных писем
+  /// ([EmailAttachment.isEmbeddedMessage]), которые рендерятся отдельно.
+  List<EmailAttachment> get displayAttachments =>
+      List<EmailAttachment>.unmodifiable(
+        attachments.where((attachment) => !attachment.isEmbeddedMessage),
+      );
 
   /// Сохраняет все вложения в [outputDir] с безопасными уникальными именами.
   ///
@@ -101,6 +132,10 @@ class EmailMessage {
   /// Файлы записываются атомарно с точки зрения вызывающего кода: байты
   /// пишутся целиком через [File.writeAsBytes]; при наличии даты вложения
   /// выставляется `lastModified` (best-effort).
+  ///
+  /// Вложенные письма, разобранные из MSG (`AttachMethod=5`) и EML
+  /// (`message/rfc822`), присутствуют в [attachments] как `message/rfc822`
+  /// ([EmailAttachment.isEmbeddedMessage] = `true`) и сохраняются как `.eml`.
   Future<List<File>> saveAttachments(Directory outputDir) async {
     await outputDir.create(recursive: true);
     final root = p.normalize(outputDir.absolute.path);

@@ -4,4 +4,6 @@
     <cache-path name="updates" path="updates/" />
     <!-- Файлы, принятые из Share Intent. -->
     <cache-path name="shared_inbox" path="shared_inbox/" />
+    <!-- Результаты внешних действий (ActivityResult extra_return_text). -->
+    <cache-path name="result_inbox" path="result_inbox/" />
 </paths>

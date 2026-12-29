@@ -235,11 +235,11 @@ function Expand-ZipTo {
 }
 
 function Expand-SevenZip {
-    param([string]$SevenZaExe, [string]$ArchivePath, [string]$DestDir)
+    param([string]$SevenZipExe, [string]$ArchivePath, [string]$DestDir)
     if (Test-Path $DestDir) { Remove-Item -Path $DestDir -Recurse -Force }
     New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-    & $SevenZaExe x $ArchivePath ("-o" + $DestDir) -y | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7za.exe не смог распаковать $ArchivePath (exit $LASTEXITCODE)" }
+    & $SevenZipExe x $ArchivePath ("-o" + $DestDir) -y | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "7-Zip не смог распаковать $ArchivePath (exit $LASTEXITCODE)" }
 }
 
 function Find-FirstFile {
@@ -259,19 +259,33 @@ $script:Failures = @()
 $script:Warnings = @()
 
 # ==============================================================================
-# 1. 7-Zip Standalone CLI (7za.exe) — нужен также для распаковки .7z
+# 1. 7-Zip CLI (7z.exe + 7z.dll, 26.06) — нужен также для распаковки .7z
 # ==============================================================================
-Write-Step "1/12: 7-Zip Standalone CLI (7za.exe)"
-$sevenZaExe = Join-Path $EnginesDir "7za.exe"
-if ($Force -or (-not (Test-Path $sevenZaExe))) {
-    $sevenZipUrl = "https://www.7-zip.org/a/7za920.zip"
-    $sevenZipFile = Join-Path $TmpDir "7za920.zip"
+Write-Step "1/12: 7-Zip CLI (7z.exe + 7z.dll)"
+$sevenZipExe = Join-Path $EnginesDir "7z.exe"
+$sevenZipDll = Join-Path $EnginesDir "7z.dll"
+if ($Force -or (-not (Test-Path $sevenZipExe)) -or (-not (Test-Path $sevenZipDll))) {
+    $sevenZipUrl = "https://www.7-zip.org/a/7z2606-x64.exe"
+    $sevenZipFile = Join-Path $TmpDir "7z2606-x64.exe"
     Invoke-DownloadFile -Url $sevenZipUrl -OutFile $sevenZipFile
-    Test-OrUpdateSha256 -Key "7zip_cli" -FilePath $sevenZipFile -SourceUrl $sevenZipUrl -File "7za.exe"
-    Expand-ZipTo -ZipPath $sevenZipFile -DestDir (Join-Path $TmpDir "7za")
-    Copy-Item (Join-Path $TmpDir "7za\7za.exe") -Destination $sevenZaExe -Force
-    Write-Ok "7za.exe готов."
-} else { Write-Ok "7za.exe уже существует." }
+    Test-OrUpdateSha256 -Key "7zip_cli" -FilePath $sevenZipFile -SourceUrl $sevenZipUrl -File "7z.exe"
+    # Установщик 7-Zip 26.06 — самораспаковывающийся 7z-архив; распаковываем
+    # официальным минимальным standalone 7zr.exe (умеет только 7z).
+    $sevenZrUrl = "https://www.7-zip.org/a/7zr.exe"
+    $sevenZrFile = Join-Path $TmpDir "7zr.exe"
+    Invoke-DownloadFile -Url $sevenZrUrl -OutFile $sevenZrFile
+    Test-OrUpdateSha256 -Key "7zip_bootstrap" -FilePath $sevenZrFile -SourceUrl $sevenZrUrl -File "7zr.exe"
+    $sevenZipDir = Join-Path $TmpDir "7zip"
+    Expand-SevenZip -SevenZipExe $sevenZrFile -ArchivePath $sevenZipFile -DestDir $sevenZipDir
+    $foundSevenZipExe = Find-FirstFile -Dir $sevenZipDir -Filter "7z.exe"
+    $foundSevenZipDll = Find-FirstFile -Dir $sevenZipDir -Filter "7z.dll"
+    if (-not $foundSevenZipExe -or -not $foundSevenZipDll) {
+        throw "Не удалось обнаружить 7z.exe и 7z.dll в установщике 7-Zip."
+    }
+    Copy-Item $foundSevenZipExe.FullName -Destination $sevenZipExe -Force
+    Copy-Item $foundSevenZipDll.FullName -Destination $sevenZipDll -Force
+    Write-Ok "7z.exe и 7z.dll (7-Zip 26.06) установлены."
+} else { Write-Ok "7z.exe и 7z.dll уже существуют." }
 
 # ==============================================================================
 # 2. MuPDF (mutool.exe)
@@ -337,7 +351,7 @@ if ($Force -or (-not (Test-Path $ffmpegExe)) -or (-not (Test-Path $ffprobeExe)))
 } else { Write-Ok "FFmpeg/FFprobe уже установлены." }
 
 # ==============================================================================
-# 5. ImageMagick Portable (.7z → 7za.exe)
+# 5. ImageMagick Portable (.7z → 7z.exe)
 # ==============================================================================
 Write-Step "5/12: ImageMagick Portable (magick.exe)"
 $magickExe = Join-Path $EnginesDir "magick.exe"
@@ -347,7 +361,7 @@ if ($Force -or (-not (Test-Path $magickExe))) {
     Invoke-DownloadFile -Url $imUrl -OutFile $imArchive
     Test-OrUpdateSha256 -Key "imagemagick" -FilePath $imArchive -SourceUrl $imUrl -File "imagemagick.7z"
     $imDir = Join-Path $TmpDir "imagemagick"
-    Expand-SevenZip -SevenZaExe $sevenZaExe -ArchivePath $imArchive -DestDir $imDir
+    Expand-SevenZip -SevenZipExe $sevenZipExe -ArchivePath $imArchive -DestDir $imDir
     $imFound = Find-FirstFile -Dir $imDir -Filter "magick.exe"
     if ($imFound) {
         Copy-DirectoryContents -SourceDir $imFound.DirectoryName -DestDir $EnginesDir
@@ -418,7 +432,7 @@ if ($Force -or (-not (Test-Path $rapidOcrExe))) {
     Invoke-DownloadFile -Url $rapidUrl -OutFile $rapidArchive
     Test-OrUpdateSha256 -Key "rapidocr_json" -FilePath $rapidArchive -SourceUrl $rapidUrl -File "Umi-OCR_Rapid_v2.1.5.7z.exe"
     $rapidDir = Join-Path $TmpDir "rapidocr"
-    Expand-SevenZip -SevenZaExe $sevenZaExe -ArchivePath $rapidArchive -DestDir $rapidDir
+    Expand-SevenZip -SevenZipExe $sevenZipExe -ArchivePath $rapidArchive -DestDir $rapidDir
     $roFound = Find-FirstFile -Dir $rapidDir -Filter "RapidOCR-json.exe"
     if ($roFound) {
         $roHash = (Get-FileHash -Path $roFound.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -588,7 +602,7 @@ if (-not $SkipSmokeTest) {
     Write-Step "Выполнение контрольных smoke-тестов бинарников"
     $smokeResults = @()
     $tests = @(
-        @{ Name = "7-Zip CLI";   Path = $sevenZaExe;   Args = "i" },
+        @{ Name = "7-Zip CLI";   Path = $sevenZipExe;  Args = "i" },
         @{ Name = "MuPDF Tool";  Path = $mutoolExe;    Args = "-v" },
         @{ Name = "QPDF CLI";    Path = $qpdfExe;      Args = "--version" },
         @{ Name = "FFmpeg Core"; Path = $ffmpegExe;    Args = "-version" },

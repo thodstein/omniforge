@@ -49,26 +49,117 @@ void main() {
     final docxPdf = ConversionRegistry.routesFor('docx', 'pdf');
     expect(docxPdf.first.converterId, ConverterIds.libreOffice);
     expect(docxPdf.first.category, ConversionCategory.office);
+    final docxMdRoutes = ConversionRegistry.routesFor('docx', 'md');
+    expect(docxMdRoutes.first.converterId, ConverterIds.pandoc);
     expect(
-      ConversionRegistry.routesFor('docx', 'md').single.converterId,
-      ConverterIds.pandoc,
+      docxMdRoutes.map((route) => route.converterId),
+      containsAll(<String>[
+        ConverterIds.pandoc,
+        ConverterIds.markdown,
+        ConverterIds.libreOfficeMarkdown,
+      ]),
     );
     expect(
       ConversionRegistry.targetsFor('docx'),
       containsAll(<String>['pdf', 'md', 'docx'.replaceAll('docx', 'odt')]),
     );
     expect(ConversionRegistry.targetsFor('pptx'), contains('pdf'));
+    expect(ConversionRegistry.targetsFor('pptx'), contains('md'));
     expect(ConversionRegistry.targetsFor('xlsx'), contains('csv'));
     expect(ConversionRegistry.targetsFor('xlsx'), contains('pdf'));
-    // Pandoc не предлагает PDF.
-    expect(ConversionRegistry.routesFor('md', 'pdf'), isEmpty);
+    expect(ConversionRegistry.targetsFor('xlsx'), contains('md'));
+    // Из Markdown: чистый Dart даёт PDF без XeLaTeX, Pandoc PDF не предлагает.
+    final mdPdf = ConversionRegistry.routesFor('md', 'pdf');
+    expect(mdPdf.single.converterId, ConverterIds.markdown);
+    for (final target in <String>[
+      'html',
+      'txt',
+      'pdf',
+      'docx',
+      'pptx',
+      'epub',
+      'fb2',
+      'xlsx',
+      'csv',
+      'tsv',
+    ]) {
+      final routes = ConversionRegistry.routesFor('md', target);
+      expect(routes, isNotEmpty, reason: 'md→$target');
+      expect(
+        routes.any((route) => route.converterId == ConverterIds.markdown),
+        isTrue,
+        reason: 'md→$target должен иметь Dart-маршрут',
+      );
+    }
+    expect(
+      ConversionRegistry.routesFor('md', 'pptx').first.converterId,
+      ConverterIds.pandoc,
+    );
+    for (final input in <String>[
+      'html',
+      'docx',
+      'pptx',
+      'xlsx',
+      'csv',
+      'tsv',
+      'json',
+      'yaml',
+      'xml',
+      'txt',
+      'eml',
+      'msg',
+    ]) {
+      expect(
+        ConversionRegistry.targetsFor(input),
+        contains('md'),
+        reason: '$input→md',
+      );
+    }
+    expect(
+      ConversionRegistry.routesFor('html', 'md').map((r) => r.converterId),
+      containsAll(<String>[ConverterIds.pandoc, ConverterIds.markdown]),
+    );
+    expect(
+      ConversionRegistry.routesFor('json', 'md').first.converterId,
+      ConverterIds.markdown,
+    );
+    expect(
+      ConversionRegistry.routesFor('xlsx', 'md').first.converterId,
+      ConverterIds.markdown,
+    );
+    expect(
+      ConversionRegistry.routesFor('pptx', 'md').map((r) => r.converterId),
+      containsAll(<String>[
+        ConverterIds.pandoc,
+        ConverterIds.markdown,
+        ConverterIds.libreOfficeMarkdown,
+      ]),
+    );
+    expect(
+      ConversionRegistry.routesFor('doc', 'md').single.converterId,
+      ConverterIds.libreOfficeMarkdown,
+    );
   });
 
-  test('книги: EPUB/FB2 → книги и офисные форматы', () {
+  test('книги: EPUB/FB2/MOBI/AZW3 → книги и офисные форматы', () {
     expect(
       ConversionRegistry.targetsFor('epub'),
       containsAll(<String>['md', 'txt', 'html', 'pdf', 'docx']),
     );
+    for (final book in <String>['epub', 'fb2', 'mobi', 'azw3', 'azw', 'prc']) {
+      expect(
+        ConversionRegistry.targetsFor(book),
+        containsAll(<String>['md', 'txt', 'html', 'pdf']),
+        reason: '$book → книги',
+      );
+      for (final target in <String>['md', 'txt', 'html', 'pdf']) {
+        expect(
+          ConversionRegistry.routesFor(book, target).first.converterId,
+          ConverterIds.book,
+          reason: '$book→$target',
+        );
+      }
+    }
     expect(
       ConversionRegistry.routesFor('epub', 'pdf').first.converterId,
       ConverterIds.book,
@@ -88,7 +179,7 @@ void main() {
     expect(ConversionRegistry.targetsFor('djvu'), <String>['pdf', 'tiff']);
   });
 
-  test('медиа: аудио/видео и псевдо-цели, без h266', () {
+  test('медиа: аудио/видео и псевдо-цели, включая H.266/VVC', () {
     final mp4Targets = ConversionRegistry.targetsFor('mp4');
     expect(
       mp4Targets,
@@ -97,6 +188,8 @@ void main() {
         'webm',
         'h264.mp4',
         'h265.mkv',
+        'h266.mp4',
+        'h266.mkv',
         'av1.mp4',
         'mp3',
         '3cx.wav',
@@ -109,14 +202,24 @@ void main() {
       ConverterIds.ffmpeg,
     );
     expect(
+      ConversionRegistry.routesFor('mp4', 'h266.mp4').single.converterId,
+      ConverterIds.ffmpeg,
+    );
+    expect(
+      ConversionRegistry.routesFor('mkv', 'h266.mkv').single.converterId,
+      ConverterIds.ffmpeg,
+    );
+    expect(
       ConversionRegistry.targetsFor('mp3'),
       containsAll(<String>['wav', 'flac', 'm4a', 'opus', '3cx.wav']),
     );
     expect(ConversionRegistry.targetsFor('mp3'), isNot(contains('mp3')));
     expect(ConversionRegistry.routesFor('mp3', 'mp4'), isNotEmpty);
     final allTargets = ConversionRegistry.outputExtensions;
-    expect(allTargets.where((t) => t.contains('h266')), isEmpty);
+    expect(allTargets.where((t) => t.contains('h266')), isNotEmpty);
     expect(ConversionRegistry.isCompositeTarget('h264.mp4'), isTrue);
+    expect(ConversionRegistry.isCompositeTarget('h266.mp4'), isTrue);
+    expect(ConversionRegistry.isCompositeTarget('h266.mkv'), isTrue);
     expect(ConversionRegistry.isCompositeTarget('mp4'), isFalse);
   });
 

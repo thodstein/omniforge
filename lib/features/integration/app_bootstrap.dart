@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/error/app_exception.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/providers.dart';
@@ -284,6 +285,292 @@ Future<List<String>> _dispatchExternalIntent({
       }
       return ids;
   }
+}
+
+/// Обрабатывает внешний Intent с учётом ActivityResult-контракта.
+///
+/// Без `request_id` только ставит задания в очередь (как раньше). Если
+/// `request_id` передан трамплином `ExternalActionActivity` (запуск через
+/// `startActivityForResult`), дожидается завершения всех заданий, читает
+/// результат (полный текст из `.txt`/`.md`, sidecar `.omniforge.json`,
+/// основной выходной файл) и вызывает
+/// [AndroidExternalIntents.completeExternalAction]. Ошибка постановки или
+/// выполнения задания возвращается с `ok: false` и текстом ошибки.
+Future<void> handleExternalIntentRequest({
+  required ExternalIntent intent,
+  required AppDatabase database,
+  required JobQueueService queue,
+  required AndroidExternalIntents externalIntents,
+  required Directory defaultOutputDir,
+  Duration jobTimeout = const Duration(minutes: 30),
+}) async {
+  final requestId = intent.requestId?.trim();
+  if (requestId == null || requestId.isEmpty) {
+    await dispatchExternalIntent(
+      intent: intent,
+      database: database,
+      queue: queue,
+      defaultOutputDir: defaultOutputDir,
+    );
+    return;
+  }
+  try {
+    final ids = await dispatchExternalIntent(
+      intent: intent,
+      database: database,
+      queue: queue,
+      defaultOutputDir: defaultOutputDir,
+    );
+    final jobs = await _waitForJobsTerminal(
+      queue: queue,
+      database: database,
+      jobIds: ids,
+      timeout: jobTimeout,
+    );
+    Job? failed;
+    for (final job in jobs) {
+      if (job.status != JobStatus.done) {
+        failed = job;
+        break;
+      }
+    }
+    if (failed != null) {
+      final message = failed.status == JobStatus.cancelled
+          ? 'Задание отменено.'
+          : (_nonEmptyText(failed.error) ?? 'Задание завершилось с ошибкой.');
+      await _completeExternalRequest(
+        externalIntents,
+        requestId,
+        ok: false,
+        error: message,
+      );
+      return;
+    }
+    final outputs = <String>[];
+    for (final job in jobs) {
+      for (final path in _jobOutputPaths(job)) {
+        if (!outputs.contains(path)) outputs.add(path);
+      }
+    }
+    final text = await _readExternalResultText(outputs);
+    final metaJson = await _readExternalResultMeta(outputs);
+    final outputPath = _selectPrimaryOutput(intent, outputs);
+    if (text == null && metaJson == null && outputPath == null) {
+      await _completeExternalRequest(
+        externalIntents,
+        requestId,
+        ok: false,
+        error: 'Задание не создало файлов результата.',
+      );
+      return;
+    }
+    await _completeExternalRequest(
+      externalIntents,
+      requestId,
+      ok: true,
+      text: text,
+      metaJson: metaJson,
+      outputPath: outputPath,
+    );
+  } on Object catch (error) {
+    final message = _externalErrorMessage(error);
+    AppLogger.warn(
+      'bootstrap',
+      'Внешний Intent с request_id не выполнен: '
+          '${error is FormatException ? 'некорректные аргументы' : error.runtimeType}',
+    );
+    await _completeExternalRequest(
+      externalIntents,
+      requestId,
+      ok: false,
+      error: message,
+    );
+  }
+}
+
+Future<List<Job>> _waitForJobsTerminal({
+  required JobQueueService queue,
+  required AppDatabase database,
+  required List<String> jobIds,
+  required Duration timeout,
+}) async {
+  final uniqueIds = jobIds.toSet().toList(growable: false);
+  if (uniqueIds.isEmpty) return const <Job>[];
+  final completed = <String, Job>{};
+  final completer = Completer<void>();
+  void record(Job job) {
+    if (!uniqueIds.contains(job.id)) return;
+    if (!JobStatus.finished.contains(job.status)) return;
+    if (completed.containsKey(job.id)) return;
+    completed[job.id] = job;
+    if (completed.length == uniqueIds.length && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  final subscription = queue.terminalJobs.listen(record);
+  try {
+    for (final id in uniqueIds) {
+      final job = await database.jobById(id);
+      if (job != null) record(job);
+    }
+    if (completed.length < uniqueIds.length) {
+      await completer.future.timeout(timeout);
+    }
+  } finally {
+    await subscription.cancel();
+  }
+  return <Job>[for (final id in jobIds) completed[id]!];
+}
+
+List<String> _jobOutputPaths(Job job) {
+  final raw = job.outputJson;
+  if (raw == null || raw.isEmpty) return const <String>[];
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return const <String>[];
+    final outputs = decoded['outputs'];
+    if (outputs is! List) return const <String>[];
+    return <String>[
+      for (final item in outputs)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ];
+  } on FormatException {
+    return const <String>[];
+  }
+}
+
+Future<String?> _readExternalResultText(List<String> outputs) async {
+  final textFiles = <String>[];
+  final markdownFiles = <String>[];
+  for (final path in outputs) {
+    final extension = p.extension(path).toLowerCase();
+    if (extension == '.txt') {
+      textFiles.add(path);
+    } else if (extension == '.md') {
+      markdownFiles.add(path);
+    }
+  }
+  final selected = textFiles.isNotEmpty ? textFiles : markdownFiles;
+  if (selected.isEmpty) return null;
+  final parts = <String>[];
+  for (final path in selected) {
+    final file = File(path);
+    try {
+      if (!await file.exists()) continue;
+      var content = await file.readAsString(encoding: utf8);
+      if (content.startsWith('\uFEFF')) content = content.substring(1);
+      if (content.isEmpty) continue;
+      parts.add(content);
+    } on Object catch (error) {
+      AppLogger.debug(
+        'bootstrap',
+        'Не удалось прочитать текст результата: ${error.runtimeType}',
+      );
+    }
+  }
+  if (parts.isEmpty) return null;
+  return parts.join('\n\n');
+}
+
+Future<String?> _readExternalResultMeta(List<String> outputs) async {
+  for (final path in outputs) {
+    if (!path.toLowerCase().endsWith('.omniforge.json')) continue;
+    final file = File(path);
+    try {
+      if (!await file.exists()) continue;
+      if (await file.length() > 4 * 1024 * 1024) continue;
+      var content = await file.readAsString(encoding: utf8);
+      if (content.startsWith('\uFEFF')) content = content.substring(1);
+      if (content.trim().isEmpty) continue;
+      return content;
+    } on Object catch (error) {
+      AppLogger.debug(
+        'bootstrap',
+        'Не удалось прочитать метаданные результата: ${error.runtimeType}',
+      );
+    }
+  }
+  return null;
+}
+
+String? _selectPrimaryOutput(ExternalIntent intent, List<String> outputs) {
+  final files = <String>[];
+  for (final path in outputs) {
+    if (path.toLowerCase().endsWith('.omniforge.json')) continue;
+    if (File(path).existsSync()) files.add(path);
+  }
+  if (files.isEmpty) return null;
+  String? pick(bool Function(String) test) {
+    for (final path in files) {
+      if (test(path)) return path;
+    }
+    return null;
+  }
+
+  String extensionOf(String path) => p.extension(path).toLowerCase();
+  if (intent.type == ExternalIntentType.ocr) {
+    final format = (intent.outputFormat ?? 'text')
+        .trim()
+        .toLowerCase()
+        .replaceAll('-', '_');
+    if (format == 'searchable_pdf' ||
+        format == 'searchable' ||
+        format == 'searchablepdf') {
+      return pick((path) => extensionOf(path) == '.pdf') ??
+          pick((path) => extensionOf(path) == '.txt') ??
+          files.first;
+    }
+    if (format == 'tables' || format == 'table' || format == 'xlsx') {
+      return pick((path) => extensionOf(path) == '.xlsx') ??
+          pick((path) => extensionOf(path) == '.csv') ??
+          files.first;
+    }
+    return pick((path) => extensionOf(path) == '.txt') ??
+        pick((path) => extensionOf(path) == '.md') ??
+        files.first;
+  }
+  return pick((path) => extensionOf(path) == '.pdf') ?? files.first;
+}
+
+Future<void> _completeExternalRequest(
+  AndroidExternalIntents externalIntents,
+  String requestId, {
+  required bool ok,
+  String? text,
+  String? metaJson,
+  String? outputPath,
+  String? error,
+}) async {
+  try {
+    await externalIntents.completeExternalAction(
+      requestId: requestId,
+      ok: ok,
+      text: text,
+      metaJson: metaJson,
+      outputPath: outputPath,
+      error: error,
+    );
+  } on Object catch (error) {
+    AppLogger.warn(
+      'bootstrap',
+      'Не удалось вернуть результат внешнего действия: ${error.runtimeType}',
+    );
+  }
+}
+
+String? _nonEmptyText(String? raw) {
+  final trimmed = raw?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
+String _externalErrorMessage(Object error) {
+  if (error is FormatException) return error.message;
+  if (error is AppException) return error.message;
+  if (error is TimeoutException) {
+    return 'Превышено время ожидания выполнения задания.';
+  }
+  return 'Не удалось обработать внешний запрос.';
 }
 
 /// Строит JSON-конверт `{"rows":[...]}` для Android ContentProvider
@@ -1026,10 +1313,12 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
       final queue = await ref.read(jobQueueProvider.future);
       if (_disposed) return;
       final appPaths = ref.read(appPathsProvider);
-      await dispatchExternalIntent(
+      final externalIntents = ref.read(androidExternalIntentsProvider);
+      await handleExternalIntentRequest(
         intent: intent,
         database: database,
         queue: queue,
+        externalIntents: externalIntents,
         defaultOutputDir: Directory(
           p.join(appPaths.dataDir.path, 'intent_output'),
         ),

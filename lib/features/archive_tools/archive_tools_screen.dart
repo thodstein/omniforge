@@ -54,8 +54,8 @@ const List<String> _archiveFormats = <String>[
 const int _listDisplayLimit = 200;
 
 /// Экран «Архивы» (Этап 5): создание ZIP/7Z/TAR/GZ/BZ2/XZ с AES-256,
-/// многотомной нарезкой, распаковка и виртуальный просмотр содержимого
-/// через 7-Zip CLI (`7za`).
+/// многотомной нарезкой, распаковка (включая RAR/ZSTD только на чтение) и
+/// виртуальный просмотр содержимого через 7-Zip CLI (`7z.exe` + `7z.dll`).
 class ArchiveToolsScreen extends ConsumerStatefulWidget {
   const ArchiveToolsScreen({super.key, this.initialFiles = const <String>[]});
 

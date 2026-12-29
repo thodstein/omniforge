@@ -5,7 +5,9 @@ import 'dart:typed_data';
 import 'cfb_reader.dart';
 import 'email_message.dart';
 import 'mail_charset.dart';
+import 'mail_eml_writer.dart';
 import 'mail_headers.dart';
+import 'mail_rtf.dart';
 
 export 'cfb_reader.dart' show CfbFormatException, CfbReader;
 
@@ -34,10 +36,17 @@ Future<EmailMessage> parseMsgFile(File file) => MsgParser.parseFile(file);
 /// (1000), Html (1013), InternetMessageId (1035), TransportMessageHeaders
 /// (007D), InternetCodepage/MessageCodepage (3FDE/3FFD).
 ///
-/// Вложения: подхранилища `__attach_version1.0_…`: AttachLongFilename
-/// (3707), AttachFilename (3704), DisplayName (3001), AttachMimeTag (370E),
-/// AttachDataBinary (3701), AttachContentId (3712), LastModificationTime
-/// (3008). Встроенные сообщения (AttachMethod=5 без 3701) пропускаются.
+/// Вложения: подхранилища `__attach_version1.0_…`: AttachMethod (3705),
+/// AttachLongFilename (3707), AttachFilename (3704), DisplayName (3001),
+/// AttachMimeTag (370E), AttachDataBinary (3701), AttachContentId (3712),
+/// LastModificationTime (3008).
+///
+/// Встроенные сообщения (`AttachMethod=5`, хранилище
+/// `__substg1.0_3701000D`) разбираются рекурсивно в
+/// [EmailMessage.embeddedMessages] (глубина до [maxEmbeddedMessageDepth]) и
+/// дополнительно сохраняются как вложение `message/rfc822` с EML-сериализацией.
+/// RTF-тело (`PR_RTF_COMPRESSED`, 0x1009) декомпрессируется (LZFu) и служит
+/// запасным телом, если `textBody`/`htmlBody` пусты.
 abstract final class MsgParser {
   static EmailMessage parseBytes(List<int> bytes) {
     try {
@@ -99,7 +108,31 @@ abstract final class MsgParser {
 }
 
 EmailMessage _parseCfbInner(CfbReader cfb) {
-  final root = _MsgStorage(cfb, '', 32);
+  return _parseMessageStorage(cfb, '', 32, 0, _EmbeddedBudget());
+}
+
+const int _maxEmbeddedMessagesTotal = 100;
+
+class _EmbeddedBudget {
+  int remaining = _maxEmbeddedMessagesTotal;
+  final Set<String> _visited = <String>{};
+
+  bool take(String storagePrefix) {
+    if (remaining <= 0) return false;
+    if (!_visited.add(storagePrefix)) return false;
+    remaining--;
+    return true;
+  }
+}
+
+EmailMessage _parseMessageStorage(
+  CfbReader cfb,
+  String prefix,
+  int headerSize,
+  int depth,
+  _EmbeddedBudget budget,
+) {
+  final root = _MsgStorage(cfb, prefix, headerSize);
   root.charset = _resolveCodepage(root);
 
   final headersRaw = root.readStringProperty(0x007D);
@@ -132,7 +165,7 @@ EmailMessage _parseCfbInner(CfbReader cfb) {
   final to = <EmailAddress>[];
   final cc = <EmailAddress>[];
   final bcc = <EmailAddress>[];
-  for (final storageName in _findStorages(cfb, '__recip_version1.0_')) {
+  for (final storageName in _findStorages(cfb, prefix, '__recip_version1.0_')) {
     final recipient = _MsgStorage(cfb, storageName, 8)..charset = root.charset;
     final display = recipient.readStringProperty(0x3001);
     final smtp = recipient.readStringProperty(0x39FE);
@@ -180,17 +213,110 @@ EmailMessage _parseCfbInner(CfbReader cfb) {
     references.addAll(parseMessageIdList(value));
   }
 
-  final textBody = root.readBodyText();
-  final htmlBody = root.readHtmlBody();
+  var textBody = root.readBodyText();
+  var htmlBody = root.readHtmlBody();
+  var bodyFromRtf = false;
+  final rtf = root.readRtfBody();
+  if (rtf != null) {
+    if ((textBody == null || textBody.trim().isEmpty) &&
+        rtf.plainText.trim().isNotEmpty) {
+      textBody = rtf.plainText;
+      bodyFromRtf = true;
+    }
+    if ((htmlBody == null || htmlBody.trim().isEmpty) &&
+        rtf.html.trim().isNotEmpty) {
+      htmlBody = rtf.html;
+      bodyFromRtf = true;
+    }
+  }
 
   final attachments = <EmailAttachment>[];
+  final embeddedMessages = <EmailMessage>[];
   var attachIndex = 0;
-  for (final storageName in _findStorages(cfb, '__attach_version1.0_')) {
+  for (final storageName in _findStorages(
+    cfb,
+    prefix,
+    '__attach_version1.0_',
+  )) {
     attachIndex++;
     final attachment = _MsgStorage(cfb, storageName, 8)..charset = root.charset;
+    final attachMethod = attachment.getFixedLong(0x3705);
     final data = attachment.readSubstg(0x3701, 0x0102);
+    final embeddedPrefix = _findChildStorage(
+      cfb,
+      storageName,
+      '__substg1.0_3701000d',
+    );
+    final isEmbedded =
+        embeddedPrefix != null &&
+        (attachMethod == 5 || (attachMethod == null && data == null));
+    if (isEmbedded) {
+      EmailMessage? embedded;
+      if (depth < maxEmbeddedMessageDepth && budget.take(embeddedPrefix)) {
+        try {
+          embedded = _parseMessageStorage(
+            cfb,
+            embeddedPrefix,
+            24,
+            depth + 1,
+            budget,
+          );
+        } on MsgParseException {
+          embedded = null;
+        } on CfbFormatException {
+          embedded = null;
+        }
+      }
+      if (embedded != null) {
+        embeddedMessages.add(embedded);
+        final longName = attachment.readStringProperty(0x3707);
+        final shortName = attachment.readStringProperty(0x3704);
+        final displayName = attachment.readStringProperty(0x3001);
+        final mimeRaw = attachment.readStringProperty(0x370E);
+        final normalizedMime = (mimeRaw ?? '').trim().toLowerCase();
+        final embeddedContentType = normalizedMime.startsWith('message/')
+            ? normalizedMime
+            : 'message/rfc822';
+        final contentIdRaw = attachment.readStringProperty(0x3712);
+        final contentId = contentIdRaw == null
+            ? null
+            : stripAngleBrackets(contentIdRaw);
+        final attachDate =
+            attachment.getFileTime(0x3008) ?? attachment.getFileTime(0x3007);
+        final rawName = _firstNonEmpty(<String?>[
+          longName,
+          shortName,
+          displayName,
+        ]);
+        final filename = _embeddedAttachmentFilename(
+          rawName,
+          embedded.subject,
+          attachIndex,
+        );
+        final emlBytes = emailMessageToEml(embedded);
+        attachments.add(
+          EmailAttachment(
+            filename: filename,
+            contentType: embeddedContentType,
+            bytes: emlBytes,
+            size: emlBytes.length,
+            isInline: contentId != null && contentId.isNotEmpty,
+            contentId: (contentId == null || contentId.isEmpty)
+                ? null
+                : contentId,
+            date: attachDate,
+            isEmbeddedMessage: true,
+          ),
+        );
+        continue;
+      }
+      if (data == null) {
+        // Встроенное сообщение глубже лимита или повреждено — пропускаем.
+        continue;
+      }
+    }
     if (data == null) {
-      // Встроенное сообщение или вложение без бинарных данных — пропускаем.
+      // Вложение без бинарных данных — пропускаем.
       continue;
     }
     final longName = attachment.readStringProperty(0x3707);
@@ -238,12 +364,30 @@ EmailMessage _parseCfbInner(CfbReader cfb) {
     textBody: textBody,
     htmlBody: htmlBody,
     attachments: List<EmailAttachment>.unmodifiable(attachments),
+    embeddedMessages: List<EmailMessage>.unmodifiable(embeddedMessages),
+    bodyFromRtf: bodyFromRtf,
     headers: Map<String, List<String>>.unmodifiable(
       headers.map(
         (key, value) => MapEntry(key, List<String>.unmodifiable(value)),
       ),
     ),
   );
+}
+
+String _embeddedAttachmentFilename(
+  String? baseName,
+  String subject,
+  int index,
+) {
+  var name = (baseName ?? '').trim();
+  if (name.isEmpty) name = subject.trim();
+  if (name.isEmpty) return 'embedded_message_$index.eml';
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.eml')) return name;
+  if (lower.endsWith('.msg')) {
+    return '${name.substring(0, name.length - 4)}.eml';
+  }
+  return '$name.eml';
 }
 
 EmailAddress? _buildFrom(
@@ -333,13 +477,22 @@ String _resolveCodepage(_MsgStorage root) {
   }
 }
 
-List<String> _findStorages(CfbReader cfb, String prefix) {
+List<String> _findStorages(CfbReader cfb, String parentPrefix, String prefix) {
   final found = <String>{};
+  final parentSlash = parentPrefix.isEmpty ? null : '$parentPrefix/';
   for (final path in cfb.listStreams()) {
-    final slash = path.indexOf('/');
+    String relative;
+    if (parentSlash == null) {
+      relative = path;
+    } else {
+      if (!path.startsWith(parentSlash)) continue;
+      relative = path.substring(parentSlash.length);
+    }
+    final slash = relative.indexOf('/');
     if (slash <= 0) continue;
-    final head = path.substring(0, slash);
-    if (head.startsWith(prefix)) found.add(head);
+    final head = relative.substring(0, slash);
+    if (!head.startsWith(prefix)) continue;
+    found.add(parentPrefix.isEmpty ? head : '$parentPrefix/$head');
   }
   final list = found.toList(growable: false);
   list.sort((a, b) {
@@ -351,10 +504,32 @@ List<String> _findStorages(CfbReader cfb, String prefix) {
   return list;
 }
 
-int _storageIndex(String storageName, String prefix) {
-  var suffix = storageName.substring(prefix.length);
+int _storageIndex(String storagePath, String prefix) {
+  final slash = storagePath.lastIndexOf('/');
+  final name = slash < 0 ? storagePath : storagePath.substring(slash + 1);
+  if (!name.startsWith(prefix)) return 0;
+  var suffix = name.substring(prefix.length);
   if (suffix.startsWith('#')) suffix = suffix.substring(1);
   return int.tryParse(suffix, radix: 16) ?? 0;
+}
+
+String? _findChildStorage(
+  CfbReader cfb,
+  String parentPrefix,
+  String childNameLower,
+) {
+  final parentSlash = '$parentPrefix/';
+  for (final path in cfb.listStreams()) {
+    if (!path.startsWith(parentSlash)) continue;
+    final rest = path.substring(parentSlash.length);
+    final slash = rest.indexOf('/');
+    if (slash <= 0) continue;
+    final head = rest.substring(0, slash);
+    if (head.toLowerCase() == childNameLower) {
+      return '$parentPrefix/$head';
+    }
+  }
+  return null;
 }
 
 const Map<String, String> _mimeByExtension = <String, String>{
@@ -488,6 +663,34 @@ class _MsgStorage {
       if (type == 0x001F) return _decodeUtf16LeText(bytes);
       if (type == 0x001E) return _decodeAnsiText(bytes);
       return _decodeHtmlBytes(bytes);
+    }
+    return null;
+  }
+
+  /// Читает и разбирает RTF-тело (`PR_RTF_COMPRESSED`, 0x1009).
+  ///
+  /// Поддерживаются compressed RTF (LZFu/MELA) в бинарном потоке 0102 и
+  /// обычный RTF в строковых типах 001F/001E. При повреждённом RTF
+  /// возвращает `null`, не срывая разбор письма.
+  RtfDocument? readRtfBody() {
+    final binary = readSubstg(0x1009, 0x0102);
+    if (binary != null && binary.isNotEmpty) {
+      try {
+        return RtfParser.parseCompressed(binary);
+      } on RtfDecodeException {
+        return null;
+      }
+    }
+    for (final type in const <int>[0x001F, 0x001E]) {
+      final bytes = readSubstg(0x1009, type);
+      if (bytes == null || bytes.isEmpty) continue;
+      final text = _decodeStringBytes(bytes, type);
+      if (text.trim().isEmpty) continue;
+      try {
+        return RtfParser.parseBytes(utf8.encode(text));
+      } on RtfDecodeException {
+        return null;
+      }
     }
     return null;
   }

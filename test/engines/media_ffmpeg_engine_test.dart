@@ -23,6 +23,7 @@ void main() {
   late File audioWav;
   late File audioWithCover;
   late File coverJpg;
+  late File vvcClip;
 
   Future<ProcessResult> runFfmpeg(List<String> args) {
     return const ProcessRunner().run(
@@ -169,6 +170,26 @@ void main() {
       audioWithCover.path,
     ]);
     expect(coverMp3Result.exitCode, 0, reason: coverMp3Result.stderr);
+
+    vvcClip = File(p.join(fixtures.path, 'vvc_source.mp4'));
+    final vvcSourceResult = await runFfmpeg(<String>[
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc=size=64x64:rate=10:duration=0.4',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      vvcClip.path,
+    ]);
+    expect(vvcSourceResult.exitCode, 0, reason: vvcSourceResult.stderr);
   });
 
   tearDownAll(() async {
@@ -299,7 +320,7 @@ void main() {
       expect(leftovers(dir), isEmpty);
     }, skip: available ? false : skipReason);
 
-    test('convert: обложка mp3→m4a, запрет h266 и защита исходника', () async {
+    test('convert: обложка mp3→m4a и защита исходника', () async {
       final dir = await testDir('convert_cover');
       final song = File(p.join(dir.path, 'song.m4a'));
       await engine.convert(
@@ -313,13 +334,6 @@ void main() {
       expect(info.coverStream!.width, 300);
       expect(info.audioStream!.codecName, 'aac');
       expect(info.duration!.inMilliseconds, inInclusiveRange(1300, 1700));
-
-      final h266 = File(p.join(dir.path, 'bad.h266.mp4'));
-      await expectLater(
-        engine.convert(video, h266),
-        throwsA(isA<MediaFormatException>()),
-      );
-      expect(await h266.exists(), isFalse);
 
       final sizeBefore = await video.length();
       await expectLater(
@@ -338,6 +352,72 @@ void main() {
         throwsA(isA<EngineException>()),
       );
     }, skip: available ? false : skipReason);
+
+    test(
+      'convert: H.266/VVC (libvvenc) → h266.mp4 и h266.mkv с декодированием',
+      () async {
+        final dir = await testDir('convert_vvc');
+        for (final entry in <(String, String)>[
+          ('clip.h266.mp4', 'mp4'),
+          ('clip.h266.mkv', 'mkv'),
+        ]) {
+          final target = File(p.join(dir.path, entry.$1));
+          final progress = <double>[];
+          final result = await engine.convert(
+            vvcClip,
+            target,
+            preset: 'faster',
+            crf: 30,
+            audioCodec: 'aac',
+            audioBitrateKbps: 64,
+            onProgress: (fraction, stage) => progress.add(fraction),
+          );
+          expect(result.path, target.path);
+          expect(await result.exists(), isTrue);
+          expect(await result.length(), greaterThan(0));
+          final info = await engine.probeMedia(result);
+          final stream = info.videoStream!;
+          expect(stream.codecName, 'vvc');
+          expect(stream.codecLongName ?? '', contains('H.266'));
+          expect(stream.width, 64);
+          expect(stream.height, 64);
+          expect(info.duration, isNotNull);
+          expect(progress, isNotEmpty);
+          expect(progress.last, 1.0);
+          final decode = await runFfmpeg(<String>[
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-i',
+            result.path,
+            '-f',
+            'null',
+            '-',
+          ]);
+          expect(decode.exitCode, 0, reason: decode.stderr);
+        }
+
+        final explicit = File(p.join(dir.path, 'explicit.mp4'));
+        await engine.convert(
+          vvcClip,
+          explicit,
+          videoCodec: 'h266',
+          preset: 'fast',
+          crf: 32,
+        );
+        final explicitInfo = await engine.probeMedia(explicit);
+        expect(explicitInfo.videoStream!.codecName, 'vvc');
+
+        final bad = File(p.join(dir.path, 'bad.h266.mp4'));
+        await expectLater(
+          engine.convert(vvcClip, bad, preset: 'veryfast'),
+          throwsA(isA<EngineException>()),
+        );
+        expect(await bad.exists(), isFalse);
+        expect(leftovers(dir), isEmpty);
+      },
+      skip: available ? false : skipReason,
+    );
 
     test(
       'trim: stream copy, точное перекодирование и fallback mp4→mp3',
