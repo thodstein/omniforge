@@ -315,7 +315,7 @@ if ($Force -or (-not (Test-Path $mutoolExe))) {
 Write-Step "3/12: QPDF"
 $qpdfExe = Join-Path $EnginesDir "qpdf.exe"
 if ($Force -or (-not (Test-Path $qpdfExe))) {
-    $qpdfUrl = Get-LatestGitHubAssetUrl -Repo "qpdf/qpdf" -Pattern "msvc64\.zip$" -FallbackUrl "https://github.com/qpdf/qpdf/releases/download/v12.4.4/qpdf-12.4.4-msvc64.zip"
+    $qpdfUrl = "https://github.com/qpdf/qpdf/releases/download/v12.4.4/qpdf-12.4.4-msvc64.zip"
     $qpdfZip = Join-Path $TmpDir "qpdf.zip"
     Invoke-DownloadFile -Url $qpdfUrl -OutFile $qpdfZip
     Test-OrUpdateSha256 -Key "qpdf" -FilePath $qpdfZip -SourceUrl $qpdfUrl -File "qpdf.zip"
@@ -335,7 +335,7 @@ Write-Step "4/12: FFmpeg & FFprobe"
 $ffmpegExe = Join-Path $EnginesDir "ffmpeg.exe"
 $ffprobeExe = Join-Path $EnginesDir "ffprobe.exe"
 if ($Force -or (-not (Test-Path $ffmpegExe)) -or (-not (Test-Path $ffprobeExe))) {
-    $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+    $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/ffmpeg-N-130772-g8f210b5753-win64-gpl.zip"
     $ffmpegZip = Join-Path $TmpDir "ffmpeg.zip"
     Invoke-DownloadFile -Url $ffmpegUrl -OutFile $ffmpegZip
     Test-OrUpdateSha256 -Key "ffmpeg" -FilePath $ffmpegZip -SourceUrl $ffmpegUrl -File "ffmpeg.zip"
@@ -356,7 +356,7 @@ if ($Force -or (-not (Test-Path $ffmpegExe)) -or (-not (Test-Path $ffprobeExe)))
 Write-Step "5/12: ImageMagick Portable (magick.exe)"
 $magickExe = Join-Path $EnginesDir "magick.exe"
 if ($Force -or (-not (Test-Path $magickExe))) {
-    $imUrl = Get-LatestGitHubAssetUrl -Repo "ImageMagick/ImageMagick" -Pattern "portable-Q16-x64\.7z$" -FallbackUrl "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-x64.7z"
+    $imUrl = "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-x64.7z"
     $imArchive = Join-Path $TmpDir "imagemagick.7z"
     Invoke-DownloadFile -Url $imUrl -OutFile $imArchive
     Test-OrUpdateSha256 -Key "imagemagick" -FilePath $imArchive -SourceUrl $imUrl -File "imagemagick.7z"
@@ -375,7 +375,7 @@ if ($Force -or (-not (Test-Path $magickExe))) {
 Write-Step "6/12: Pandoc CLI"
 $pandocExe = Join-Path $EnginesDir "pandoc.exe"
 if ($Force -or (-not (Test-Path $pandocExe))) {
-    $pandocUrl = Get-LatestGitHubAssetUrl -Repo "jgm/pandoc" -Pattern "windows-x86_64\.zip$" -FallbackUrl "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip"
+    $pandocUrl = "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip"
     $pandocZip = Join-Path $TmpDir "pandoc.zip"
     Invoke-DownloadFile -Url $pandocUrl -OutFile $pandocZip
     Test-OrUpdateSha256 -Key "pandoc" -FilePath $pandocZip -SourceUrl $pandocUrl -File "pandoc.zip"
@@ -451,7 +451,7 @@ if ($Force -or (-not (Test-Path $rapidOcrExe))) {
 Write-Step "9/12: whisper.cpp CLI (whisper-cli.exe)"
 $whisperCliExe = Join-Path $EnginesDir "whisper-cli.exe"
 if ($Force -or (-not (Test-Path $whisperCliExe))) {
-    $whisperZipUrl = Get-LatestGitHubAssetUrl -Repo "ggml-org/whisper.cpp" -Pattern "^whisper-bin-x64\.zip$" -FallbackUrl "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+    $whisperZipUrl = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
     $whisperZip = Join-Path $TmpDir "whisper-bin-x64.zip"
     Invoke-DownloadFile -Url $whisperZipUrl -OutFile $whisperZip
     Test-OrUpdateSha256 -Key "whisper_cpp_win64" -FilePath $whisperZip -SourceUrl $whisperZipUrl -File "whisper-bin-x64.zip"
