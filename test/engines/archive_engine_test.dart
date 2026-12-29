@@ -839,8 +839,12 @@ Packed Size =
         expect(engine.isInstalled, isFalse);
         final health = await engine.probe();
         expect(health.available, isFalse);
-        expect(health.message, contains('7z.exe'));
-        expect(health.message, contains('7z.dll'));
+        if (Platform.isWindows) {
+          expect(health.message, contains('7z.exe'));
+          expect(health.message, contains('7z.dll'));
+        } else {
+          expect(health.message, contains('Windows'));
+        }
         final archive = File(p.join(sandbox.path, 'missing.zip'));
         await expectLater(
           engine.list(archive),
@@ -860,13 +864,16 @@ Packed Size =
           throwsA(isA<EngineException>()),
         );
 
-        // 7z.exe без 7z.dll: движок остаётся недоступным.
-        await File(p.join(engines.path, '7z.exe')).writeAsBytes(const <int>[]);
-        expect(engine.isInstalled, isFalse);
-        final partial = await engine.probe();
-        expect(partial.available, isFalse);
-        expect(partial.message, contains('7z.dll'));
-        expect(partial.message, isNot(contains('7z.exe')));
+        if (Platform.isWindows) {
+          // 7z.exe без 7z.dll: движок остаётся недоступным.
+          await File(p.join(engines.path, '7z.exe'))
+              .writeAsBytes(const <int>[]);
+          expect(engine.isInstalled, isFalse);
+          final partial = await engine.probe();
+          expect(partial.available, isFalse);
+          expect(partial.message, contains('7z.dll'));
+          expect(partial.message, isNot(contains('7z.exe')));
+        }
 
         await engine.dispose();
       },
