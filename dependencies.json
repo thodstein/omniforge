@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "release_tag": "deps-latest",
+  "updated_at": "2026-12-30T16:59:44Z",
+  "packages": [
+    {
+      "id": "archive",
+      "version": "1.0.0",
+      "file_name": "of-dep-archive.zip",
+      "size": 1159932,
+      "sha256": "ddd310ac5290b98ae5db435e145375d32167d50edd33bc9c56cc65fc31d97ee7",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-archive.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-archive.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "pdf",
+      "version": "1.0.0",
+      "file_name": "of-dep-pdf.zip",
+      "size": 36015225,
+      "sha256": "6e404f9fff454537cc6aaca32a569e1ff3186805985b8a7f2a9d4962e30e441c",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-pdf.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-pdf.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "graphics",
+      "version": "1.0.0",
+      "file_name": "of-dep-graphics.zip",
+      "size": 14612489,
+      "sha256": "529bfa4c22fefddd5d76733229e3a035d4eecd57a1f3283d65a2d35749ed1957",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-graphics.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-graphics.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "media",
+      "version": "1.0.0",
+      "file_name": "of-dep-media.zip",
+      "size": 140836313,
+      "sha256": "46a38a4e59ac32ae06178ff3b77b5a8cd365c1418e197d7c3e7b9164a6483519",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-media.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-media.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "documents",
+      "version": "1.0.0",
+      "file_name": "of-dep-documents.zip",
+      "size": 532430708,
+      "sha256": "b53578dd89ba4e5389b69fab633073e7a84e67bac5887508f2354df304952bc3",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-documents.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-documents.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "markup",
+      "version": "1.0.0",
+      "file_name": "of-dep-markup.zip",
+      "size": 46141266,
+      "sha256": "64a209cf5be64daa18b4d1262ced1c27733deaacfe7781e39d643292805218da",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-markup.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-markup.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "djvu",
+      "version": "1.0.0",
+      "file_name": "of-dep-djvu.zip",
+      "size": 1052061,
+      "sha256": "4987bd116925418e5f8cc8034f93495f754ae7ef25620afa91af60560857f599",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-djvu.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-djvu.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "ocr",
+      "version": "1.0.0",
+      "file_name": "of-dep-ocr.zip",
+      "size": 33901972,
+      "sha256": "9785dee0f3e3480d81c52ac4185f0ec9fc8341e24e6e842016250649e17a6c16",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-ocr.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-ocr.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    },
+    {
+      "id": "speech",
+      "version": "1.0.0",
+      "file_name": "of-dep-speech.zip",
+      "size": 189940465,
+      "sha256": "af1df5b9419ea91b3ba21824c19af214788acb456f19c73c1cd4496c9005b884",
+      "url": "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-speech.zip",
+      "urls": [
+        "https://github.com/thodstein/omniforge/releases/download/deps-latest/of-dep-speech.zip"
+      ],
+      "notes": "OmniForge component package (neutral name)"
+    }
+  ]
+}
