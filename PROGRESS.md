@@ -1697,15 +1697,37 @@ Version metadata 5 с; Guards & harness checks 37 с; Flutter analyze & tests 24
 | Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub --no-test-assets -j 1 test/stress/stress_test.dart` | PASS: 2/2 (10 000 файлов; PDF 1200 стр., 300/600 DPI)                                                     |
 | Windows release               | `flutter build windows --release`                                          | PASS: `data/app.so` 21 218 264 Б обновлён (256.7 с), `omniforge.exe` 224 256 Б                            |
 | Guard/обвязка                 | `node scripts/of-guard.mjs all`                                            | PASS: 6/6 OK (+2 WARN локальные ключи в `.gitignore`)                                                     |
-| Kotlin/Gradle                 | не запускался в этом проходе                                               | N/A: `android/` не менялся (предыдущий прогон — 187 JVM-тестов PASS; CI выполнит Kotlin-тесты)            |
+| Kotlin/Gradle                 | не запускался в этом проходе                                               | N/A: `android/` не менялся (CI Android-джоба зелёная; локально в прошлом проходе 187 JVM-тестов PASS)     |
+
+**CI и релиз `auto-latest` build 28 (push `14f2273`, 2026-12-30T16:43:53Z → 16:56:15Z):** workflow run
+[52794586932](https://github.com/thodstein/omniforge/actions/runs/52794586932) — **success** за 12m22s:
+Version metadata 5 с; Guards & harness checks 32 с; Flutter analyze & tests 233 с (`No issues found` + все
+Linux-тесты зелёные); Windows x64 392 с (release, AOT `omniforge-cli.exe`, ZIP **24 255 880 Б**, установщик
+`OmniForge-setup-0.1.0.exe` **18 863 673 Б**); Android 545 с (universal APK **249 806 158 Б**, `arm64-v8a`
+**107 198 387 Б**, `armeabi-v7a` **95 973 929 Б**, `x86_64` **118 454 184 Б**, AAB **221 360 867 Б**,
+Kotlin/JVM-тесты, `apksigner`); Publish 161 с. Артефакты `auto-latest` build 28 (0.1.0, `released_at`
+2026-12-30T16:53:49Z): `omniforge_update.json` format 2, Windows SHA-256 `e05293da…`, universal APK `9b54f6f1…`,
+arm64 `242bc13b…`, armv7 `0fc77af8…`.
+
+**Публикация компонентов (`deps-latest` + ветка `deps`, run
+[52796976479](https://github.com/thodstein/omniforge/actions/runs/52796976479), 6m9s — success):**
+Release `deps-latest` (**Pre-release**, `Latest` остался `v0.1.0`): 9 архивов `of-dep-<id>.zip` + `dependencies.json`;
+ветка `deps` — манифест format 1 (9 пакетов): `archive` 1 159 932 Б, `pdf` 36 015 225 Б, `graphics` 14 612 489 Б,
+`media` 140 836 313 Б, `documents` 532 430 708 Б, `markup` 46 141 266 Б, `djvu` 1 052 061 Б, `ocr` 33 901 972 Б,
+`speech` 189 940 465 Б. Манифест отдаётся через raw.githack/raw.githubusercontent/jsDelivr (одинаковые 9 пакетов и
+SHA-256) и GitHub Release; проверены скачиванием `of-dep-archive.zip`, `of-dep-djvu.zip`, `of-dep-speech.zip`
+(размер и SHA-256 совпали с манифестом; внутри только `engines/` и `models/`, в speech/djvu — runtime DLL
+`msvcp140`/`vcruntime140*`). Первый запуск `52794625643` упал на публикации: в pwsh `try/catch` не ловил
+non-zero exit `gh release view`, из-за чего `gh release upload` шёл в несуществующий релиз; исправлено проверкой
+`$LASTEXITCODE`, `--prerelease`, проверками обязательных файлов в `pack_dependencies.ps1` и добавлением runtime DLL
+(`vcomp140` для graphics, `msvcp140`/`vcruntime140*` для speech/pdf/djvu).
 
 **Ограничения седьмого прохода (честно)**
 
-- Публикация `deps-latest`/ветки `deps` выполняется workflow `Publish Dependencies` (или локальной выкладкой
-  `scripts/pack_dependencies.ps1` + `gh release upload`); до публикации манифеста кнопки установки компонентов
-  ожидаемо сообщают об ошибке источника — сам установщик, проверка SHA-256/путей и UI покрыты тестами с
-  `MockClient`. Пакет `documents` содержит переносимый офисный набор (~1,6 ГБ распакованного), поэтому загрузка
-  занимает время и требует свободного места.
+- Компоненты опубликованы (`deps-latest`, ветка `deps`), манифест/архивы и SHA-256 проверены; реальная установка
+  крупных пакетов (`documents` 532 МБ, `media` 141 МБ, `speech` 190 МБ) через кнопки UI на рабочем столе/устройстве
+  не выполнялась (сетевой путь и UI покрыты тестами с `MockClient`, архив `speech` скачан и сверён вручную);
+  загрузка `documents` требует времени и свободного места (~1,6 ГБ после распаковки).
 - Android-рантайм и интерактивный Windows-трей/Explorer по-прежнему недоступны локально (`BLOCKED`); Android-код
   в этом проходе не менялся.
 - UI-проверка выполнена widget-тестами (430/1000/1200 px, ru/en, состояния загрузки/пусто/ошибка) и сборкой
