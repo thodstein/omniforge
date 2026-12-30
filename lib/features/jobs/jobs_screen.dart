@@ -3,14 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/omni_components.dart';
 import '../../core/widgets/status_views.dart';
 import '../../integration/api/api_models.dart';
 import '../lan_drop/lan_drop_dialog.dart';
@@ -25,7 +28,49 @@ final recentJobsProvider = StreamProvider<List<Job>>((ref) async* {
 
 enum _JobsFilter { all, active, done, failed }
 
-enum _JobAction { cancel, retry, copyPaths, lanDrop }
+enum _JobAction { cancel, retry, reveal, copyPaths, lanDrop }
+
+/// Открывает результат задания в системном файловом менеджере.
+///
+/// На Windows выделяет файл в Проводнике (`explorer.exe /select,`), если файл
+/// существует, иначе открывает его папку. На остальных платформах открывает
+/// родительскую папку через `url_launcher`.
+Future<void> revealJobOutput(String outputPath) async {
+  final file = File(outputPath);
+  final directory = file.parent;
+  final fileExists = await file.exists();
+  if (!await directory.exists()) {
+    throw FileSystemException('Папка результата не найдена', directory.path);
+  }
+  if (Platform.isWindows) {
+    final args = fileExists
+        ? <String>['/select,', outputPath]
+        : <String>[directory.path];
+    final result = await Process.run('explorer.exe', args);
+    if (result.exitCode != 0) {
+      AppLogger.debug(
+        'jobs',
+        'explorer.exe завершился с кодом ${result.exitCode}',
+      );
+    }
+    return;
+  }
+  final opened = await launchUrl(Uri.directory(directory.path));
+  if (!opened) {
+    throw FileSystemException('Не удалось открыть папку', directory.path);
+  }
+}
+
+/// Процент изменения размера файла: отрицательный — размер уменьшился
+/// (`−50%`), положительный — вырос (`+25%`).
+String formatJobSizeChange(int bytesIn, int bytesOut) {
+  if (bytesIn <= 0) return '0%';
+  final change = (bytesOut - bytesIn) / bytesIn * 100.0;
+  final rounded = change.round();
+  if (rounded == 0) return '0%';
+  if (rounded > 0) return '+$rounded%';
+  return '−${-rounded}%';
+}
 
 /// Экран истории и очереди заданий.
 class JobsScreen extends ConsumerStatefulWidget {
@@ -121,8 +166,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context);
+    final l10n = context;
     final jobsAsync = ref.watch(recentJobsProvider);
     final jobs = jobsAsync.asData?.value ?? const <Job>[];
     final hasFinished = jobs.any(
@@ -134,36 +178,19 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
     });
 
     return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: OmniSpace.contentMaxWidth,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    l10n.tr('jobs.title'),
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    l10n.tr('jobs.subtitle'),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
+              WorkspaceHeader(
+                title: l10n.tr('jobs.title'),
+                subtitle: l10n.tr('jobs.subtitle'),
+                actions: <Widget>[
                   const _QueuePauseButton(),
                   OutlinedButton.icon(
                     key: const ValueKey<String>('jobs-clear-finished-button'),
@@ -175,103 +202,119 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                   ),
                 ],
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const JobStatsHeader(),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              SizedBox(
-                width: 300,
-                child: TextField(
-                  key: const ValueKey<String>('jobs-search-field'),
-                  controller: _searchController,
-                  decoration: InputDecoration(
-                    labelText: l10n.tr('jobs.searchHint'),
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: l10n.tr('common.clear'),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _query = '');
-                            },
-                            icon: const Icon(Icons.close),
+              const SizedBox(height: OmniSpace.md),
+              const JobStatsHeader(),
+              const SizedBox(height: OmniSpace.md),
+              SurfacePanel(
+                tone: SurfaceTone.subtle,
+                padding: const EdgeInsets.all(OmniSpace.md),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final search = TextField(
+                      key: const ValueKey<String>('jobs-search-field'),
+                      controller: _searchController,
+                      decoration: InputDecoration(
+                        labelText: l10n.tr('jobs.searchHint'),
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: l10n.tr('common.clear'),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() => _query = '');
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                        isDense: true,
+                      ),
+                      onChanged: (value) => setState(() => _query = value),
+                    );
+                    final filters = Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        for (final filter in _JobsFilter.values)
+                          ChoiceChip(
+                            key: ValueKey<String>('jobs-filter-${filter.name}'),
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            label: Text(l10n.tr('jobs.filter.${filter.name}')),
+                            selected: _filter == filter,
+                            onSelected: (_) => setState(() => _filter = filter),
                           ),
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                  ),
-                  onChanged: (value) => setState(() => _query = value),
+                      ],
+                    );
+                    if (constraints.maxWidth >= 720) {
+                      return Row(
+                        children: <Widget>[
+                          Expanded(child: search),
+                          const SizedBox(width: OmniSpace.md),
+                          filters,
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        search,
+                        const SizedBox(height: OmniSpace.sm),
+                        filters,
+                      ],
+                    );
+                  },
                 ),
               ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: <Widget>[
-                  for (final filter in _JobsFilter.values)
-                    ChoiceChip(
-                      key: ValueKey<String>('jobs-filter-${filter.name}'),
-                      materialTapTargetSize: MaterialTapTargetSize.padded,
-                      label: Text(l10n.tr('jobs.filter.${filter.name}')),
-                      selected: _filter == filter,
-                      onSelected: (_) => setState(() => _filter = filter),
+              const SizedBox(height: OmniSpace.md),
+              Expanded(
+                child: jobsAsync.when(
+                  loading: () => LoadingState(label: l10n.tr('common.loading')),
+                  error: (error, _) => ErrorState(
+                    message: l10n.tr(
+                      'jobs.loadError',
+                      params: <String, String>{'error': '$error'},
                     ),
-                ],
+                    onRetry: () => ref.invalidate(recentJobsProvider),
+                  ),
+                  data: (items) {
+                    if (items.isEmpty) {
+                      return EmptyState(
+                        icon: Icons.history_toggle_off,
+                        title: l10n.tr('jobs.emptyTitle'),
+                        message: l10n.tr('jobs.emptySubtitle'),
+                      );
+                    }
+                    if (filtered.isEmpty) {
+                      return EmptyState(
+                        icon: Icons.filter_alt_off_outlined,
+                        title: l10n.tr('jobs.noMatchTitle'),
+                        message: l10n.tr('jobs.noMatchSubtitle'),
+                        action: OutlinedButton.icon(
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {
+                              _query = '';
+                              _filter = _JobsFilter.all;
+                            });
+                          },
+                          icon: const Icon(Icons.restart_alt),
+                          label: Text(l10n.tr('jobs.resetFilters')),
+                        ),
+                      );
+                    }
+                    return ListView.separated(
+                      padding: const EdgeInsets.only(bottom: OmniSpace.xl),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: OmniSpace.sm),
+                      itemBuilder: (context, index) =>
+                          _JobTile(job: filtered[index]),
+                    );
+                  },
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: jobsAsync.when(
-              loading: () => LoadingState(label: l10n.tr('common.loading')),
-              error: (error, _) => ErrorState(
-                message: l10n.tr(
-                  'jobs.loadError',
-                  params: <String, String>{'error': '$error'},
-                ),
-                onRetry: () => ref.invalidate(recentJobsProvider),
-              ),
-              data: (items) {
-                if (items.isEmpty) {
-                  return EmptyState(
-                    icon: Icons.history_toggle_off,
-                    title: l10n.tr('jobs.emptyTitle'),
-                    message: l10n.tr('jobs.emptySubtitle'),
-                  );
-                }
-                if (filtered.isEmpty) {
-                  return EmptyState(
-                    icon: Icons.filter_alt_off_outlined,
-                    title: l10n.tr('jobs.noMatchTitle'),
-                    message: l10n.tr('jobs.noMatchSubtitle'),
-                    action: OutlinedButton.icon(
-                      onPressed: () {
-                        _searchController.clear();
-                        setState(() {
-                          _query = '';
-                          _filter = _JobsFilter.all;
-                        });
-                      },
-                      icon: const Icon(Icons.restart_alt),
-                      label: Text(l10n.tr('jobs.resetFilters')),
-                    ),
-                  );
-                }
-                return ListView.separated(
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) =>
-                      _JobTile(job: filtered[index]),
-                );
-              },
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -394,16 +437,33 @@ class _JobTile extends ConsumerWidget {
     }
   }
 
-  Color _statusColor(ColorScheme scheme) {
+  IconTileTone _statusTone() {
     switch (job.status) {
       case JobStatus.done:
-        return scheme.primary;
+        return IconTileTone.confirmed;
       case JobStatus.failed:
-        return scheme.error;
+        return IconTileTone.error;
       case JobStatus.running:
-        return scheme.tertiary;
+        return IconTileTone.primary;
+      case JobStatus.paused:
+        return IconTileTone.signal;
       default:
-        return scheme.onSurfaceVariant;
+        return IconTileTone.neutral;
+    }
+  }
+
+  PillTone _pillTone() {
+    switch (job.status) {
+      case JobStatus.done:
+        return PillTone.confirmed;
+      case JobStatus.failed:
+        return PillTone.error;
+      case JobStatus.running:
+        return PillTone.primary;
+      case JobStatus.paused:
+        return PillTone.warning;
+      default:
+        return PillTone.neutral;
     }
   }
 
@@ -420,7 +480,6 @@ class _JobTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
-    final color = _statusColor(theme.colorScheme);
     final statusKey = 'jobs.status.${job.status}';
     final outputs = _outputs();
     final createdAt = DateTime.fromMillisecondsSinceEpoch(job.createdAt)
@@ -439,35 +498,38 @@ class _JobTile extends ConsumerWidget {
         job.status == JobStatus.done;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(
+          horizontal: OmniSpace.lg - 2,
+          vertical: OmniSpace.md,
+        ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Icon(_statusIcon(), color: color),
-            const SizedBox(width: 12),
+            IconTile(icon: _statusIcon(), size: 40, tone: _statusTone()),
+            const SizedBox(width: OmniSpace.md),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Expanded(
-                        child: Text(
-                          kindLabel,
-                          style: theme.textTheme.titleSmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            kindLabel,
+                            style: theme.textTheme.titleSmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        l10n.tr(statusKey),
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: color,
-                        ),
-                      ),
+                      const SizedBox(width: OmniSpace.sm),
+                      StatusPill(label: l10n.tr(statusKey), tone: _pillTone()),
                     ],
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: OmniSpace.xs),
                   Text(
                     '${detailsParts.join(' · ')} · ${job.id}',
                     style: theme.textTheme.bodySmall?.copyWith(
@@ -477,12 +539,15 @@ class _JobTile extends ConsumerWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   if (job.status == JobStatus.running) ...<Widget>[
-                    const SizedBox(height: 8),
-                    LinearProgressIndicator(
-                      value: job.progress > 0 ? job.progress : null,
+                    const SizedBox(height: OmniSpace.sm),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
+                      child: LinearProgressIndicator(
+                        value: job.progress > 0 ? job.progress : null,
+                      ),
                     ),
                     if (eta != null) ...<Widget>[
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
                       Text(
                         l10n.tr(
                           'jobs.eta',
@@ -495,7 +560,7 @@ class _JobTile extends ConsumerWidget {
                     ],
                   ],
                   if (job.error != null && job.error!.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 4),
+                    const SizedBox(height: OmniSpace.xs),
                     Text(
                       l10n.tr(
                         'jobs.error',
@@ -511,6 +576,7 @@ class _JobTile extends ConsumerWidget {
                 ],
               ),
             ),
+            const SizedBox(width: OmniSpace.xs),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -548,12 +614,34 @@ class _JobTile extends ConsumerWidget {
                       ),
                     if (outputs.isNotEmpty)
                       PopupMenuItem<_JobAction>(
+                        key: ValueKey<String>('job-open-folder-${job.id}'),
+                        value: _JobAction.reveal,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.folder_open_outlined),
+                          title: Text(l10n.tr('jobs.openFolder')),
+                        ),
+                      ),
+                    if (outputs.isNotEmpty)
+                      PopupMenuItem<_JobAction>(
                         value: _JobAction.copyPaths,
                         child: ListTile(
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(Icons.copy_all_outlined),
                           title: Text(l10n.tr('jobs.copyPaths')),
+                        ),
+                      ),
+                    if (outputs.isNotEmpty)
+                      PopupMenuItem<_JobAction>(
+                        key: ValueKey<String>('job-lan-drop-${job.id}'),
+                        value: _JobAction.lanDrop,
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.qr_code_2),
+                          title: Text(l10n.tr('lanDrop.sendAction')),
                         ),
                       ),
                   ],
@@ -595,10 +683,29 @@ class _JobTile extends ConsumerWidget {
         await _cancel(context, ref);
       case _JobAction.retry:
         await _retry(context, ref);
+      case _JobAction.reveal:
+        await _reveal(context, outputs);
       case _JobAction.copyPaths:
         await _copyPaths(context, outputs);
       case _JobAction.lanDrop:
         await _sendLanDrop(context, ref, outputs);
+    }
+  }
+
+  Future<void> _reveal(BuildContext context, List<String> outputs) async {
+    if (outputs.isEmpty) return;
+    final l10n = AppLocalizations.of(context);
+    try {
+      await revealJobOutput(outputs.first);
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.openFolderError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
     }
   }
 
@@ -718,6 +825,10 @@ class _JobTile extends ConsumerWidget {
     if (!context.mounted) return;
     final l10n = AppLocalizations.of(context);
     final outputs = _outputs();
+    final sizeChange =
+        job.bytesIn != null && job.bytesOut != null && job.bytesIn! > 0
+        ? formatJobSizeChange(job.bytesIn!, job.bytesOut!)
+        : null;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -726,174 +837,212 @@ class _JobTile extends ConsumerWidget {
         final theme = Theme.of(sheetContext);
         final eta = _etaLabel(l10n);
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          child: Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
-              ),
-              child: ListView(
-                shrinkWrap: true,
-                children: <Widget>[
-                  Text(
-                    l10n.tr(
-                      'jobs.detailsTitle',
-                      params: <String, String>{'id': job.id},
-                    ),
-                    style: theme.textTheme.titleMedium,
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
                   ),
-                  const SizedBox(height: 12),
-                  _DetailRow(
-                    label: l10n.tr('jobs.kind'),
-                    value: localizedJobKind(job.kind, l10n),
-                  ),
-                  _DetailRow(
-                    label: l10n.tr('jobs.statusLabel'),
-                    value: l10n.tr('jobs.status.${job.status}'),
-                  ),
-                  if (job.stage != null)
-                    _DetailRow(label: l10n.tr('jobs.stage'), value: job.stage!),
-                  _DetailRow(
-                    label: l10n.tr('jobs.progressLabel'),
-                    value: l10n.tr(
-                      'jobs.progress',
-                      params: <String, String>{
-                        'percent':
-                            '${(job.progress * 100).clamp(0, 100).round()}',
-                      },
-                    ),
-                  ),
-                  if (eta != null)
-                    _DetailRow(label: l10n.tr('jobs.etaLabel'), value: eta),
-                  _DetailRow(
-                    label: l10n.tr('jobs.createdAt'),
-                    value: formatJobDateTime(
-                      DateTime.fromMillisecondsSinceEpoch(job.createdAt)
-                          .toLocal(),
-                    ),
-                  ),
-                  if (job.durationMs != null)
-                    _DetailRow(
-                      label: l10n.tr('jobs.duration'),
-                      value: formatJobDuration(job.durationMs!, l10n),
-                    ),
-                  if (job.bytesIn != null)
-                    _DetailRow(
-                      label: l10n.tr('jobs.bytesIn'),
-                      value: formatJobBytes(job.bytesIn!, l10n),
-                    ),
-                  if (job.bytesOut != null)
-                    _DetailRow(
-                      label: l10n.tr('jobs.bytesOut'),
-                      value: formatJobBytes(job.bytesOut!, l10n),
-                    ),
-                  if (outputs.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            l10n.tr('jobs.outputs'),
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        TextButton.icon(
-                          key: const ValueKey<String>('job-copy-paths-button'),
-                          onPressed: () => _copyPaths(sheetContext, outputs),
-                          icon: const Icon(Icons.copy_all_outlined, size: 18),
-                          label: Text(l10n.tr('jobs.copyPaths')),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    for (final path in outputs)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: SelectableText(
-                          path,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                  ],
-                  if (job.error != null) ...<Widget>[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            l10n.tr('common.error'),
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: job.error!),
-                            );
-                            if (!sheetContext.mounted) return;
-                            _showSnack(
-                              sheetContext,
-                              l10n.tr('jobs.errorCopied'),
-                            );
-                          },
-                          icon: const Icon(Icons.copy, size: 18),
-                          label: Text(l10n.tr('jobs.copyError')),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      job.error!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.error,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Row(
+                  child: ListView(
+                    shrinkWrap: true,
                     children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          l10n.tr('jobs.logs'),
+                      Text(
+                        l10n.tr(
+                          'jobs.detailsTitle',
+                          params: <String, String>{'id': job.id},
+                        ),
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: OmniSpace.md),
+                      _DetailRow(
+                        label: l10n.tr('jobs.kind'),
+                        value: localizedJobKind(job.kind, l10n),
+                      ),
+                      _DetailRow(
+                        label: l10n.tr('jobs.statusLabel'),
+                        value: l10n.tr('jobs.status.${job.status}'),
+                      ),
+                      if (job.stage != null)
+                        _DetailRow(
+                          label: l10n.tr('jobs.stage'),
+                          value: job.stage!,
+                        ),
+                      _DetailRow(
+                        label: l10n.tr('jobs.progressLabel'),
+                        value: l10n.tr(
+                          'jobs.progress',
+                          params: <String, String>{
+                            'percent':
+                                '${(job.progress * 100).clamp(0, 100).round()}',
+                          },
+                        ),
+                      ),
+                      if (eta != null)
+                        _DetailRow(label: l10n.tr('jobs.etaLabel'), value: eta),
+                      _DetailRow(
+                        label: l10n.tr('jobs.createdAt'),
+                        value: formatJobDateTime(
+                          DateTime.fromMillisecondsSinceEpoch(job.createdAt)
+                              .toLocal(),
+                        ),
+                      ),
+                      if (job.durationMs != null)
+                        _DetailRow(
+                          label: l10n.tr('jobs.duration'),
+                          value: formatJobDuration(job.durationMs!, l10n),
+                        ),
+                      if (job.bytesIn != null)
+                        _DetailRow(
+                          label: l10n.tr('jobs.bytesIn'),
+                          value: formatJobBytes(job.bytesIn!, l10n),
+                        ),
+                      if (job.bytesOut != null)
+                        _DetailRow(
+                          label: l10n.tr('jobs.bytesOut'),
+                          value: formatJobBytes(job.bytesOut!, l10n),
+                        ),
+                      if (sizeChange != null)
+                        _DetailRow(
+                          key: const ValueKey<String>('job-size-change'),
+                          label: l10n.tr('jobs.sizeChange'),
+                          value: sizeChange,
+                        ),
+                      if (outputs.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: OmniSpace.md),
+                        Text(
+                          l10n.tr('jobs.outputs'),
                           style: theme.textTheme.titleSmall,
                         ),
-                      ),
-                      if (logs.isNotEmpty)
-                        TextButton.icon(
-                          onPressed: () async {
-                            final text = logs
-                                .map((log) => '[${log.level}] ${log.message}')
-                                .join('\n');
-                            await Clipboard.setData(ClipboardData(text: text));
-                            if (!sheetContext.mounted) return;
-                            _showSnack(
-                              sheetContext,
-                              l10n.tr('jobs.logsCopied'),
-                            );
-                          },
-                          icon: const Icon(Icons.copy_all_outlined, size: 18),
-                          label: Text(l10n.tr('jobs.copyLogs')),
+                        const SizedBox(height: OmniSpace.xs),
+                        Wrap(
+                          spacing: OmniSpace.sm,
+                          runSpacing: OmniSpace.xs,
+                          children: <Widget>[
+                            TextButton.icon(
+                              key: const ValueKey<String>(
+                                'job-copy-paths-button',
+                              ),
+                              onPressed: () =>
+                                  _copyPaths(sheetContext, outputs),
+                              icon: const Icon(
+                                Icons.copy_all_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.tr('jobs.copyPaths')),
+                            ),
+                            TextButton.icon(
+                              key: const ValueKey<String>(
+                                'job-open-folder-button',
+                              ),
+                              onPressed: () => _reveal(sheetContext, outputs),
+                              icon: const Icon(
+                                Icons.folder_open_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.tr('jobs.openFolder')),
+                            ),
+                          ],
                         ),
+                        for (final path in outputs)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: SelectableText(
+                              path,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                      ],
+                      if (job.error != null) ...<Widget>[
+                        const SizedBox(height: OmniSpace.md),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                l10n.tr('common.error'),
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: theme.colorScheme.error,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: job.error!),
+                                );
+                                if (!sheetContext.mounted) return;
+                                _showSnack(
+                                  sheetContext,
+                                  l10n.tr('jobs.errorCopied'),
+                                );
+                              },
+                              icon: const Icon(Icons.copy, size: 18),
+                              label: Text(l10n.tr('jobs.copyError')),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          job.error!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: OmniSpace.md),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              l10n.tr('jobs.logs'),
+                              style: theme.textTheme.titleSmall,
+                            ),
+                          ),
+                          if (logs.isNotEmpty)
+                            TextButton.icon(
+                              onPressed: () async {
+                                final text = logs
+                                    .map(
+                                      (log) => '[${log.level}] ${log.message}',
+                                    )
+                                    .join('\n');
+                                await Clipboard.setData(
+                                  ClipboardData(text: text),
+                                );
+                                if (!sheetContext.mounted) return;
+                                _showSnack(
+                                  sheetContext,
+                                  l10n.tr('jobs.logsCopied'),
+                                );
+                              },
+                              icon: const Icon(
+                                Icons.copy_all_outlined,
+                                size: 18,
+                              ),
+                              label: Text(l10n.tr('jobs.copyLogs')),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (logs.isEmpty)
+                        Text(
+                          l10n.tr('jobs.noLogs'),
+                          style: theme.textTheme.bodySmall,
+                        )
+                      else
+                        for (final log in logs)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: SelectableText(
+                              '[${log.level}] ${log.message}',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  if (logs.isEmpty)
-                    Text(
-                      l10n.tr('jobs.noLogs'),
-                      style: theme.textTheme.bodySmall,
-                    )
-                  else
-                    for (final log in logs)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: SelectableText(
-                          '[${log.level}] ${log.message}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                ],
+                ),
               ),
             ),
           ),
@@ -939,7 +1088,7 @@ String formatJobBytes(int bytes, AppLocalizations l10n) {
 }
 
 class _DetailRow extends StatelessWidget {
-  const _DetailRow({required this.label, required this.value});
+  const _DetailRow({super.key, required this.label, required this.value});
 
   final String label;
   final String value;
@@ -953,7 +1102,7 @@ class _DetailRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
-            width: 120,
+            width: 140,
             child: Text(
               label,
               style: theme.textTheme.bodySmall?.copyWith(

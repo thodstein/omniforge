@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/features/ocr/ocr_tools_screen.dart';
 import 'package:omniforge/platform/windows_quick_capture.dart';
 import 'package:path/path.dart' as p;
+import 'package:xml/xml.dart' as xml;
 
 import '../support/fake_image_engine.dart';
 import '../support/fake_ocr_engine.dart';
@@ -269,7 +271,7 @@ void main() {
     );
     await _pumpAsync(tester);
     expect(find.text('OCR-движок недоступен'), findsOneWidget);
-    expect(find.textContaining('RapidOCR-json.exe'), findsOneWidget);
+    expect(find.textContaining('«Распознавание текста»'), findsOneWidget);
     final runLabel = find.text('Распознать и сохранить (1)');
     await tester.ensureVisible(runLabel);
     expect(
@@ -360,12 +362,14 @@ void main() {
     expect(input['doAngle'], isFalse);
     expect(input['extractRequisites'], isTrue);
     expect(input['index'], isTrue);
+    expect(input['docx'], isFalse);
 
     final result = jsonDecode(job.outputJson!) as Map<String, dynamic>;
     final outputs = (result['outputs'] as List).cast<String>();
     expect(outputs.any((path) => path.endsWith('_ocr.txt')), isTrue);
     expect(outputs.any((path) => path.endsWith('_ocr.md')), isTrue);
     expect(outputs.any((path) => path.endsWith('.omniforge.json')), isTrue);
+    expect(outputs.any((path) => path.endsWith('.docx')), isFalse);
     final txt = await tester.runAsync(
       () => File(p.join(h.sandbox.path, 'mixed_ru_en_ocr.txt')).readAsString(),
     );
@@ -378,6 +382,79 @@ void main() {
     await _pumpAsync(tester);
     await h.dispose(tester);
   });
+
+  testWidgets(
+    'OCR-студия: переключатель DOCX включает экспорт <base>_ocr.docx',
+    (tester) async {
+      _setSurface(tester, const Size(800, 2400));
+      final h = (await tester.runAsync(_OcrHarness.create))!;
+      final source = (await tester.runAsync(
+        () => h.copyFixture('mixed_ru_en.png'),
+      ))!;
+      await tester.pumpWidget(
+        h.app(OcrToolsScreen(initialFiles: <String>[source.path])),
+      );
+      await _pumpAsync(tester);
+
+      final docxSwitch = find.byKey(const ValueKey<String>('ocr-export-docx'));
+      expect(docxSwitch, findsOneWidget);
+      await tester.ensureVisible(docxSwitch);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(docxSwitch).value, isFalse);
+      await tester.tap(docxSwitch);
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(docxSwitch).value, isTrue);
+
+      final runLabel = find.text('Распознать и сохранить (1)');
+      await _tapButton(tester, runLabel);
+      await _waitForText(tester, 'Заданий добавлено в очередь: 1');
+      final jobs = await _waitForJobs(
+        tester,
+        h.db,
+        (items) => items.length == 1 && items.single.status == JobStatus.done,
+      );
+      final job = jobs.single;
+      final input = jsonDecode(job.inputJson) as Map<String, dynamic>;
+      expect(input['docx'], isTrue);
+      final result = jsonDecode(job.outputJson!) as Map<String, dynamic>;
+      final outputs = (result['outputs'] as List).cast<String>();
+      final docxPath = outputs.firstWhere((path) => path.endsWith('_ocr.docx'));
+      expect(p.basename(docxPath), 'mixed_ru_en_ocr.docx');
+      final metrics = (result['metrics'] as Map).cast<String, dynamic>();
+      expect(metrics['docx'], docxPath);
+
+      final bytes = (await tester.runAsync(
+        () => File(docxPath).readAsBytes(),
+      ))!;
+      expect(bytes.sublist(0, 2), <int>[0x50, 0x4B]);
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final names = archive.files
+          .map((file) => file.name)
+          .toList(growable: false);
+      expect(
+        names,
+        containsAll(<String>[
+          '[Content_Types].xml',
+          '_rels/.rels',
+          'word/document.xml',
+          'word/styles.xml',
+          'word/numbering.xml',
+        ]),
+      );
+      for (final name in names) {
+        if (!name.endsWith('.xml') && !name.endsWith('.rels')) continue;
+        final part = archive.findFile(name)!;
+        final content = utf8.decode(part.readBytes()!);
+        xml.XmlDocument.parse(content);
+        if (name == 'word/document.xml') {
+          expect(content, contains('Тестовый текст OCR'));
+        }
+      }
+      expect(h.tempManager.rootDir.listSync(), isEmpty);
+      await _pumpAsync(tester);
+      await h.dispose(tester);
+    },
+  );
 
   testWidgets('OCR-студия: раскладка текста и игнорируемые области', (
     tester,

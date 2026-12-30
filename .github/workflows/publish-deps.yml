@@ -1,0 +1,57 @@
+name: Publish Dependencies
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-deps:
+    name: Pack & publish neutral dependency packages
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Fetch portable engines and models
+        shell: pwsh
+        run: ./scripts/fetch_engines.ps1 -WhisperModel small
+
+      - name: Install office suite
+        shell: pwsh
+        run: ./scripts/install_libreoffice.ps1
+
+      - name: Pack neutral dependency archives
+        shell: pwsh
+        run: ./scripts/pack_dependencies.ps1
+
+      - name: Publish deps-latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Get-ChildItem build/deps -File | Where-Object { $_.Name -like 'of-dep-*.zip' -or $_.Name -eq 'dependencies.json' } | ForEach-Object { $_.FullName }
+          if ($assets.Count -eq 0) { throw 'No dependency assets were packed' }
+          $exists = $true
+          try { gh release view deps-latest *> $null } catch { $exists = $false }
+          if (-not $exists) {
+            gh release create deps-latest @assets --title 'OmniForge dependencies' --notes 'Neutral-named component packages for OmniForge in-app installer.'
+          } else {
+            gh release upload deps-latest @assets --clobber
+          }
+
+      - name: Publish manifest to deps branch
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build/deps-branch -Force | Out-Null
+          Copy-Item build/deps/dependencies.json build/deps-branch/dependencies.json
+          Push-Location build/deps-branch
+          git init -q
+          git config user.name 'OmniForge Bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add dependencies.json
+          git commit -q -m 'chore(deps): publish dependency manifest'
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:deps
+          Pop-Location

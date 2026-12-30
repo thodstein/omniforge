@@ -863,6 +863,150 @@ void main() {
     });
 
     test(
+      'frameRate и sampleRate пробрасываются и попадают в метрики',
+      () async {
+        final mov = await h.writeFile('fps.mov', <int>[1, 2, 3]);
+        final videoJob = await h.runJob('convert.file', <String, Object?>{
+          'source': mov.path,
+          'targetFormat': 'mp4',
+          'frameRate': 29.97,
+          'sampleRate': 48000,
+        });
+        expect(p.basename(jobOutputs(videoJob).single), 'fps.mp4');
+        final videoCall = lastConvertCall();
+        expect(videoCall['frameRate'], 29.97);
+        expect(videoCall['sampleRate'], 48000);
+        final videoMetrics = jobMetrics(videoJob);
+        expect(videoMetrics['frame_rate'], 29.97);
+        expect(videoMetrics['sample_rate'], 48000);
+
+        final wav = await h.writeFile('rate.wav', <int>[4, 5]);
+        final audioJob = await h.runJob('convert.file', <String, Object?>{
+          'source': wav.path,
+          'targetFormat': 'mp3',
+          'sampleRate': 44100,
+        });
+        expect(p.basename(jobOutputs(audioJob).single), 'rate.mp3');
+        final audioCall = lastConvertCall();
+        expect(audioCall['sampleRate'], 44100);
+        expect(audioCall['frameRate'], isNull);
+        final audioMetrics = jobMetrics(audioJob);
+        expect(audioMetrics['frame_rate'], isNull);
+        expect(audioMetrics['sample_rate'], 44100);
+        h.expectTempCleaned();
+      },
+    );
+
+    test('ошибки валидации frameRate и sampleRate до запуска движка', () async {
+      final mov = await h.writeFile('bad_rate.mov', <int>[1, 2, 3]);
+      final wav = await h.writeFile('bad_rate.wav', <int>[1, 2]);
+      Future<String> failMessage(
+        String source,
+        String targetFormat,
+        Map<String, Object?> extra,
+      ) async {
+        final convertsBefore = h.media.calls
+            .where((call) => call['operation'] == 'convert')
+            .length;
+        final job = await h.runJob('convert.file', <String, Object?>{
+          'source': source,
+          'targetFormat': targetFormat,
+          ...extra,
+        }, expectDone: false);
+        expect(job.status, JobStatus.failed);
+        expect(
+          h.media.calls.where((call) => call['operation'] == 'convert').length,
+          convertsBefore,
+          reason: 'валидация должна происходить до запуска движка',
+        );
+        return job.error ?? '';
+      }
+
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{'frameRate': 0.5}),
+        contains('Частота кадров'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{'frameRate': 241}),
+        contains('Частота кадров'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'frameRate': 'abc',
+        }),
+        contains('frameRate'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'sampleRate': 7999,
+        }),
+        contains('Частота дискретизации'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'sampleRate': 192001,
+        }),
+        contains('Частота дискретизации'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'sampleRate': '44100.5',
+        }),
+        contains('sampleRate'),
+      );
+      expect(
+        await failMessage(wav.path, 'mp3', <String, Object?>{'frameRate': 24}),
+        contains('не применим'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'copyVideo': true,
+          'frameRate': 24,
+        }),
+        contains('copyVideo'),
+      );
+      expect(
+        await failMessage(mov.path, 'mp4', <String, Object?>{
+          'copyAudio': true,
+          'sampleRate': 44100,
+        }),
+        contains('copyAudio'),
+      );
+      expect(
+        await failMessage(wav.path, 'amr', <String, Object?>{
+          'sampleRate': 44100,
+        }),
+        contains('8000'),
+      );
+      expect(
+        await failMessage(wav.path, '3cx.wav', <String, Object?>{
+          'sampleRate': 44100,
+        }),
+        contains('8000'),
+      );
+      // Валидные граничные значения проходят валидацию.
+      final minJob = await h.runJob('convert.file', <String, Object?>{
+        'source': mov.path,
+        'targetFormat': 'mp4',
+        'frameRate': 1,
+        'sampleRate': 8000,
+      });
+      expect(lastConvertCall()['frameRate'], 1.0);
+      expect(lastConvertCall()['sampleRate'], 8000);
+      final maxJob = await h.runJob('convert.file', <String, Object?>{
+        'source': mov.path,
+        'targetFormat': 'mp4',
+        'frameRate': 240,
+        'sampleRate': 192000,
+      });
+      expect(lastConvertCall()['frameRate'], 240.0);
+      expect(lastConvertCall()['sampleRate'], 192000);
+      expect(minJob.status, JobStatus.done);
+      expect(maxJob.status, JobStatus.done);
+      h.expectTempCleaned();
+    });
+
+    test(
       'ошибки валидации опций: CRF, пресет, кодеки, масштаб, конфликты',
       () async {
         final mov = await h.writeFile('bad.mov', <int>[1, 2, 3]);

@@ -202,6 +202,21 @@ void main() {
       expect(_metrics(rangesJob)['parts'], 3);
       expect(_metrics(rangesJob)['labels'], <String>['1-2', '4', '7-9']);
 
+      final rangesEndDir = Directory(p.join(outputDir.path, 'ranges_end'))
+        ..createSync(recursive: true);
+      final rangesEndJob = await runJob('pdf.split', <String, Object?>{
+        'source': merged.path,
+        'mode': 'ranges',
+        'ranges': '1-2, 4, 7-End',
+        'outputDir': rangesEndDir.path,
+      });
+      final endOutputs = _outputs(rangesEndJob).map(File.new).toList();
+      expect(endOutputs, hasLength(3));
+      expect(await engine.info(endOutputs[0]).then((i) => i.pageCount), 2);
+      expect(await engine.info(endOutputs[1]).then((i) => i.pageCount), 1);
+      expect(await engine.info(endOutputs[2]).then((i) => i.pageCount), 3);
+      expect(_metrics(rangesEndJob)['labels'], <String>['1-2', '4', '7-9']);
+
       final stepsJob = await runJob('pdf.split', <String, Object?>{
         'source': merged.path,
         'mode': 'steps',
@@ -275,6 +290,35 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
         isTrue,
       );
       expect(_metrics(bookmarkJob)['parts'], 3);
+      expect(_metrics(bookmarkJob)['bookmark_depth'], 0);
+
+      // Ограничение глубины закладок: только верхний уровень H1.
+      final bookmarkDepthDir = Directory(p.join(outputDir.path, 'bookmarks_d1'))
+        ..createSync(recursive: true);
+      final bookmarkDepthJob = await runJob('pdf.split', <String, Object?>{
+        'source': bookmarked.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 1,
+        'outputDir': bookmarkDepthDir.path,
+      });
+      final depthOutputs = _outputs(bookmarkDepthJob).map(File.new).toList();
+      expect(depthOutputs, hasLength(3));
+      expect(_metrics(bookmarkDepthJob)['bookmark_depth'], 1);
+      expect(
+        depthOutputs.any(
+          (file) => p.basename(file.path).contains('Спороношение'),
+        ),
+        isTrue,
+      );
+      expect(
+        depthOutputs.any((file) => p.basename(file.path).contains('Мицелий')),
+        isFalse,
+      );
+      var depthTotalPages = 0;
+      for (final file in depthOutputs) {
+        depthTotalPages += (await engine.info(file)).pageCount;
+      }
+      expect(depthTotalPages, 4);
 
       // Разбиение по белым листам-разделителям.
       final blankSource = File(p.join(inputDir.path, 'with_blank.pdf'));
@@ -1369,7 +1413,7 @@ doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplica
     expect(noop.error, contains('Не выбрано действие'));
   }, skip: skipReason);
 
-  group('pdf.metadata / pdf.toImages / pdf.flatten (FakePdfEngine)', () {
+  group('pdf.split / pdf.metadata / pdf.toImages / pdf.flatten (FakePdfEngine)', () {
     late Directory fakeSandbox;
     late Directory fakeInput;
     late Directory fakeOutput;
@@ -1736,6 +1780,146 @@ doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplica
         queue.dispose();
         await db.close();
       }
+    });
+
+    test('pdf.split: End/конец в диапазонах и глубина закладок', () async {
+      final source = File(p.join(fakeInput.path, 'split.pdf'))
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+
+      final rangeJob = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'ranges',
+        'ranges': '1, 2-КОНЕЦ',
+        'outputDir': fakeOutput.path,
+      });
+      expect(_metrics(rangeJob)['parts'], 2);
+      expect(_metrics(rangeJob)['labels'], <String>['1', '2-3']);
+      final rangeCalls = fakeEngine.calls
+          .where((call) => call['operation'] == 'extractPages')
+          .toList();
+      expect(rangeCalls.map((call) => call['pages']).toList(), <Object?>[
+        <int>[0],
+        <int>[1, 2],
+      ]);
+
+      fakeEngine.calls.clear();
+      fakeEngine.pageCount = 4;
+      fakeEngine.outlineItems = const <PdfOutlineItem>[
+        PdfOutlineItem(
+          title: 'Глава 1',
+          pageIndex: 0,
+          children: <PdfOutlineItem>[
+            PdfOutlineItem(
+              title: 'Раздел 1.1',
+              pageIndex: 1,
+              children: <PdfOutlineItem>[
+                PdfOutlineItem(title: 'Пункт 1.1.1', pageIndex: 2),
+              ],
+            ),
+          ],
+        ),
+        PdfOutlineItem(title: 'Глава 2', pageIndex: 3),
+      ];
+
+      Future<void> expectAllLevels(Object? depth, String dirName) async {
+        fakeEngine.calls.clear();
+        final dir = Directory(p.join(fakeOutput.path, dirName))
+          ..createSync(recursive: true);
+        final input = <String, Object?>{
+          'source': source.path,
+          'mode': 'bookmarks',
+          'outputDir': dir.path,
+        };
+        if (depth != null) input['bookmarkDepth'] = depth;
+        final job = await runFakeJob('pdf.split', input);
+        expect(_metrics(job)['bookmark_depth'], 0);
+        expect(_metrics(job)['parts'], 4);
+        expect(_metrics(job)['labels'], <String>[
+          'Глава 1',
+          'Раздел 1.1',
+          'Пункт 1.1.1',
+          'Глава 2',
+        ]);
+        final calls = fakeEngine.calls
+            .where((call) => call['operation'] == 'extractPages')
+            .toList();
+        expect(calls.map((call) => call['pages']).toList(), <Object?>[
+          <int>[0],
+          <int>[1],
+          <int>[2],
+          <int>[3],
+        ]);
+      }
+
+      await expectAllLevels(null, 'bookmarks_all');
+      await expectAllLevels(0, 'bookmarks_zero');
+
+      fakeEngine.calls.clear();
+      final depthOneDir = Directory(p.join(fakeOutput.path, 'bookmarks_d1'))
+        ..createSync(recursive: true);
+      final depthOneJob = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 1,
+        'outputDir': depthOneDir.path,
+      });
+      expect(_metrics(depthOneJob)['bookmark_depth'], 1);
+      expect(_metrics(depthOneJob)['labels'], <String>['Глава 1', 'Глава 2']);
+      final depthOneCalls = fakeEngine.calls
+          .where((call) => call['operation'] == 'extractPages')
+          .toList();
+      expect(depthOneCalls.map((call) => call['pages']).toList(), <Object?>[
+        <int>[0, 1, 2],
+        <int>[3],
+      ]);
+
+      fakeEngine.calls.clear();
+      final depthTwoDir = Directory(p.join(fakeOutput.path, 'bookmarks_d2'))
+        ..createSync(recursive: true);
+      final depthTwoJob = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 2,
+        'outputDir': depthTwoDir.path,
+      });
+      expect(_metrics(depthTwoJob)['labels'], <String>[
+        'Глава 1',
+        'Раздел 1.1',
+        'Глава 2',
+      ]);
+      final depthTwoCalls = fakeEngine.calls
+          .where((call) => call['operation'] == 'extractPages')
+          .toList();
+      expect(depthTwoCalls.map((call) => call['pages']).toList(), <Object?>[
+        <int>[0],
+        <int>[1, 2],
+        <int>[3],
+      ]);
+
+      final badDepth = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 7,
+      }, expectDone: false);
+      expect(badDepth.status, JobStatus.failed);
+      expect(badDepth.error, contains('Глубина закладок'));
+
+      final badDepthText = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 'abc',
+      }, expectDone: false);
+      expect(badDepthText.status, JobStatus.failed);
+      expect(badDepthText.error, contains('Глубина закладок'));
+
+      final badDepthFraction = await runFakeJob('pdf.split', <String, Object?>{
+        'source': source.path,
+        'mode': 'bookmarks',
+        'bookmarkDepth': 1.5,
+      }, expectDone: false);
+      expect(badDepthFraction.status, JobStatus.failed);
+      expect(badDepthFraction.error, contains('Глубина закладок'));
+      fakeEngine.pageCount = 3;
     });
 
     test('pdf.flatten: флаги, метрики, очистка и ошибки', () async {

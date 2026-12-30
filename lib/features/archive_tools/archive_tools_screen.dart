@@ -81,6 +81,7 @@ class _ArchiveToolsScreenState extends ConsumerState<ArchiveToolsScreen> {
   ArchiveToolMode _mode = ArchiveToolMode.create;
   String _format = 'zip';
   bool _encryptHeaders = false;
+  bool _batchPerInput = false;
   bool _processing = false;
   String? _outputDir;
 
@@ -301,13 +302,18 @@ class _ArchiveToolsScreenState extends ConsumerState<ArchiveToolsScreen> {
       throw _ValidationError(l10n.tr('archiveTools.volumesOnlyZip7z'));
     }
     if (_format == 'gz' || _format == 'bz2' || _format == 'xz') {
-      if (_files.length != 1 || _isDirectoryPath(_files.first)) {
-        throw _ValidationError(
-          l10n.tr(
-            'archiveTools.singleFileOnly',
-            params: <String, String>{'format': _format.toUpperCase()},
-          ),
-        );
+      final singleFormatError = l10n.tr(
+        'archiveTools.singleFileOnly',
+        params: <String, String>{'format': _format.toUpperCase()},
+      );
+      if (_batchPerInput) {
+        // В пакетном режиме каждый файл сжимается в отдельный архив,
+        // поэтому папки по-прежнему недопустимы, а несколько файлов — можно.
+        if (_files.any(_isDirectoryPath)) {
+          throw _ValidationError(singleFormatError);
+        }
+      } else if (_files.length != 1 || _isDirectoryPath(_files.first)) {
+        throw _ValidationError(singleFormatError);
       }
     }
     final password = _passwordController.text;
@@ -326,6 +332,7 @@ class _ArchiveToolsScreenState extends ConsumerState<ArchiveToolsScreen> {
         'compressionLevel': level,
         if (hasPassword) 'password': password,
         'encryptHeaders': encryptHeaders,
+        'batchPerInput': _batchPerInput,
         if (volume > 0) 'volumeMb': volume,
         ..._outputInput(),
       },
@@ -681,6 +688,18 @@ class _ArchiveToolsScreenState extends ConsumerState<ArchiveToolsScreen> {
                   : (value) => setState(() => _encryptHeaders = value),
             ),
           ],
+          const SizedBox(height: 4),
+          SwitchListTile(
+            key: const ValueKey<String>('archive-batch-per-input'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(l10n.tr('archiveTools.batchPerInput')),
+            subtitle: Text(l10n.tr('archiveTools.batchPerInputHint')),
+            value: _batchPerInput,
+            onChanged: _processing
+                ? null
+                : (value) => setState(() => _batchPerInput = value),
+          ),
           const SizedBox(height: 12),
           Text(l10n.tr('archiveTools.hint.create'), style: hintStyle),
         ]);

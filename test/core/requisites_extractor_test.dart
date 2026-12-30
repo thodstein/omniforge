@@ -41,6 +41,102 @@ void main() {
         <String>['2024-12-31:document_date', '2024-02-01:document_date'],
       );
     });
+
+    test('русские даты: падежные формы, суффикс дня, «г.» без точки', () {
+      const text =
+          'Договор от 14 мая 2024 г. действует до 14 мая 2024. '
+          'Подписан 5.03.2024, 1 января 2024 года и 14-го февраля 2024 г. '
+          'Отчёт за 2 май 2024. Отчёт 9 сентябре 2024г.';
+      final result = RequisitesExtractor.extract(text);
+      final byKey = <String, ExtractedDate>{
+        for (final date in result.dates) '${date.dateIso}|${date.type}': date,
+      };
+      expect(byKey['2024-05-14|issue_date'], isNotNull);
+      expect(
+        byKey['2024-05-14|issue_date']!.rawText,
+        contains('14 мая 2024 г.'),
+      );
+      expect(byKey['2024-05-14|valid_until'], isNotNull);
+      expect(byKey['2024-05-14|valid_until']!.rawText, '14 мая 2024');
+      expect(byKey['2024-03-05|document_date'], isNotNull);
+      expect(byKey['2024-01-01|document_date'], isNotNull);
+      expect(byKey['2024-02-14|document_date'], isNotNull);
+      expect(
+        byKey['2024-02-14|document_date']!.rawText,
+        contains('14-го февраля'),
+      );
+      expect(byKey['2024-05-02|document_date'], isNotNull);
+      expect(byKey['2024-09-09|document_date'], isNotNull);
+      expect(byKey['2024-09-09|document_date']!.rawText, contains('2024г.'));
+    });
+
+    test('все месяцы и падежные формы нормализуются в ISO', () {
+      const formsByMonth = <int, List<String>>{
+        1: <String>[
+          'январь',
+          'января',
+          'январю',
+          'январем',
+          'январём',
+          'январе',
+        ],
+        2: <String>[
+          'февраль',
+          'февраля',
+          'февралю',
+          'февралем',
+          'февралём',
+          'феврале',
+        ],
+        3: <String>['март', 'марта', 'марту', 'мартом', 'марте'],
+        4: <String>['апрель', 'апреля', 'апрелю', 'апрелем', 'апреле'],
+        5: <String>['май', 'мая', 'маю', 'маем', 'мае'],
+        6: <String>['июнь', 'июня', 'июню', 'июнем', 'июне'],
+        7: <String>['июль', 'июля', 'июлю', 'июлем', 'июле'],
+        8: <String>['август', 'августа', 'августу', 'августом', 'августе'],
+        9: <String>[
+          'сентябрь',
+          'сентября',
+          'сентябрю',
+          'сентябрем',
+          'сентябрём',
+          'сентябре',
+        ],
+        10: <String>[
+          'октябрь',
+          'октября',
+          'октябрю',
+          'октябрем',
+          'октябрём',
+          'октябре',
+        ],
+        11: <String>[
+          'ноябрь',
+          'ноября',
+          'ноябрю',
+          'ноябрем',
+          'ноябрём',
+          'ноябре',
+        ],
+        12: <String>[
+          'декабрь',
+          'декабря',
+          'декабрю',
+          'декабрем',
+          'декабрём',
+          'декабре',
+        ],
+      };
+      for (final entry in formsByMonth.entries) {
+        for (final form in entry.value) {
+          final month = entry.key.toString().padLeft(2, '0');
+          final result = RequisitesExtractor.extract('Дата 10 $form 2025');
+          expect(result.dates.map((date) => date.dateIso).toList(), <String>[
+            '2025-$month-10',
+          ], reason: 'форма «$form»');
+        }
+      }
+    });
   });
 
   group('RequisitesExtractor: номера документов', () {
@@ -201,6 +297,53 @@ void main() {
       expect(result.amounts, isEmpty);
       expect(result.vatRate, isNull);
       expect(result.vatAmount, isNull);
+    });
+
+    test('валюты: евро, доллары и сокращение «р.»', () {
+      const text =
+          'Цена 1 000,00 евро и 2 500,50 долларов США, '
+          'доставка 300 р. и 450 руб.';
+      final result = RequisitesExtractor.extract(text);
+      final byAmount = <String, ExtractedAmount>{
+        for (final amount in result.amounts) amount.amount: amount,
+      };
+      expect(byAmount['1000.00']!.currency, 'EUR');
+      expect(byAmount['1000.00']!.rawText, contains('евро'));
+      expect(byAmount['2500.50']!.currency, 'USD');
+      expect(byAmount['2500.50']!.rawText, contains('долларов'));
+      expect(byAmount['300.00']!.currency, 'RUB');
+      expect(byAmount['300.00']!.rawText, contains('р.'));
+      expect(byAmount['450.00']!.currency, 'RUB');
+    });
+
+    test('НДС в скобках и валютные итоги', () {
+      const text =
+          'Итого: 120 000,00 руб., в том числе НДС (20%) — 20 000,00 руб.';
+      final result = RequisitesExtractor.extract(text);
+      expect(result.vatRate, 20);
+      expect(result.vatAmount, '20000.00');
+      expect(result.amounts, hasLength(2));
+      final total = result.amounts.first;
+      expect(total.amount, '120000.00');
+      expect(total.context, 'total');
+      expect(total.vatRate, 20);
+      expect(total.vatAmount, '20000.00');
+      final vat = result.amounts.last;
+      expect(vat.amount, '20000.00');
+      expect(vat.context, 'vat');
+      expect(vat.vatRate, 20);
+
+      final euro = RequisitesExtractor.extract(
+        'Стоимость с НДС (10%): 1 100,00 евро',
+      );
+      expect(euro.vatRate, 10);
+      expect(euro.vatAmount, isNull);
+      expect(euro.amounts, hasLength(1));
+      final amount = euro.amounts.single;
+      expect(amount.amount, '1100.00');
+      expect(amount.currency, 'EUR');
+      expect(amount.context, 'total');
+      expect(amount.vatRate, 10);
     });
   });
 

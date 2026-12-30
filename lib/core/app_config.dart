@@ -64,6 +64,19 @@ class AppConfig {
     ];
   }
 
+  /// Ветка и манифест компонентов (установка по явной кнопке из нашего репозитория).
+  static const String depsBranch = 'deps';
+  static const String depsManifestName = 'dependencies.json';
+  static const String depsReleaseTag = 'deps-latest';
+
+  /// Источники манифеста компонентов в порядке приоритета.
+  static List<String> get dependencyManifestUrls => <String>[
+    'https://raw.githack.com/$repoSlug/$depsBranch/$depsManifestName',
+    'https://raw.githubusercontent.com/$repoSlug/$depsBranch/$depsManifestName',
+    'https://cdn.jsdelivr.net/gh/$repoSlug@$depsBranch/$depsManifestName',
+    'https://github.com/$repoSlug/releases/download/$depsReleaseTag/$depsManifestName',
+  ];
+
   /// Шаблоны зеркал для скачивания файлов (`{url}` подставляется как есть).
   static List<String> get mirrorTemplates {
     if (_mirrorTemplatesDefine.trim().isNotEmpty) {

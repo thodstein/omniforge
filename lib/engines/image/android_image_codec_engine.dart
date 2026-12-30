@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
 
 import '../../core/error/app_exception.dart';
 import '../../core/image/jpeg_exif_editor.dart';
@@ -207,6 +208,19 @@ class AndroidImageCodecEngine implements ImageEngine {
     int? percent,
     CancellationToken? cancel,
   }) async {
+    if (isSideResizeMode(mode)) {
+      return _resizeBySide(
+        source,
+        target,
+        width: width,
+        height: height,
+        allowEnlarge: allowEnlarge,
+        quality: quality,
+        mode: normalizeImageResizeMode(mode),
+        percent: percent,
+        cancel: cancel,
+      );
+    }
     await _call<String>('resize', <String, Object?>{
       'source': source.path,
       'target': target.path,
@@ -218,6 +232,155 @@ class AndroidImageCodecEngine implements ImageEngine {
       'percent': percent,
     }, cancel: cancel);
     return target;
+  }
+
+  /// Режимы `longSide`/`shortSide`: точные целевые размеры вычисляются в Dart
+  /// (заголовок изображения читается через `package:image`, ориентация — из
+  /// EXIF/нативного `identify`), а нативный кодек масштабирует в кадр точного
+  /// размера (`fill`) без искажения пропорций (расхождение округления ≤ 1 px).
+  Future<File> _resizeBySide(
+    File source,
+    File target, {
+    int? width,
+    int? height,
+    required bool allowEnlarge,
+    int? quality,
+    required String mode,
+    int? percent,
+    CancellationToken? cancel,
+  }) async {
+    if (!_isAndroid) {
+      throw const EngineException(
+        'Нативная обработка изображений доступна только в сборке для Android.',
+      );
+    }
+    if (percent != null) {
+      throw EngineException(
+        'Для режима «$mode» процент масштабирования не используется: '
+        'укажите ширину или высоту.',
+      );
+    }
+    final hasWidth = width != null && width > 0;
+    final hasHeight = height != null && height > 0;
+    if (!hasWidth && !hasHeight) {
+      throw EngineException('Для режима «$mode» укажите ширину или высоту.');
+    }
+    final requested = width != null && width > 0 ? width : (height ?? 0);
+    cancel?.throwIfCancelled();
+    final sourceSize = await _readOrientedSize(source, cancel: cancel);
+    final computed = computeSideResizeTarget(
+      sourceWidth: sourceSize.width,
+      sourceHeight: sourceSize.height,
+      target: requested,
+      longSide: mode == 'longSide',
+      allowEnlarge: allowEnlarge,
+    );
+    cancel?.throwIfCancelled();
+    await _call<String>('resize', <String, Object?>{
+      'source': source.path,
+      'target': target.path,
+      'width': computed.width,
+      'height': computed.height,
+      'allowEnlarge': true,
+      'quality': quality,
+      'mode': 'fill',
+      'percent': null,
+    }, cancel: cancel);
+    return target;
+  }
+
+  Future<({int width, int height})> _readOrientedSize(
+    File source, {
+    CancellationToken? cancel,
+  }) async {
+    if (!await source.exists()) {
+      throw EngineException('Исходный файл не найден: ${source.path}');
+    }
+    final List<int> bytes;
+    try {
+      bytes = await source.readAsBytes();
+    } on FileSystemException catch (error) {
+      throw EngineException(
+        'Не удалось прочитать изображение: ${error.message}',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    final header = _readHeaderInfo(bytes);
+    if (header != null) {
+      return _applyOrientation(header.width, header.height, header.orientation);
+    }
+    final identified = await _call<Map<Object?, Object?>>(
+      'identify',
+      <String, Object?>{'path': source.path},
+      cancel: cancel,
+    );
+    final width = (identified['width'] as num?)?.toInt() ?? 0;
+    final height = (identified['height'] as num?)?.toInt() ?? 0;
+    if (width <= 0 || height <= 0) {
+      throw const EngineException('Не удалось определить размеры изображения.');
+    }
+    var orientation = 1;
+    final metadata = identified['metadata'];
+    if (metadata is Map) {
+      for (final entry in metadata.entries) {
+        if ('${entry.key}'.toLowerCase().endsWith('orientation')) {
+          orientation = _parseExifOrientation(entry.value);
+          break;
+        }
+      }
+    }
+    return _applyOrientation(width, height, orientation);
+  }
+
+  ({int width, int height, int orientation})? _readHeaderInfo(List<int> bytes) {
+    if (bytes.isEmpty) return null;
+    final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    try {
+      final decoder = img.findDecoderForData(data);
+      if (decoder == null) return null;
+      final info = decoder.startDecode(data);
+      if (info == null || info.width <= 0 || info.height <= 0) return null;
+      var orientation = 1;
+      if (decoder is img.JpegDecoder) {
+        try {
+          final jpeg = img.JpegData()..readInfo(data);
+          orientation = jpeg.exif.imageIfd.orientation ?? 1;
+        } on Object {
+          orientation = 1;
+        }
+      }
+      return (width: info.width, height: info.height, orientation: orientation);
+    } on Object {
+      return null;
+    }
+  }
+
+  int _parseExifOrientation(Object? raw) {
+    if (raw is int) return raw;
+    final text = '${raw ?? ''}'.trim();
+    final parsed = int.tryParse(text);
+    if (parsed != null) {
+      if (parsed == 90) return 6;
+      if (parsed == 180) return 3;
+      if (parsed == 270) return 8;
+      return parsed;
+    }
+    return 1;
+  }
+
+  ({int width, int height}) _applyOrientation(
+    int width,
+    int height,
+    int orientation,
+  ) {
+    if (orientation == 5 ||
+        orientation == 6 ||
+        orientation == 7 ||
+        orientation == 8) {
+      return (width: height, height: width);
+    }
+    return (width: width, height: height);
   }
 
   @override

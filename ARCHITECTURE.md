@@ -23,14 +23,17 @@ OmniForge/
 │   ├── main.dart                  # точка входа, ProviderScope, инициализация
 │   ├── app.dart                   # MaterialApp, темы, локализация, оболочка
 │   ├── core/
-│   │   ├── app_config.dart        # версия, источники обновлений, зеркала
+│   │   ├── app_config.dart        # версия, источники обновлений и компонентов, зеркала
 │   │   ├── app_version.dart       # semver + сравнение версий
+│   │   ├── deps/                  # каталог компонентов, манифест и установщик из нашего репозитория
+│   │   ├── content/               # контент доноров: подборки, советы, пресеты File Converter, каталог форматов
+│   │   ├── widgets/               # общие компоненты дизайн-системы (WorkspaceHeader, SurfacePanel и др.)
 │   │   ├── error/                 # доменные ошибки (EngineException, CancelledException, PathNotAllowedException)
 │   │   ├── storage/               # Drift AppDatabase, миграции, репозитории, SecureStore
 │   │   ├── process/               # ProcessRunner, CancellationToken, TempFileManager, FfmpegProgressParser
 │   │   ├── security/              # AuthService (биометрия/PIN), PathGuard (allowlist)
-│   │   ├── theme/                 # MD3 дизайн-токены, светлая/тёмная темы
-│   │   └── l10n/                  # русские строки + архитектурная поддержка локализации
+│   │   ├── theme/                 # OmniTokens/AppTheme: светлая/тёмная темы, Montserrat/Roboto
+│   │   └── l10n/                  # русские/английские строки, синхронные ключи
 │   ├── engines/                   # ProcessingEngineAdapter и реализации
 │   │   ├── base_engine.dart       # ProcessingEngineAdapter, EngineHealth, EngineCapability
 │   │   ├── engine_registry.dart   # обнаружение движков, health-check
@@ -40,17 +43,20 @@ OmniForge/
 │   │   ├── shell/                 # адаптивный каркас (NavigationRail ↔ NavigationBar)
 │   │   ├── dashboard/             # рабочая область, drag-and-drop, очередь
 │   │   ├── jobs/                  # история задач
-│   │   ├── settings/              # настройки, движки, обновления, безопасность
+│   │   ├── settings/              # настройки, компоненты, обновления, безопасность
+│   │   ├── utilities/             # офлайн-утилиты: контрольные суммы, QR, текстовые инструменты
 │   │   └── updates/               # явное обновление по кнопке (манифест, зеркала, SHA-256)
 │   └── platform/                  # MethodChannel/FFI-мосты (Android updater, биометрия, tray)
 ├── android/ windows/              # нативные раннеры Flutter
 ├── engines/ models/               # портативные движки и ONNX/GGML-модели (git-ignored, fetch-скрипты)
 ├── donors/                        # 9 репозиториев-доноров (git-ignored)
-├── scripts/                       # fetch_engines.ps1, fetch_android_models.sh, fetch_donors.ps1/.sh, of-guard.mjs, keep-awake.ps1
+├── assets/                        # donor/fileconverter/*.xml, fonts/Montserrat*, фонты DONORS.md
+├── scripts/                       # fetch_engines.ps1, install_libreoffice.ps1, pack_dependencies.ps1, fetch_android_models.sh, fetch_donors.ps1/.sh, of-guard.mjs, keep-awake.ps1
 ├── tools/of-guard/                # Rust CLI проверок репозитория
 ├── test/                          # unit/widget/integration тесты, fixtures/
 ├── .opencode/                     # агенты, команды, плагины, навыки OpenCode
 ├── .github/workflows/build.yml    # кнопка Run workflow → сборка → Releases + манифест обновлений
+├── .github/workflows/publish-deps.yml # workflow_dispatch → Release deps-latest + ветка deps
 └── docs/                          # спецификации, память, обзоры
 ```
 
@@ -1437,3 +1443,65 @@ aiff/wma/amr`) и AMR-ветка FFmpeg (mono 8 кГц, `libopencore_amrnb`, 5�
   keep-форматы ограничены кодеками `package:image`, анимированные GIF/WebP — пофреймово; `image.split` держит
   фрагменты в памяти (до 20×20); OCR-игнор удаляет блок только целиком, поворот — при polygon; `single_none`/
   `multi_none` склеивают строки разделителем; `ogv`/`mpg` с явным CRF/пресетом ограничены кодеками.
+
+### 14.14. Седьмой проход /max (2026-12-31): компоненты из нашего репозитория, дизайн-система, донор-контент, утилиты и доводка
+
+- **Компоненты (зависимости) из нашего репозитория.** `lib/core/deps/dependency_catalog.dart` — 9 нейтральных
+  пакетов (`archive`, `pdf`, `graphics`, `media`, `documents`, `markup`, `djvu`, `ocr`, `speech`) с `engineIds`,
+  `assetName`, `requiredFiles`, `applicationPaths`; видимые названия — только через ключи l10n (без сторонних
+  брендов). `DependencyManifest` (format 1) проверяет `id`/`version`/`file_name`/`size`/`sha256`/`urls` и
+  нормализует относительные пути. `DependencyInstaller` (`lib/core/deps/dependency_installer.dart`) качает
+  `dependencies.json` и `of-dep-<id>.zip` только с хостов `DependencyInstaller.allowedHosts`
+  (`github.com`, `raw.githubusercontent.com`, `raw.githack.com`, `cdn.jsdelivr.net`, GitHub asset-хосты; по HTTP —
+  только loopback), проверяет `Content-Length`, потоковый счётчик размера и SHA-256 chunked-хешем, затем
+  распаковывает ZIP во временный каталог и переносит файлы только в `engines/` и `models/`: отказ при
+  traversal/абсолютных путях, symlink/не-файлах, неподдерживаемом корне, пустом архиве; пишет маркер
+  `.omni-deps/<id>.json`; стадии `manifest → download → verify → extract → done`; `installAll` возвращает
+  `installed`/`failures`. `AppConfig.dependencyManifestUrls` — источники `deps`/`deps-latest`; провайдер
+  `dependencyInstallerProvider` в `providers.dart` использует `sidecarPathsProvider`. UI —
+  `lib/features/settings/engines_section.dart` («Компоненты»): плитки с нейтральными названиями, описанием,
+  версиями, статусом, прогрессом/этапами, ошибкой; кнопки «Установить» (`dep-install-<id>`) и «Установить все»
+  (`deps-install-all-button`), SnackBar; `engineHealthProvider` инвалидируется после установки. Упаковка и
+  публикация — `scripts/pack_dependencies.ps1` (`build/deps/of-dep-<id>.zip` + `dependencies.json`) и
+  `.github/workflows/publish-deps.yml` (`workflow_dispatch`: fetch_engines + install_libreoffice + pack →
+  Release `deps-latest` + манифест в ветку `deps`). Аудит Zero Telemetry разрешает `dependency_installer.dart` в
+  списке HTTP-импортёров (явная кнопка, только наши хосты); регекс URL-хостов проходит, т.к. все шаблоны URL
+  сосредоточены в `app_config.dart`.
+- **Дизайн-система и UI.** `AppTheme`/`OmniTokens`/`OmniSpace` в `lib/core/theme/app_theme.dart` (светлая/тёмная
+  темы, `ThemeExtension`; Montserrat для заголовков, Roboto для текста, шрифты в `assets/fonts/` с
+  `DONORS.md`); общие компоненты `lib/core/widgets/omni_components.dart`. Каркас `AppShell` — расширенный rail
+  232 px (бренд, палитра `Ctrl+K`, «Локальный режим», версия/сборка), компактный rail и `NavigationBar`; главная
+  `DashboardScreen` — hero/CTA, drop-зона, очередь, «Быстрые пресеты» (`FileConverterPresetCatalog` из
+  `assets/donor/fileconverter/*.xml` → `convert.file`), «Подборки» (`kToolCollections`), «Совет» (`kDonorTips`),
+  «Форматы» (`FormatCatalogSheet` поверх `kFormatFamilies`), «Быстрые инструменты»; `ToolsHomeScreen` —
+  подборки/поиск/фильтры; `JobsScreen`/`JobStatsHeader` — `StatusPill`, `formatJobSizeChange`, «Доля экономии»,
+  открытие папки результата (`revealJobOutput`); `SettingsScreen` — адаптивная навигация по разделам с якорной
+  прокруткой. Контент доноров (`lib/core/content/`): `donor_content.dart`, `fileconverter_presets.dart`,
+  `format_catalog.dart`; XML/шрифты — в `assets/` с фиксацией источников.
+- **Офлайн-утилиты.** `lib/features/utilities/` — checksum (MD5/SHA-1/SHA-256/SHA-512 текста/файла чанками,
+  сравнение hex), QR (генерация PNG, коррекция/масштаб, распознавание, буфер обмена, сохранение), текстовые
+  инструменты (статистика/UTF-8 байты, регистр, очистка строк, Base64/URL, swap); зарегистрированы в
+  `ToolCatalog` (категория `utilities`) и доступны с главной/хаба.
+- **PDF/OCR/медиа/изображения/архивы.** `parsePdfPageRanges` — `End/end/конец` и открытые диапазоны; `pdf.split`
+  `bookmarkDepth` 1..6; редактор страниц на `ReorderableListView` + `ReorderableDragStartListener`. `ocr.recognize`
+  `docx` → `<base>_ocr.docx` (`MarkdownDocxWriter`, SHA-256, sidecar `docx_file_path`) + `ocr-export-docx`;
+  реквизиты (падежи/суффиксы/валюты/НДС). `convert.file`/`MediaEngine` — `frameRate` 1..240 и `sampleRate`
+  8000..192000 (`MediaConvertTuningSupport.convertWithTuning`); `ImageEngine` — `kImageResizeModes`, `longSide`/
+  `shortSide` (`computeSideResizeTarget`) в ImageMagick/Android/заданиях/UI. `archive.create` `batchPerInput`
+  (отдельный архив на элемент, уникальные имена, тома/пароль/заголовки, GZ/BZ2/XZ); `PipelineCatalog` покрывает
+  все зарегистрированные job-kind с параметрами/валидаторами/`multiOutput`/`passInputsList`; `pdf.split.bookmarkDepth`
+  и `ocr.recognize.docx` добавлены.
+- **Локальный API.** `api_multipart.dart` (потоковый `MimeMultipartTransformer`, sanitize имён, лимиты 512 МиБ
+  файл / 1 ГиБ запрос, `api_uploads/upl_<uuid>`, очистка после терминального статуса/TTL/ошибки/старта) и
+  `api_job_form.dart` (нормализация snake_case, приведение типов, распределение слотов, allowlist `_genericJobKinds`,
+  проверка каталогов). Универсальный `POST /api/v1/jobs` (JSON/multipart, scope `jobs:all`), multipart для всех
+  job-эндпоинтов; WebSocket-алиасы `JOB_STARTED`/`PROGRESS_UPDATED`/`JOB_COMPLETED`/`JOB_FAILED`/`JOB_CANCELLED`.
+- **Проверки седьмого прохода.** `dart format lib test` — 0 изменений (396 файлов); `flutter analyze --no-pub` —
+  No issues found; `flutter test --no-pub --no-test-assets -j 1`: core+security 745, engines 283, features 229,
+  integration 138, platform 96, widget 108; стресс 2/2 (`OMNIFORGE_STRESS=1`); `flutter build windows --release` —
+  `data/app.so` обновлён; `of-guard all` — 6/6. `android/` не менялся — Gradle/Kotlin проверяет CI.
+- **Ограничения седьмого прохода.** Публикация `deps-latest`/ветки `deps` — отдельный workflow; без манифеста
+  установка компонентов возвращает понятную ошибку источника; пакет `documents` — ~1,6 ГБ распакованного
+  LibreOfficePortable. Списочные/объектные параметры `PipelineCatalog` — multiline-строки (конструктор без
+  JSON-типов), `passInputsList` передаёт файлы по одному. Android runtime и интерактивный Windows-трей/Explorer —
+  `BLOCKED`; ручной визуальный аудит UI не выполнялся (widget-тесты + release-сборка).

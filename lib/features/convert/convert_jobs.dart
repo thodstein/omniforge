@@ -45,7 +45,9 @@ part 'convert_spreadsheet_jobs.dart';
 ///   (ImageMagick на Windows, нативные кодеки на Android); медиа-конвертация
 ///   через FFmpeg принимает опции `videoCodec`, `audioCodec`, `crf`, `preset`,
 ///   `width`, `height`, `audioBitrateKbps`, `copyVideo`, `copyAudio`,
-///   `fastStart` (а также `startSeconds`/`durationSeconds`);
+///   `fastStart`, `frameRate` (1..240 кадров/с, только видеоцели) и
+///   `sampleRate` (8000..192000 Гц, аудио/видео цели), а также
+///   `startSeconds`/`durationSeconds`;
 /// * `text.encoding` — перекодировка текста и нормализация окончаний строк;
 /// * `media.extractAudio`, `media.trim`, `media.normalize`, `media.compress`,
 ///   `media.frames`, `media.cover` — операции с медиа через [MediaEngine];
@@ -372,6 +374,8 @@ class _MediaConvertParams {
     this.start,
     this.duration,
     this.fastStart = true,
+    this.frameRate,
+    this.sampleRate,
   });
 
   final String? videoCodec;
@@ -386,6 +390,8 @@ class _MediaConvertParams {
   final Duration? start;
   final Duration? duration;
   final bool fastStart;
+  final double? frameRate;
+  final int? sampleRate;
 
   Map<String, Object?> toMetrics() => <String, Object?>{
     'video_codec': videoCodec,
@@ -400,12 +406,15 @@ class _MediaConvertParams {
     'start_ms': start?.inMilliseconds,
     'duration_ms': duration?.inMilliseconds,
     'fast_start': fastStart,
+    'frame_rate': frameRate,
+    'sample_rate': sampleRate,
   };
 }
 
 /// Читает и валидирует опции `videoCodec`/`audioCodec`/`crf`/`preset`/
-/// `width`/`height`/`audioBitrateKbps`/`copyVideo`/`copyAudio`/`fastStart`
-/// (и `startSeconds`/`durationSeconds`) задания `convert.file` для FFmpeg.
+/// `width`/`height`/`audioBitrateKbps`/`copyVideo`/`copyAudio`/`fastStart`/
+/// `frameRate`/`sampleRate` (и `startSeconds`/`durationSeconds`) задания
+/// `convert.file` для FFmpeg.
 ///
 /// Проверки повторяют правила [buildConvertArgs] до запуска движка, чтобы
 /// ошибки параметров были понятными и не зависели от реализации движка.
@@ -434,6 +443,12 @@ _MediaConvertParams _readMediaConvertParams(
   final copyVideo = context.boolOption('copyVideo');
   final copyAudio = context.boolOption('copyAudio');
   final fastStart = context.boolOption('fastStart', fallback: true);
+  final frameRate = _optionalDouble(context, 'frameRate', label: 'frameRate');
+  final sampleRate = _optionalStrictInt(
+    context,
+    'sampleRate',
+    label: 'sampleRate',
+  );
   final startSeconds = _optionalDouble(
     context,
     'startSeconds',
@@ -456,6 +471,8 @@ _MediaConvertParams _readMediaConvertParams(
   }
   if (width != null) validateDimension(width, 'Ширина');
   if (height != null) validateDimension(height, 'Высота');
+  if (frameRate != null) validateFrameRate(frameRate);
+  if (sampleRate != null) validateSampleRate(sampleRate);
   if (audioBitrateKbps != null) {
     if (spec.extension == 'amr') {
       validateAudioBitrateKbps(audioBitrateKbps, min: 5, max: 13);
@@ -463,9 +480,13 @@ _MediaConvertParams _readMediaConvertParams(
       validateAudioBitrateKbps(audioBitrateKbps);
     }
   }
-  if (copyVideo && (videoCodec != null || crf != null || rawPreset != null)) {
+  if (copyVideo &&
+      (videoCodec != null ||
+          crf != null ||
+          rawPreset != null ||
+          frameRate != null)) {
     throw const EngineException(
-      'Нельзя задавать видео-кодек, CRF или пресет одновременно с '
+      'Нельзя задавать видео-кодек, CRF, пресет или frameRate одновременно с '
       'copyVideo = true.',
     );
   }
@@ -477,6 +498,30 @@ _MediaConvertParams _readMediaConvertParams(
   if (copyAudio && audioBitrateKbps != null) {
     throw const EngineException(
       'Нельзя задавать audioBitrateKbps одновременно с copyAudio = true.',
+    );
+  }
+  if (copyAudio && sampleRate != null) {
+    throw const EngineException(
+      'Нельзя задавать sampleRate одновременно с copyAudio = true.',
+    );
+  }
+  if (spec.isAudioContainer && frameRate != null) {
+    throw EngineException(
+      'Параметр frameRate не применим к аудиоформату «${spec.extension}».',
+    );
+  }
+  if (spec.isImage && (frameRate != null || sampleRate != null)) {
+    throw EngineException(
+      'Параметры frameRate/sampleRate не применимы к формату изображения '
+      '«${spec.extension}».',
+    );
+  }
+  if ((spec.is3cx || spec.extension == 'amr') &&
+      sampleRate != null &&
+      sampleRate != 8000) {
+    throw EngineException(
+      '${spec.is3cx ? 'Пресет 3cx.wav' : 'Формат AMR'} использует '
+      'частоту дискретизации 8000 Гц, а не $sampleRate.',
     );
   }
   final targetCodec = spec.pseudoCodec == null
@@ -523,6 +568,8 @@ _MediaConvertParams _readMediaConvertParams(
         ? null
         : _secondsToDuration(durationSeconds),
     fastStart: fastStart,
+    frameRate: frameRate,
+    sampleRate: sampleRate,
   );
 }
 
@@ -1002,34 +1049,76 @@ Future<JobOutcome> _convertFile(
           '${params.copyAudio ? ' (копирование)' : ''}'
           '${params.crf == null ? '' : ', CRF ${params.crf}'}'
           '${params.preset == null ? '' : ', пресет ${params.preset}'}'
+          '${params.frameRate == null ? '' : ', кадров/с ${formatMediaNumber(params.frameRate!)}'}'
+          '${params.sampleRate == null ? '' : ', Гц ${params.sampleRate}'}'
           '${params.width == null && params.height == null ? '' : ', масштаб ${params.width ?? 'авто'}×${params.height ?? 'авто'}'}',
     );
+    final MediaConvertTuningSupport? tunedEngine =
+        mediaEngine is MediaConvertTuningSupport
+        ? mediaEngine as MediaConvertTuningSupport
+        : null;
+    if ((params.frameRate != null || params.sampleRate != null) &&
+        tunedEngine == null) {
+      throw const EngineException(
+        'Медиа-движок не поддерживает параметры frameRate/sampleRate.',
+      );
+    }
     context.progress(0.1, stage: 'Конвертация медиа');
-    await mediaEngine.convert(
-      source,
-      staged,
-      videoCodec: params.videoCodec,
-      audioCodec: params.audioCodec,
-      crf: params.crf,
-      preset: params.preset,
-      audioBitrateKbps: params.audioBitrateKbps,
-      width: params.width,
-      height: params.height,
-      copyVideo: params.copyVideo,
-      copyAudio: params.copyAudio,
-      start: params.start,
-      duration: params.duration,
-      fastStart: params.fastStart,
-      cancel: context.cancel,
-      onProgress: (fraction, stage) => _mapEngineProgress(
-        context,
-        fraction,
-        stage,
-        start: 0.1,
-        end: 0.85,
-        fallbackStage: 'Конвертация медиа',
-      ),
-    );
+    if (tunedEngine != null) {
+      await tunedEngine.convertWithTuning(
+        source,
+        staged,
+        videoCodec: params.videoCodec,
+        audioCodec: params.audioCodec,
+        crf: params.crf,
+        preset: params.preset,
+        audioBitrateKbps: params.audioBitrateKbps,
+        width: params.width,
+        height: params.height,
+        copyVideo: params.copyVideo,
+        copyAudio: params.copyAudio,
+        start: params.start,
+        duration: params.duration,
+        fastStart: params.fastStart,
+        frameRate: params.frameRate,
+        sampleRate: params.sampleRate,
+        cancel: context.cancel,
+        onProgress: (fraction, stage) => _mapEngineProgress(
+          context,
+          fraction,
+          stage,
+          start: 0.1,
+          end: 0.85,
+          fallbackStage: 'Конвертация медиа',
+        ),
+      );
+    } else {
+      await mediaEngine.convert(
+        source,
+        staged,
+        videoCodec: params.videoCodec,
+        audioCodec: params.audioCodec,
+        crf: params.crf,
+        preset: params.preset,
+        audioBitrateKbps: params.audioBitrateKbps,
+        width: params.width,
+        height: params.height,
+        copyVideo: params.copyVideo,
+        copyAudio: params.copyAudio,
+        start: params.start,
+        duration: params.duration,
+        fastStart: params.fastStart,
+        cancel: context.cancel,
+        onProgress: (fraction, stage) => _mapEngineProgress(
+          context,
+          fraction,
+          stage,
+          start: 0.1,
+          end: 0.85,
+          fallbackStage: 'Конвертация медиа',
+        ),
+      );
+    }
   } else if (converterId == ConverterIds.image) {
     final engine = imageEngine;
     if (engine == null || !engine.isInstalled) {

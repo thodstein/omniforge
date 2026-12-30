@@ -18,7 +18,9 @@ import '../../core/security/path_guard.dart';
 import '../../core/storage/app_database.dart';
 import '../../engines/base_engine.dart';
 import 'api_config.dart';
+import 'api_job_form.dart';
 import 'api_models.dart';
+import 'api_multipart.dart';
 import 'api_tokens.dart';
 
 /// Обработчик создания сессии Instant LAN Drop (`POST /api/v1/lan-drop/share`).
@@ -55,10 +57,14 @@ typedef VerifySignatureHandler = Future<Map<String, Object?>> Function(
 ///   таблицу `audit_logs` (`interface = 'REST'`, операция `МЕТОД путь`,
 ///   `client` — IP, `paths` — JSON-массив путей, `status` — HTTP-код).
 ///   Токены, пароли и содержимое документов в аудит и логи не попадают.
-/// * **Ограничения:** тело запроса JSON до [maxBodyBytes] (по умолчанию 1 МиБ),
-///   передача файлов multipart не поддерживается (используются локальные пути),
-///   LAN TLS-сертификат не реализован (LAN-режим — для доверенной локальной
-///   сети/VPN, см. `INTEGRATION_API.md` §2.1).
+/// * **Ограничения:** тело JSON-запроса — до [maxBodyBytes] (по умолчанию
+///   1 МиБ); `multipart/form-data` принимается для эндпоинтов заданий с
+///   лимитами [maxMultipartFileBytes] на файл и [maxMultipartRequestBytes]
+///   на запрос. Загруженные файлы сохраняются в
+///   `<tempRoot>/api_uploads/<uploadId>/`, удаляются после завершения задания
+///   или по истечении [uploadTtl]. LAN TLS-сертификат не реализован
+///   (LAN-режим — для доверенной локальной сети/VPN, см.
+///   `INTEGRATION_API.md` §2.1).
 /// * **Жизненный цикл:** [start] можно вызывать повторно (например, после
 ///   [stop]); [stop] идемпотентен, закрывает WebSocket-клиентов (код 1001),
 ///   таймер опроса событий, подписку на очередь и HTTP-сервер.
@@ -75,9 +81,15 @@ class LocalApiServer {
     DateTime Function()? clock,
     Duration eventPollInterval = const Duration(milliseconds: 500),
     this.maxBodyBytes = 1024 * 1024,
+    this.maxMultipartFileBytes = 512 * 1024 * 1024,
+    this.maxMultipartRequestBytes = 1024 * 1024 * 1024,
+    Duration uploadTtl = const Duration(hours: 24),
+    Duration uploadSweepInterval = const Duration(minutes: 5),
     List<String> allowedRoots = const <String>[],
   }) : _clock = clock ?? DateTime.now,
        _eventPollInterval = eventPollInterval,
+       _uploadTtl = uploadTtl,
+       _uploadSweepInterval = uploadSweepInterval,
        _allowedRoots = List<String>.unmodifiable(allowedRoots),
        _pathGuard = PathGuard(allowedRoots) {
     if (eventPollInterval <= Duration.zero) {
@@ -92,6 +104,34 @@ class LocalApiServer {
         maxBodyBytes,
         'maxBodyBytes',
         'Лимит тела запроса должен быть не менее 1024 байт',
+      );
+    }
+    if (maxMultipartFileBytes <= 0) {
+      throw ArgumentError.value(
+        maxMultipartFileBytes,
+        'maxMultipartFileBytes',
+        'Лимит файла multipart должен быть положительным',
+      );
+    }
+    if (maxMultipartRequestBytes <= 0) {
+      throw ArgumentError.value(
+        maxMultipartRequestBytes,
+        'maxMultipartRequestBytes',
+        'Лимит multipart-запроса должен быть положительным',
+      );
+    }
+    if (uploadTtl <= Duration.zero) {
+      throw ArgumentError.value(
+        uploadTtl,
+        'uploadTtl',
+        'TTL временных загрузок должен быть положительным',
+      );
+    }
+    if (uploadSweepInterval <= Duration.zero) {
+      throw ArgumentError.value(
+        uploadSweepInterval,
+        'uploadSweepInterval',
+        'Интервал очистки загрузок должен быть положительным',
       );
     }
   }
@@ -120,11 +160,19 @@ class LocalApiServer {
   /// встроенная проверка через `PdfSignatureExtractor`/`CmsInspector`).
   final VerifySignatureHandler? verifySignatureHandler;
 
-  /// Максимальный размер JSON-тела запроса в байтах.
+  /// Максимальный размер JSON-тела запроса (и текстового поля multipart) в байтах.
   final int maxBodyBytes;
+
+  /// Максимальный размер одного загружаемого файла multipart в байтах.
+  final int maxMultipartFileBytes;
+
+  /// Максимальный размер всего `multipart/form-data`-запроса в байтах.
+  final int maxMultipartRequestBytes;
 
   final DateTime Function() _clock;
   final Duration _eventPollInterval;
+  final Duration _uploadTtl;
+  final Duration _uploadSweepInterval;
   final List<String> _allowedRoots;
   final PathGuard _pathGuard;
 
@@ -151,6 +199,15 @@ class LocalApiServer {
   Map<String, ApiJobSnapshot>? _jobSnapshots;
   Future<void>? _baselineFuture;
   bool _pollInProgress = false;
+  final Set<String> _trustedUploadFiles = <String>{};
+  final List<_ApiUploadBatch> _uploadBatches = <_ApiUploadBatch>[];
+  final Map<String, List<_ApiUploadBatch>> _uploadsByJobId =
+      <String, List<_ApiUploadBatch>>{};
+  // Подписка и таймер закрываются в [stop].
+  // ignore: cancel_subscriptions
+  StreamSubscription<Job>? _terminalJobsSubscription;
+  Timer? _uploadSweepTimer;
+  bool _uploadSweepInProgress = false;
 
   /// Запущен ли HTTP-сервер.
   bool get isRunning => _server != null;
@@ -236,6 +293,7 @@ class LocalApiServer {
     final urls = await _discoverLanUrls();
     if (_server == null) return;
     _lanUrls = config.bindAddress.isLoopback ? const <String>[] : urls;
+    _startUploadMaintenance();
     AppLogger.info(
       _logTag,
       'Локальный API запущен на ${config.bindAddress.address}:${server.port} '
@@ -253,6 +311,8 @@ class LocalApiServer {
     final server = _server;
     _server = null;
     _stopEventPolling();
+    await _stopUploadMaintenance();
+    _trustedUploadFiles.clear();
     _lastUnauthorizedAuditAt.clear();
     Future<void>? serverCloseFuture;
     if (server != null) {
@@ -504,34 +564,56 @@ class LocalApiServer {
     }
 
     final auditPaths = <String>[];
+    final uploads = _ApiRequestUploads();
     _ApiReply reply;
     try {
-      reply = await _dispatch(request, method, path, segments, auditPaths);
-    } on ApiHttpException catch (error) {
-      reply = _ApiReply.error(
-        error.statusCode,
-        error.code,
-        error.message,
-        headers: error.headers,
-        extra: error.extra,
-      );
-    } on PathNotAllowedException catch (error) {
-      reply = _ApiReply.error(403, 'path_not_allowed', error.message);
-    } on EngineException catch (error) {
-      reply = _ApiReply.error(409, 'engine_error', error.message);
-    } on AppException catch (error) {
-      reply = _ApiReply.error(422, 'job_error', error.message);
-    } on Object catch (error) {
-      AppLogger.error(
-        _logTag,
-        'Ошибка обработки запроса $operation',
-        error: error,
-      );
-      reply = _ApiReply.error(
-        500,
-        'internal_error',
-        'Внутренняя ошибка сервера.',
-      );
+      try {
+        reply = await _dispatch(
+          request,
+          method,
+          path,
+          segments,
+          auditPaths,
+          uploads,
+        );
+      } on ApiHttpException catch (error) {
+        reply = _ApiReply.error(
+          error.statusCode,
+          error.code,
+          error.message,
+          headers: error.headers,
+          extra: error.extra,
+        );
+      } on PathNotAllowedException catch (error) {
+        reply = _ApiReply.error(403, 'path_not_allowed', error.message);
+      } on EngineException catch (error) {
+        reply = _ApiReply.error(409, 'engine_error', error.message);
+      } on AppException catch (error) {
+        reply = _ApiReply.error(422, 'job_error', error.message);
+      } on Object catch (error) {
+        AppLogger.error(
+          _logTag,
+          'Ошибка обработки запроса $operation',
+          error: error,
+        );
+        reply = _ApiReply.error(
+          500,
+          'internal_error',
+          'Внутренняя ошибка сервера.',
+        );
+      }
+      if (uploads.batches.isNotEmpty) {
+        final jobId = _uploadJobIdFromReply(reply);
+        if (jobId != null) {
+          await _attachUploadsToJob(jobId, uploads.batches);
+        } else {
+          await _discardUploads(uploads.batches);
+        }
+      }
+    } finally {
+      for (final batch in uploads.batches) {
+        _trustedUploadFiles.removeAll(batch.files);
+      }
     }
     await _recordAudit(
       clientIp: clientIp,
@@ -549,6 +631,7 @@ class LocalApiServer {
     String path,
     List<String> segments,
     List<String> auditPaths,
+    _ApiRequestUploads uploads,
   ) async {
     if (path == '/api/v1/presets') {
       if (method != 'GET') {
@@ -592,6 +675,18 @@ class LocalApiServer {
       final body = await _readJsonBody(request);
       return _handleLanDropShare(body, auditPaths);
     }
+    if (path == '/api/v1/jobs') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJobBody(request, uploads, endpoint: 'jobs');
+      return _handleGenericJob(body, auditPaths);
+    }
     if (path == '/api/v1/jobs/ocr') {
       if (method != 'POST') {
         throw const ApiHttpException(
@@ -601,7 +696,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'ocr');
       return _handleOcrJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/convert') {
@@ -613,7 +708,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'convert');
       return _handleConvertJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/compress') {
@@ -625,7 +720,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'compress');
       return _handleCompressJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/merge') {
@@ -637,7 +732,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'merge');
       return _handleMergeJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/diff') {
@@ -649,7 +744,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'diff');
       return _handleDiffJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/redact') {
@@ -661,7 +756,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'redact');
       return _handleRedactJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/transcribe') {
@@ -673,7 +768,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'transcribe');
       return _handleTranscribeJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/mail-merge') {
@@ -685,7 +780,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'mail-merge');
       return _handleMailMergeJob(body, auditPaths);
     }
     if (path == '/api/v1/jobs/verify-signature') {
@@ -697,7 +792,11 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(
+        request,
+        uploads,
+        endpoint: 'verify-signature',
+      );
       return _handleVerifySignature(body, auditPaths);
     }
 
@@ -714,7 +813,7 @@ class LocalApiServer {
           headers: <String, String>{'allow': 'POST'},
         );
       }
-      final body = await _readJsonBody(request);
+      final body = await _readJobBody(request, uploads, endpoint: 'pipeline');
       return _handlePipelineJob(body, segments[4], auditPaths);
     }
     if (segments.length == 4 &&
@@ -2794,19 +2893,64 @@ class LocalApiServer {
       statusEvent = 'job.status';
     }
     if (statusEvent != null) {
-      events.add(_jobEventPayload(statusEvent, job, includeResult: terminal));
+      events.addAll(
+        _jobEventEnvelopes(statusEvent, job, includeResult: terminal),
+      );
     }
     if (!terminal && status == JobStatus.running && progressChanged) {
-      events.add(_jobEventPayload('job.progress', job, includeResult: false));
+      events.addAll(
+        _jobEventEnvelopes('job.progress', job, includeResult: false),
+      );
     }
     return events;
   }
 
-  Map<String, Object?> _jobEventPayload(
+  /// Строит событие `job.*` и совместимый алиас (`JOB_STARTED`,
+  /// `PROGRESS_UPDATED`, `JOB_COMPLETED`, `JOB_FAILED`, `JOB_CANCELLED`) с тем
+  /// же payload и временной меткой.
+  List<Map<String, Object?>> _jobEventEnvelopes(
     String eventName,
     Job job, {
     required bool includeResult,
   }) {
+    final payload = _jobPayload(job, includeResult: includeResult);
+    final timestamp = _isoNow();
+    final events = <Map<String, Object?>>[
+      <String, Object?>{
+        'event': eventName,
+        'timestamp': timestamp,
+        'payload': payload,
+      },
+    ];
+    final compatible = _compatibleJobEventName(eventName, job.status);
+    if (compatible != null) {
+      events.add(<String, Object?>{
+        'event': compatible,
+        'timestamp': timestamp,
+        'payload': payload,
+      });
+    }
+    return events;
+  }
+
+  String? _compatibleJobEventName(String eventName, String status) {
+    switch (eventName) {
+      case 'job.status':
+        return status == JobStatus.running ? 'JOB_STARTED' : null;
+      case 'job.progress':
+        return 'PROGRESS_UPDATED';
+      case 'job.done':
+        return 'JOB_COMPLETED';
+      case 'job.failed':
+        return 'JOB_FAILED';
+      case 'job.cancelled':
+        return 'JOB_CANCELLED';
+      default:
+        return null;
+    }
+  }
+
+  Map<String, Object?> _jobPayload(Job job, {required bool includeResult}) {
     final status = job.status;
     final progress = job.progress.isFinite ? job.progress.clamp(0.0, 1.0) : 0.0;
     final payload = <String, Object?>{
@@ -2832,7 +2976,7 @@ class LocalApiServer {
     if (job.finishedAt != null) {
       payload['finished_at'] = isoUtcFromMillis(job.finishedAt!);
     }
-    return _eventEnvelope(eventName, payload);
+    return payload;
   }
 
   Map<String, Object?> _eventEnvelope(
@@ -2902,6 +3046,9 @@ class LocalApiServer {
     }
     if (method == 'POST' && path == '/api/v1/jobs/redact') {
       return ApiScopes.jobsRedact;
+    }
+    if (method == 'POST' && path == '/api/v1/jobs') {
+      return ApiScopes.jobsAll;
     }
     if (path == '/api/v1/events') return null;
     if (method == 'GET' &&
@@ -3060,6 +3207,393 @@ class LocalApiServer {
     };
   }
 
+  /// Читает тело эндпоинта задания: JSON (как раньше) или `multipart/form-data`
+  /// с загрузкой файлов и приведением полей формы к контракту [endpoint].
+  Future<Map<String, Object?>> _readJobBody(
+    HttpRequest request,
+    _ApiRequestUploads uploads, {
+    required String endpoint,
+  }) async {
+    final contentTypeHeader = request.headers.value(
+      HttpHeaders.contentTypeHeader,
+    );
+    if (contentTypeHeader != null) {
+      final mediaType = contentTypeHeader.split(';').first.trim().toLowerCase();
+      if (mediaType == 'multipart/form-data') {
+        final boundary = extractMultipartBoundary(contentTypeHeader);
+        if (boundary == null) {
+          throw const ApiHttpException(
+            400,
+            'invalid_multipart',
+            'В заголовке Content-Type multipart/form-data отсутствует или '
+                'некорректен параметр boundary.',
+          );
+        }
+        final declaredLength = request.contentLength;
+        if (declaredLength > maxMultipartRequestBytes) {
+          throw ApiHttpException(
+            413,
+            'payload_too_large',
+            'Размер multipart-запроса превышает лимит '
+                '$maxMultipartRequestBytes байт.',
+          );
+        }
+        final result = await parseApiMultipart(
+          body: request,
+          boundary: boundary,
+          uploadRoot: queue.tempFileManager.rootDir,
+          maxFileBytes: maxMultipartFileBytes,
+          maxRequestBytes: maxMultipartRequestBytes,
+          maxFieldBytes: maxBodyBytes,
+        );
+        final directory = result.uploadDirectory;
+        if (directory != null) {
+          final batch = _ApiUploadBatch(
+            directory: directory,
+            files: <String>[for (final file in result.files) file.path],
+            createdAt: DateTime.now(),
+          );
+          uploads.batches.add(batch);
+          _uploadBatches.add(batch);
+          _trustedUploadFiles.addAll(batch.files);
+        }
+        return ApiJobFormMapper.map(
+          endpoint: endpoint,
+          fields: result.fields,
+          files: result.files,
+        );
+      }
+      if (mediaType.startsWith('multipart/')) {
+        throw ApiHttpException(
+          415,
+          'unsupported_media_type',
+          'Поддерживается только multipart/form-data (получено «$mediaType»).',
+        );
+      }
+    }
+    return _readJsonBody(request);
+  }
+
+  /* ------------------------------------------------- универсальное задание */
+
+  Future<_ApiReply> _handleGenericJob(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final kind = _requireStringValue(body['kind'], 'kind');
+    if (!_genericJobKinds.contains(kind)) {
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Неподдерживаемый тип задания «$kind» для POST /api/v1/jobs.',
+      );
+    }
+    final rawInput = <String, Object?>{};
+    final nested = body['input'];
+    if (nested != null) {
+      rawInput.addAll(_asOptionalMap(nested, 'input'));
+    }
+    for (final entry in body.entries) {
+      if (entry.key == 'kind' || entry.key == 'input') continue;
+      rawInput[entry.key] = entry.value;
+    }
+    final normalized = ApiJobFormMapper.normalizeGenericInput(rawInput);
+    final input = await _validateGenericJobInput(kind, normalized, auditPaths);
+    return _enqueue(kind: kind, input: input);
+  }
+
+  Future<Map<String, Object?>> _validateGenericJobInput(
+    String kind,
+    Map<String, Object?> input,
+    List<String> auditPaths,
+  ) async {
+    final out = <String, Object?>{...input};
+    Future<String> existingPath(
+      Object? raw,
+      String field, {
+      bool allowDirectory = false,
+    }) {
+      return _requireExistingFile(
+        raw,
+        field,
+        auditPaths: auditPaths,
+        allowDirectory: allowDirectory,
+      );
+    }
+
+    Future<void> normalizePath(
+      String key, {
+      bool allowDirectory = false,
+    }) async {
+      if (!out.containsKey(key)) return;
+      final raw = out[key];
+      if (raw == null) return;
+      if (raw is! String) {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «$key» должно быть строкой с путём.',
+        );
+      }
+      out[key] = await existingPath(raw, key, allowDirectory: allowDirectory);
+    }
+
+    Future<void> normalizePathList(
+      String key, {
+      bool allowDirectory = false,
+    }) async {
+      if (!out.containsKey(key)) return;
+      final raw = out[key];
+      if (raw == null) return;
+      final List<Object?> items;
+      if (raw is List) {
+        items = List<Object?>.from(raw);
+      } else if (raw is String) {
+        items = <Object?>[raw];
+      } else {
+        throw ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «$key» должно быть массивом путей.',
+        );
+      }
+      final normalized = <String>[];
+      for (var i = 0; i < items.length; i++) {
+        normalized.add(
+          await existingPath(
+            items[i],
+            '$key[$i]',
+            allowDirectory: allowDirectory,
+          ),
+        );
+      }
+      out[key] = normalized;
+    }
+
+    if (out.containsKey('source') && out['source'] != null) {
+      await normalizePath('source');
+    }
+    await normalizePathList('sources');
+    await normalizePathList('inputs', allowDirectory: kind == 'archive.create');
+    await normalizePathList('inputPaths');
+    if (kind == 'spreadsheet.diff') {
+      await normalizePath('left');
+      await normalizePath('right');
+    }
+    if (kind == 'spreadsheet.mailMerge') {
+      await normalizePath('template');
+      await normalizePath('data');
+    }
+    if (kind == 'spreadsheet.merge') {
+      await normalizePath('base');
+    }
+    if (kind == 'pdf.signatureStamp') {
+      await normalizePath('imagePath');
+    }
+    if (kind == 'pdf.toPdfA' || kind == 'pdf.validatePdfA') {
+      await normalizePath('iccPath');
+    }
+    if (kind == 'speech.transcribe') {
+      for (final key in const <String>['modelPath', 'model']) {
+        final raw = out[key];
+        if (raw is! String) continue;
+        final value = raw.trim().toLowerCase();
+        if (value.isEmpty || value == 'small' || value == 'medium') continue;
+        await normalizePath(key);
+      }
+    }
+    for (final key in const <String>['outputDir', 'baseDir']) {
+      if (!out.containsKey(key)) continue;
+      final raw = out[key];
+      if (raw == null) continue;
+      final normalized = _optionalAllowedDir(raw, key, auditPaths: auditPaths);
+      if (normalized == null) {
+        out.remove(key);
+      } else {
+        out[key] = normalized;
+      }
+    }
+    return out;
+  }
+
+  /* --------------------------------------------- временные загрузки API */
+
+  Directory get _uploadsRoot =>
+      Directory(p.join(queue.tempFileManager.rootDir.path, 'api_uploads'));
+
+  void _startUploadMaintenance() {
+    _terminalJobsSubscription ??= queue.terminalJobs.listen(
+      _onTerminalJob,
+      onError: (Object error) {
+        AppLogger.debug(
+          _logTag,
+          'Поток завершённых заданий API: ${error.runtimeType}',
+        );
+      },
+    );
+    _uploadSweepTimer ??= Timer.periodic(_uploadSweepInterval, (_) {
+      unawaited(_sweepExpiredUploads());
+    });
+    unawaited(_sweepExpiredUploads());
+  }
+
+  Future<void> _stopUploadMaintenance() async {
+    final subscription = _terminalJobsSubscription;
+    _terminalJobsSubscription = null;
+    if (subscription != null) {
+      try {
+        await subscription.cancel();
+      } on Object catch (error) {
+        AppLogger.debug(
+          _logTag,
+          'Отмена подписки на завершённые задания: ${error.runtimeType}',
+        );
+      }
+    }
+    _uploadSweepTimer?.cancel();
+    _uploadSweepTimer = null;
+  }
+
+  void _onTerminalJob(Job job) {
+    final batches = _uploadsByJobId.remove(job.id);
+    if (batches == null) return;
+    for (final batch in batches) {
+      unawaited(_cleanupUploadBatch(batch));
+    }
+  }
+
+  String? _uploadJobIdFromReply(_ApiReply reply) {
+    if (reply.status != 202) return null;
+    final body = reply.body;
+    if (body is! Map) return null;
+    final id = body['job_id'];
+    if (id is! String) return null;
+    final trimmed = id.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  Future<void> _attachUploadsToJob(
+    String jobId,
+    List<_ApiUploadBatch> batches,
+  ) async {
+    for (final batch in batches) {
+      if (batch.cleaned) continue;
+      batch.jobId = jobId;
+      _uploadsByJobId.putIfAbsent(jobId, () => <_ApiUploadBatch>[]).add(batch);
+    }
+    try {
+      final job = await database.jobById(jobId);
+      if (job == null) return;
+      if (JobStatus.finished.contains(job.status)) {
+        final finished =
+            _uploadsByJobId.remove(jobId) ?? const <_ApiUploadBatch>[];
+        for (final batch in List<_ApiUploadBatch>.of(finished)) {
+          await _cleanupUploadBatch(batch);
+        }
+      }
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось проверить статус задания $jobId для очистки загрузок: '
+        '${error.runtimeType}',
+      );
+    }
+  }
+
+  Future<void> _discardUploads(List<_ApiUploadBatch> batches) async {
+    for (final batch in batches) {
+      await _cleanupUploadBatch(batch);
+    }
+  }
+
+  Future<void> _cleanupUploadBatch(_ApiUploadBatch batch) async {
+    if (batch.cleaned) return;
+    batch.cleaned = true;
+    _uploadBatches.remove(batch);
+    final jobId = batch.jobId;
+    if (jobId != null) {
+      final list = _uploadsByJobId[jobId];
+      if (list != null) {
+        list.remove(batch);
+        if (list.isEmpty) _uploadsByJobId.remove(jobId);
+      }
+    }
+    for (final path in batch.files) {
+      _trustedUploadFiles.remove(path);
+    }
+    try {
+      if (await batch.directory.exists()) {
+        await batch.directory.delete(recursive: true);
+      }
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Не удалось удалить временные загрузки API: ${error.runtimeType}',
+      );
+    }
+  }
+
+  Future<void> _sweepExpiredUploads() async {
+    if (_uploadSweepInProgress) return;
+    _uploadSweepInProgress = true;
+    try {
+      final now = DateTime.now();
+      final expired = <_ApiUploadBatch>[];
+      for (final batch in List<_ApiUploadBatch>.of(_uploadBatches)) {
+        if (batch.cleaned) continue;
+        final age = now.difference(batch.createdAt);
+        final jobId = batch.jobId;
+        if (jobId == null) {
+          if (age >= _uploadTtl) expired.add(batch);
+          continue;
+        }
+        try {
+          final job = await database.jobById(jobId);
+          if (job == null) {
+            if (age >= _uploadTtl) expired.add(batch);
+          } else if (JobStatus.finished.contains(job.status)) {
+            expired.add(batch);
+          }
+        } on Object catch (error) {
+          AppLogger.debug(
+            _logTag,
+            'Проверка задания при очистке загрузок: ${error.runtimeType}',
+          );
+        }
+      }
+      for (final batch in expired) {
+        await _cleanupUploadBatch(batch);
+      }
+      final root = _uploadsRoot;
+      if (!await root.exists()) return;
+      final tracked = <String>{
+        for (final batch in _uploadBatches)
+          if (!batch.cleaned) p.basename(batch.directory.path),
+      };
+      await for (final entity in root.list(followLinks: false)) {
+        if (entity is! Directory) continue;
+        if (tracked.contains(p.basename(entity.path))) continue;
+        try {
+          final stat = await entity.stat();
+          if (now.difference(stat.modified) < _uploadTtl) continue;
+          await entity.delete(recursive: true);
+        } on Object catch (error) {
+          AppLogger.debug(
+            _logTag,
+            'Очистка устаревшей загрузки API: ${error.runtimeType}',
+          );
+        }
+      }
+    } on Object catch (error) {
+      AppLogger.warn(
+        _logTag,
+        'Очистка временных загрузок API не удалась: ${error.runtimeType}',
+      );
+    } finally {
+      _uploadSweepInProgress = false;
+    }
+  }
+
   /* ---------------------------------------------------- валидация полей */
 
   Future<void> _ensureFileSizeAtMost(
@@ -3101,9 +3635,12 @@ class LocalApiServer {
     Object? raw,
     String field, {
     required List<String> auditPaths,
+    bool allowDirectory = false,
   }) async {
     final normalized = _normalizePathValue(raw, field);
-    final path = _guardAllowedPath(normalized, field);
+    final path = _trustedUploadFiles.contains(normalized)
+        ? normalized
+        : _guardAllowedPath(normalized, field);
     if (!auditPaths.contains(path)) auditPaths.add(path);
     final type = await FileSystemEntity.type(path, followLinks: true);
     if (type == FileSystemEntityType.notFound) {
@@ -3114,6 +3651,7 @@ class LocalApiServer {
       );
     }
     if (type == FileSystemEntityType.directory) {
+      if (allowDirectory) return path;
       throw ApiHttpException(
         400,
         'invalid_request',
@@ -3157,26 +3695,34 @@ class LocalApiServer {
   }
 
   String? _optionalOutputDir(Object? raw, {required List<String> auditPaths}) {
+    return _optionalAllowedDir(raw, 'output_dir', auditPaths: auditPaths);
+  }
+
+  String? _optionalAllowedDir(
+    Object? raw,
+    String field, {
+    required List<String> auditPaths,
+  }) {
     if (raw == null) return null;
     if (raw is! String) {
-      throw const ApiHttpException(
+      throw ApiHttpException(
         400,
         'invalid_request',
-        'Поле «output_dir» должно быть строкой с путём к каталогу.',
+        'Поле «$field» должно быть строкой с путём к каталогу.',
       );
     }
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     if (trimmed.contains('\u0000')) {
-      throw const ApiHttpException(
+      throw ApiHttpException(
         400,
         'invalid_request',
-        'Поле «output_dir» содержит недопустимые символы.',
+        'Поле «$field» содержит недопустимые символы.',
       );
     }
     final normalized = _guardAllowedPath(
       p.normalize(Directory(trimmed).absolute.path),
-      'output_dir',
+      field,
     );
     if (!auditPaths.contains(normalized)) auditPaths.add(normalized);
     final type = FileSystemEntity.typeSync(normalized, followLinks: true);
@@ -3184,7 +3730,7 @@ class LocalApiServer {
       throw ApiHttpException(
         400,
         'invalid_request',
-        'Поле «output_dir» указывает на файл, а не каталог: $normalized',
+        'Поле «$field» указывает на файл, а не каталог: $normalized',
       );
     }
     return normalized;
@@ -3448,6 +3994,88 @@ class LocalApiServer {
       );
     }
   }
+}
+
+/// Зарегистрированные обработчики заданий, разрешённые для универсального
+/// `POST /api/v1/jobs` (без внутренних/тестовых типов).
+const Set<String> _genericJobKinds = <String>{
+  'convert.file',
+  'text.encoding',
+  'media.extractAudio',
+  'media.trim',
+  'media.normalize',
+  'media.compress',
+  'media.frames',
+  'media.cover',
+  'speech.transcribe',
+  'spreadsheet.diff',
+  'spreadsheet.merge',
+  'spreadsheet.mailMerge',
+  'archive.create',
+  'archive.extract',
+  'ocr.recognize',
+  'ocr.searchablePdf',
+  'ocr.tables',
+  'ocr.requisites',
+  'image.convert',
+  'image.toSize',
+  'image.stripMetadata',
+  'image.updateMetadata',
+  'image.resize',
+  'image.crop',
+  'image.rotate',
+  'image.identify',
+  'image.deskew',
+  'image.binarize',
+  'image.preprocess',
+  'image.stitch',
+  'image.contactSheet',
+  'image.split',
+  'image.adjust',
+  'pdf.merge',
+  'pdf.split',
+  'pdf.compress',
+  'pdf.encrypt',
+  'pdf.decrypt',
+  'pdf.redact',
+  'pdf.sanitizeMetadata',
+  'pdf.toPdfA',
+  'pdf.validatePdfA',
+  'pdf.pagePlan',
+  'pdf.watermark',
+  'pdf.pageNumbers',
+  'pdf.bates',
+  'pdf.signatureStamp',
+  'pdf.fillForm',
+  'pdf.diff',
+  'pdf.print',
+  'pdf.qrSplit',
+  'pdf.qrSheets',
+  'pdf.repair',
+  'pdf.linearize',
+  'pdf.extract',
+  'pdf.metadata',
+  'pdf.toImages',
+  'pdf.flatten',
+  'pipeline.run',
+};
+
+class _ApiRequestUploads {
+  final List<_ApiUploadBatch> batches = <_ApiUploadBatch>[];
+}
+
+class _ApiUploadBatch {
+  _ApiUploadBatch({
+    required this.directory,
+    required this.files,
+    required this.createdAt,
+  });
+
+  final Directory directory;
+  final List<String> files;
+  final DateTime createdAt;
+  String? jobId;
+  bool cleaned = false;
 }
 
 class _CanonicalRequestPath {

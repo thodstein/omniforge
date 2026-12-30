@@ -703,13 +703,21 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
           min: 1,
           max: 1000,
         );
-        if (percent == null && width == null && height == null) {
-          throw _ValidationError(l10n.tr('imageTools.invalidSizeDimensions'));
-        }
-        if (percent == null &&
-            _resizeMode != 'fit' &&
-            (width == null || height == null)) {
-          throw _ValidationError(l10n.tr('imageTools.resizeNeedBoth'));
+        final isSideMode =
+            _resizeMode == 'longSide' || _resizeMode == 'shortSide';
+        if (isSideMode) {
+          if (percent != null || (width == null && height == null)) {
+            throw _ValidationError(l10n.tr('imageTools.resizeNeedSide'));
+          }
+        } else {
+          if (percent == null && width == null && height == null) {
+            throw _ValidationError(l10n.tr('imageTools.invalidSizeDimensions'));
+          }
+          if (percent == null &&
+              _resizeMode != 'fit' &&
+              (width == null || height == null)) {
+            throw _ValidationError(l10n.tr('imageTools.resizeNeedBoth'));
+          }
         }
         final formats = engine.outputFormats;
         final format =
@@ -1435,7 +1443,13 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 child: _dropdown<String>(
                   label: l10n.tr('imageTools.resizeMode'),
                   value: _resizeMode,
-                  items: const <String>['fit', 'fill', 'pad'],
+                  items: const <String>[
+                    'fit',
+                    'fill',
+                    'pad',
+                    'longSide',
+                    'shortSide',
+                  ],
                   labelBuilder: (value) => l10n.tr('imageTools.resize.$value'),
                   onChanged: (value) => setState(() => _resizeMode = value),
                 ),
@@ -1490,6 +1504,16 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 ? null
                 : (value) => setState(() => _allowEnlarge = value),
           ),
+          if (_resizeMode == 'longSide' || _resizeMode == 'shortSide')
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                l10n.tr('imageTools.resizeSideHint'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         ];
       case ImageToolMode.split:
         final formats = engine.outputFormats

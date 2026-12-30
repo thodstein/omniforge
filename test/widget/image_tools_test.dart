@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/l10n/app_localizations.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/providers.dart';
 import 'package:omniforge/core/storage/app_database.dart';
@@ -94,6 +95,31 @@ Finder _field(String label) {
   return find.byWidgetPredicate(
     (widget) => widget is TextField && widget.decoration?.labelText == label,
   );
+}
+
+Finder _dropdown(String label) {
+  return find.byWidgetPredicate(
+    (widget) =>
+        widget is DropdownButtonFormField &&
+        widget.decoration.labelText == label,
+  );
+}
+
+Future<void> _selectDropdown(
+  WidgetTester tester,
+  String label,
+  String optionText,
+) async {
+  final dropdown = _dropdown(label);
+  await tester.ensureVisible(dropdown);
+  await tester.pump();
+  await tester.tap(dropdown);
+  await tester.pumpAndSettle();
+  final option = find.text(optionText).last;
+  await tester.ensureVisible(option);
+  await tester.pump();
+  await tester.tap(option);
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -263,6 +289,121 @@ void main() {
       await tester.pumpAndSettle();
       await h.dispose(tester);
     });
+
+    testWidgets(
+      'изменение размера: longSide/shortSide, подсказка и валидация',
+      (tester) async {
+        const l10n = AppLocalizations(AppLocalizations.russian);
+        _setSurface(tester, const Size(480, 1400));
+        final h = (await tester.runAsync(_ImageToolsHarness.create))!;
+        final source = await tester.runAsync(() => h.file('photo.jpg'));
+
+        await tester.pumpWidget(
+          h.app(ImageToolsScreen(initialFiles: <String>[source!.path])),
+        );
+        await tester.pumpAndSettle();
+
+        final resizeChip = find.text('Изменить размер');
+        await tester.ensureVisible(resizeChip);
+        await tester.pumpAndSettle();
+        await tester.tap(resizeChip);
+        await tester.pumpAndSettle();
+
+        await _selectDropdown(
+          tester,
+          l10n.tr('imageTools.resizeMode'),
+          l10n.tr('imageTools.resize.longSide'),
+        );
+        expect(find.text(l10n.tr('imageTools.resizeSideHint')), findsOneWidget);
+
+        final runLabel = find.text('Запустить обработку (1)');
+        await tester.ensureVisible(runLabel);
+        await tester.pumpAndSettle();
+        await tester.tap(runLabel);
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.tr('imageTools.resizeNeedSide')), findsOneWidget);
+        expect(await tester.runAsync(() => h.db.recentJobs()), isEmpty);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(_field('Ширина, px'), '320');
+        await tester.ensureVisible(runLabel);
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await tester.tap(runLabel);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        });
+        await tester.pump();
+        final longJobs = await _waitForJobs(
+          tester,
+          h.db,
+          (items) => items.length == 1 && items.single.status == JobStatus.done,
+        );
+        await tester.pumpAndSettle();
+        final longInput =
+            jsonDecode(longJobs.single.inputJson) as Map<String, dynamic>;
+        expect(longJobs.single.kind, 'image.resize');
+        expect(longInput['mode'], 'longSide');
+        expect(longInput['width'], 320);
+        expect(longInput.containsKey('percent'), isFalse);
+        final longCall = h.engine.calls.lastWhere(
+          (call) => call['operation'] == 'resize',
+        );
+        expect(longCall['mode'], 'longSide');
+        expect(longCall['width'], 320);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+
+        await _selectDropdown(
+          tester,
+          l10n.tr('imageTools.resizeMode'),
+          l10n.tr('imageTools.resize.shortSide'),
+        );
+        await tester.enterText(
+          _field(l10n.tr('imageTools.scalePercent')),
+          '50',
+        );
+        await tester.ensureVisible(runLabel);
+        await tester.pumpAndSettle();
+        await tester.tap(runLabel);
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.tr('imageTools.resizeNeedSide')), findsOneWidget);
+        expect(await tester.runAsync(() => h.db.recentJobs()), hasLength(1));
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(_field(l10n.tr('imageTools.scalePercent')), '');
+        await tester.enterText(_field('Ширина, px'), '');
+        await tester.enterText(_field('Высота, px'), '150');
+        await tester.ensureVisible(runLabel);
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await tester.tap(runLabel);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        });
+        await tester.pump();
+        final shortJobs = await _waitForJobs(
+          tester,
+          h.db,
+          (items) => items.length == 2 && items.first.status == JobStatus.done,
+        );
+        await tester.pumpAndSettle();
+        final shortJob = shortJobs.first;
+        final shortInput =
+            jsonDecode(shortJob.inputJson) as Map<String, dynamic>;
+        expect(shortInput['mode'], 'shortSide');
+        expect(shortInput['height'], 150);
+        expect(shortInput.containsKey('width'), isFalse);
+        final shortCall = h.engine.calls.lastWhere(
+          (call) => call['operation'] == 'resize',
+        );
+        expect(shortCall['mode'], 'shortSide');
+        expect(shortCall['height'], 150);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await h.dispose(tester);
+      },
+    );
 
     testWidgets(
       'метаданные: просмотр, экспорт JSON, редактирование EXIF и удаление GPS',

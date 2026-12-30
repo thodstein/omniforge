@@ -1603,3 +1603,113 @@ Version metadata 5 с; Guards & harness checks 37 с; Flutter analyze & tests 24
 - Медиа: `ogv`/`mpg`/`mpeg` с явным CRF/пресетом ограничены возможностями `libtheora`/MPEG-PS; образные цели
   `avif/jxl/ico` доступны только если `ImageEngine.canEncode` (на Android реально jpg/png/webp); RAR/ZSTD только
   чтение; реальные Outlook MSG и MOBI/AZW3, Android runtime и интерактивный Windows-трей/меню — как в пятом проходе.
+
+## Седьмой проход /max (2026-12-31): компоненты из нашего репозитория, дизайн-система, контент доноров, утилиты, PDF/OCR/медиа/архив/API-доводка
+
+**Что сделано**
+
+- **Компоненты (зависимости) из нашего репозитория.** `lib/core/deps/dependency_catalog.dart` — 9 нейтральных
+  пакетов (`archive`, `pdf`, `graphics`, `media`, `documents`, `markup`, `djvu`, `ocr`, `speech`) с нейтральными
+  названиями (без брендов сторонних движков); `dependency_manifest.dart` (format 1, проверка
+  id/version/sha256/size/имён/URL) и `dependency_installer.dart`: манифест и архивы только с доменов нашего
+  репозитория (`github.com`, `raw.githubusercontent.com`, `raw.githack.com`, `cdn.jsdelivr.net`,
+  `release-assets.githubusercontent.com`, `objects.githubusercontent.com`), потоковая загрузка с проверкой размера и
+  SHA-256, безопасная распаковка только в `engines/` и `models/` (отказ при path traversal, абсолютных путях,
+  symlink/не-файлах, пустом архиве, неподдерживаемом корне), маркеры `.omni-deps/<id>.json`, стадии
+  manifest/download/verify/extract/done, `installAll` с частичными ошибками. `AppConfig.dependencyManifestUrls`
+  (`deps`/`deps-latest`); `dependencyInstallerProvider` в `providers.dart`. `engines_section.dart` переписан:
+  «Компоненты», кнопки «Установить» у каждого отсутствующего компонента и «Установить все», прогресс/этапы/проценты,
+  ошибки, SnackBar, обновление `engineHealthProvider`; бренды сторонних движков убраны из всех видимых строк UI
+  (компоненты, конвертеры, OCR/медиа/архивы/PDF-подсказки) в ru/en. `scripts/pack_dependencies.ps1` пакует
+  `of-dep-<id>.zip` и `dependencies.json`, `.github/workflows/publish-deps.yml` (workflow_dispatch) публикует
+  Release `deps-latest` и манифест в ветку `deps`. Zero Telemetry аудит: `dependency_installer.dart` добавлен в
+  разрешённые HTTP-импортёры (сеть только по явной кнопке, только наши хосты); манифест-URL перенесены в
+  `AppConfig`. `mime: ^2.0.0` — прямой зависимостью (для multipart API).
+- **Дизайн-система «рабочий стол мастера» и редизайн UI.** `lib/core/theme/app_theme.dart`: `AppTheme`,
+  `OmniTokens`/`OmniSpace` (`ThemeExtension`), прохладная бумажная поверхность, индиго-чернила, янтарный сигнал,
+  бирюза, светлая/тёмная темы; Montserrat (заголовки, `assets/fonts/`, происхождение — `assets/fonts/DONORS.md`) +
+  Roboto. `lib/core/widgets/omni_components.dart`: `WorkspaceHeader`, `SurfacePanel`/`SurfaceTone`,
+  `StatusPill`/`PillTone`, `IconTile`/`IconTileTone`, `SectionTitle`, `EmptyHint`, `MetricTile`, `ActionTile`,
+  `OmniBrandMark`, `KeyboardHint`. `AppShell`: расширенный rail 232 px с брендом, кнопкой палитры (`Ctrl+K`) и
+  блоком «Локальный режим»/версией; компактный rail и `NavigationBar` на узких сохранены (`Ctrl+1…4`,
+  `IndexedStack`). `DashboardScreen`: hero-панель с CTA «Добавить файлы», drop-зона, очередь, «Быстрые пресеты»
+  (карточки из XML File Converter → `convert.file`), «Подборки», «Совет», «Форматы» (шторка-справочник
+  `format_catalog_sheet.dart` с поиском/семействами), «Быстрые инструменты». `ToolsHomeScreen`: подборки,
+  счётчики, поиск/фильтры/сброс; `tool_catalog.dart`: категория `utilities` (`checksum`, `qr`, `text`).
+  `JobsScreen`: `StatusPill`, поиск/фильтры, ETA, открытие папки результата (Windows `explorer.exe /select`,
+  fallback), «Изменение размера» (`formatJobSizeChange`), метрика «Доля экономии» (`JobStatsHeader`).
+  `SettingsScreen`: адаптивная навигация по разделам с якорной прокруткой. Тесты: `test/widget/redesign_test.dart`
+  (hero/пресеты/подборки/советы/форматы/ошибка загрузки/задачи/адаптивность 430/1000/1200).
+- **Контент доноров как реальные данные.** `lib/core/content/donor_content.dart` (`kDonorSources`,
+  `kToolCollections`, `kDonorTips`, `donorLanguage`), `fileconverter_presets.dart` (`FileConverterPresetCatalog`,
+  разбор XML из `assets/donor/fileconverter/` в параметры `convert.file`, фильтрация по расширениям),
+  `format_catalog.dart` (`kFormatFamilies`, каталог расширений ConvertX/VERT). `assets/donor/fileconverter/*.xml`,
+  `assets/fonts/Montserrat-*.ttf`, `assets/fonts/DONORS.md` — происхождение и лицензии зафиксированы.
+- **Офлайн-утилиты.** `lib/features/utilities/`: контрольные суммы MD5/SHA-1/SHA-256/SHA-512 для текста и файла
+  (чанками), шестнадцатеричное сравнение и копирование; QR — генерация PNG с настройками коррекции/масштаба,
+  распознавание изображения, вставка из буфера, сохранение и ошибки; текстовые инструменты — статистика
+  символов/слов/строк/UTF-8 байт, регистр, очистка строк (пустые/пробелы/дубликаты/сортировка), Base64 и URL
+  encode/decode, обмен ввода/вывода. 6 widget-тестов.
+- **PDF-студия.** `parsePdfPageRanges` понимает `End/end/конец` и открытые диапазоны (`7-End`, `8-`); `pdf.split`
+  получил `bookmarkDepth` 1..6 (0/нет — все уровни) в задании, `PipelineCatalog` и UI
+  (`pdf-split-bookmark-depth`); редактор страниц переведён на `ReorderableListView` с drag-handle
+  (`ReorderableDragStartListener`, `editor-page-item-<id>`).
+- **OCR.** `ocr.recognize` параметр `docx` (bool, по умолчанию false) → `<base>_ocr.docx` через
+  `MarkdownConverter.toDocx`/`MarkdownDocxWriter` с SHA-256-коммитом и sidecar `docx_file_path`, переключатель
+  `ocr-export-docx`; `PipelineCatalog` — `docx`. Реквизиты: падежи месяцев, суффиксы дней, однозначные даты,
+  валюты, НДС в скобках.
+- **Медиа и изображения.** `ffmpeg_arguments.dart`/`ffmpeg_media_engine.dart`/`MediaEngine`: `frameRate` (1..240) и
+  `sampleRate` (8000..192000) в `convert.file` и `MediaConvertTuningSupport.convertWithTuning` (+ UI
+  «Частота кадров»/«Частота дискретизации» с валидацией); `image_engine.dart` (`kImageResizeModes`,
+  `computeSideResizeTarget`), ImageMagick/Android-кодеки, `image_jobs.dart` и UI: режимы «По длинной/короткой
+  стороне» (`longSide`/`shortSide`).
+- **Архивы и каталог пайплайнов.** `archive.create` `batchPerInput: true` — отдельный архив на каждый элемент
+  (файл/папка), уникализация имён через `planOutputPath`, тома/пароль/шифрование заголовков, GZ/BZ2/XZ; UI
+  `SwitchListTile` («Каждый элемент в отдельный архив») и валидация. `PipelineCatalog` закрывает все
+  зарегистрированные обработчики заданий: PDF (merge/split/decrypt/watermark/pageNumbers/bates/signatureStamp/
+  fillForm/diff/print/qrSplit/qrSheets/repair/extract/validatePdfA/pagePlan), изображения (crop/rotate/identify/
+  deskew/binarize/updateMetadata/stitch/contactSheet), медиа (trim/frames/cover), речь (`md`/`modelPath`), таблицы
+  (diff/merge/mailMerge), архив (`batchPerInput`), `multiOutput`/`passInputsList`, валидаторы и секретные пароли.
+- **Локальный API.** `api_multipart.dart`/`api_job_form.dart`: потоковый `multipart/form-data` для всех
+  job-эндпоинтов и универсального `POST /api/v1/jobs` (JSON и multipart; `kind` + нормализация snake_case,
+  allowlist безопасных job-kind, проверка путей/allowlist каталогов, лимиты 512 МиБ на файл/1 ГиБ на запрос,
+  очистка имён от traversal/зарезервированных имён, временный каталог `api_uploads/upl_<uuid>`, очистка после
+  терминального статуса/TTL/ошибки/старта). WebSocket дополнительно эмитит алиасы `JOB_STARTED`,
+  `PROGRESS_UPDATED`, `JOB_COMPLETED`, `JOB_FAILED`, `JOB_CANCELLED` с тем же payload/timestamp.
+- **Тесты и локализация.** ru/en синхронно пополнены (компоненты, OCR DOCX, PDF-закладки, медиа-частоты,
+  resize-стороны, архивный batch, utilities, редизайн); обновлены ожидания виджет-тестов под нейтральные названия;
+  `test/core/dependencies_test.dart`, `test/widget/engines_section_test.dart`, `test/widget/redesign_test.dart`,
+  `test/widget/utilities_tools_test.dart`, `test/core/pdf_plan_codec_test.dart`,
+  `test/features/convert/archive_batch_test.dart`, `test/integration/api_multipart_test.dart`,
+  `test/integration/api_generic_jobs_test.dart` и расширенные существующие тесты.
+
+**Проверки (локально, 2026-12-31)**
+
+| Проверка                      | Команда/охват                                                              | Результат                                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Зависимости                   | `scripts/flutter_pub_get.ps1`                                              | PASS: `mime 2.1.0` прямой, 9/9 Windows plugin junctions                                                   |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                         | PASS: 396 файлов, 0 изменений; **No issues found!** (16.9 с)                                              |
+| Core + security               | `flutter test --no-pub --no-test-assets -j 1 test/core test/security`      | PASS: **745** тестов (deps/манифест/установка/traversal/пресеты/форматы, PDF-план, l10n parity, аудит)    |
+| Engines                       | `flutter test --no-pub --no-test-assets -j 1 test/engines`                 | PASS: **283** теста                                                                                       |
+| Features                      | `flutter test --no-pub --no-test-assets -j 1 test/features`                | PASS: **229** тестов (медиа frameRate/sampleRate, image long/short, OCR DOCX/реквизиты, PDF, архив batch) |
+| Integration                   | `flutter test --no-pub --no-test-assets -j 1 test/integration`             | PASS: **138** тестов (API multipart/generic/WS-алиасы, CLI, LAN Drop, webhooks)                           |
+| Platform + widget             | `flutter test ... test/platform`; `... test/widget`                        | PASS: platform **96**; widget **108** (`ocr_tools_test` 9/9 дважды после стабилизации)                    |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub --no-test-assets -j 1 test/stress/stress_test.dart` | PASS: 2/2 (10 000 файлов; PDF 1200 стр., 300/600 DPI)                                                     |
+| Windows release               | `flutter build windows --release`                                          | PASS: `data/app.so` 21 218 264 Б обновлён (256.7 с), `omniforge.exe` 224 256 Б                            |
+| Guard/обвязка                 | `node scripts/of-guard.mjs all`                                            | PASS: 6/6 OK (+2 WARN локальные ключи в `.gitignore`)                                                     |
+| Kotlin/Gradle                 | не запускался в этом проходе                                               | N/A: `android/` не менялся (предыдущий прогон — 187 JVM-тестов PASS; CI выполнит Kotlin-тесты)            |
+
+**Ограничения седьмого прохода (честно)**
+
+- Публикация `deps-latest`/ветки `deps` выполняется workflow `Publish Dependencies` (или локальной выкладкой
+  `scripts/pack_dependencies.ps1` + `gh release upload`); до публикации манифеста кнопки установки компонентов
+  ожидаемо сообщают об ошибке источника — сам установщик, проверка SHA-256/путей и UI покрыты тестами с
+  `MockClient`. Пакет `documents` содержит переносимый офисный набор (~1,6 ГБ распакованного), поэтому загрузка
+  занимает время и требует свободного места.
+- Android-рантайм и интерактивный Windows-трей/Explorer по-прежнему недоступны локально (`BLOCKED`); Android-код
+  в этом проходе не менялся.
+- UI-проверка выполнена widget-тестами (430/1000/1200 px, ru/en, состояния загрузки/пусто/ошибка) и сборкой
+  Windows release; ручной визуальный аудит на реальном устройстве/рабочем столе не выполнялся.
+- `PipelineCatalog` описывает списочные/объектные параметры (`sources`, `inputs`, `parts`, `plan`, `values`)
+  multiline-строками — конструктор графа не поддерживает JSON-типы параметров; `passInputsList` передаёт входящие
+  файлы по одному, многофайловая группировка в пайплайне остаётся ограничением.

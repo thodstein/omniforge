@@ -454,23 +454,47 @@ Future<JobOutcome> _split(JobRunContext context, PdfEngine engine) async {
       break;
 
     case 'bookmarks':
+      final depthRaw = context.input['bookmarkDepth'];
+      int bookmarkDepth = 0;
+      if (depthRaw != null) {
+        final int? parsed;
+        if (depthRaw is int) {
+          parsed = depthRaw;
+        } else if (depthRaw is double &&
+            depthRaw.isFinite &&
+            depthRaw == depthRaw.truncateToDouble()) {
+          parsed = depthRaw.toInt();
+        } else if (depthRaw is String) {
+          parsed = int.tryParse(depthRaw.trim());
+        } else {
+          parsed = null;
+        }
+        if (parsed == null || parsed < 0 || parsed > 6) {
+          throw const EngineException(
+            'Глубина закладок должна быть от 1 до 6 (0 — все уровни).',
+          );
+        }
+        bookmarkDepth = parsed;
+      }
       final outlines = await engine.outlines(
         source,
         password: password,
         cancel: context.cancel,
       );
       final targets = <({String title, int pageIndex})>[];
-      void collect(List<PdfOutlineItem> items) {
+      void collect(List<PdfOutlineItem> items, int level) {
+        if (bookmarkDepth > 0 && level > bookmarkDepth) return;
         for (final item in items) {
           final index = item.pageIndex;
           if (index != null && index >= 0 && index < pageCount) {
             targets.add((title: item.title.trim(), pageIndex: index));
           }
-          collect(item.children);
+          collect(item.children, level + 1);
         }
       }
 
-      collect(outlines);
+      collect(outlines, 1);
+      metrics['bookmark_depth'] = bookmarkDepth;
       if (targets.isEmpty) {
         throw const EngineException(
           'В PDF не найдено закладок с указанием страниц.',
@@ -505,7 +529,8 @@ Future<JobOutcome> _split(JobRunContext context, PdfEngine engine) async {
       }
       context.log(
         'info',
-        'Разбиение по закладкам: разделов ${sections.length}',
+        'Разбиение по закладкам: разделов ${sections.length}'
+            '${bookmarkDepth > 0 ? ', глубина H$bookmarkDepth' : ', все уровни'}',
       );
       for (var i = 0; i < sections.length; i++) {
         final section = sections[i];

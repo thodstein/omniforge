@@ -1046,6 +1046,200 @@ void main() {
       );
       expect(noFastStart, isNot(contains('-movflags')));
     });
+
+    test('frameRate (-r) и sampleRate (-ar): формат, аудио и видео', () {
+      final video = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\fps.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\fps.mp4')),
+        frameRate: 29.97,
+        sampleRate: 48000,
+      );
+      expect(video, containsAllInOrder(<String>['-r', '29.97']));
+      expect(video, containsAllInOrder(<String>['-ar', '48000']));
+
+      final integerFps = buildConvertArgs(
+        probe: _probe(),
+        source: source,
+        outputPath: r'C:\out\fps24.mp4',
+        target: MediaTargetSpec.parse(File(r'C:\out\fps24.mp4')),
+        frameRate: 24,
+      );
+      expect(integerFps, containsAllInOrder(<String>['-r', '24']));
+      expect(integerFps, isNot(contains('24.0')));
+
+      final audio = buildConvertArgs(
+        probe: _probe(video: false),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\song.mp3',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.mp3')),
+        sampleRate: 44100,
+      );
+      expect(audio, containsAllInOrder(<String>['-c:a', 'libmp3lame']));
+      expect(audio, containsAllInOrder(<String>['-ar', '44100']));
+
+      final withCover = buildConvertArgs(
+        probe: _probe(video: false, cover: true),
+        source: File(r'C:\media\song.mp3'),
+        outputPath: r'C:\out\song.m4a',
+        target: MediaTargetSpec.parse(File(r'C:\out\song.m4a')),
+        sampleRate: 22050,
+        audioCodec: 'aac',
+      );
+      expect(withCover, containsAllInOrder(<String>['-ar', '22050']));
+      expect(withCover, containsAllInOrder(<String>['-c:a', 'aac']));
+
+      // AMR и 3cx.wav: фиксированные 8000 Гц.
+      final amr = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\voice.amr',
+        target: MediaTargetSpec.parse(File(r'C:\out\voice.amr')),
+        sampleRate: 8000,
+      );
+      expect(amr.where((arg) => arg == '-ar').length, 1);
+      expect(amr, containsAllInOrder(<String>['-ar', '8000']));
+      final threeCx = buildConvertArgs(
+        probe: _probe(video: false),
+        source: source,
+        outputPath: r'C:\out\voice.3cx.wav',
+        target: MediaTargetSpec.parse(File(r'C:\out\voice.3cx.wav')),
+        sampleRate: 8000,
+      );
+      expect(threeCx.where((arg) => arg == '-ar').length, 1);
+      expect(threeCx, containsAllInOrder(<String>['-ar', '8000']));
+
+      final target = MediaTargetSpec.parse(File(r'C:\out\x.mp4'));
+      EngineException expectInvalid(void Function() action) {
+        try {
+          action();
+        } on EngineException catch (error) {
+          return error;
+        }
+        fail('Ожидалось EngineException');
+      }
+
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          frameRate: 0.5,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          frameRate: 241,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          sampleRate: 7999,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          sampleRate: 192001,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp3',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.mp3')),
+          frameRate: 24,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.jpg',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.jpg')),
+          frameRate: 24,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.jpg',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.jpg')),
+          sampleRate: 44100,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          copyVideo: true,
+          frameRate: 24,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          copyAudio: true,
+          sampleRate: 44100,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(video: true, audio: false),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          sampleRate: 44100,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(video: false, audio: true),
+          source: source,
+          outputPath: r'C:\out\x.mp4',
+          target: target,
+          frameRate: 24,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(video: false),
+          source: source,
+          outputPath: r'C:\out\x.amr',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.amr')),
+          sampleRate: 44100,
+        ),
+      );
+      expectInvalid(
+        () => buildConvertArgs(
+          probe: _probe(video: false),
+          source: source,
+          outputPath: r'C:\out\x.3cx.wav',
+          target: MediaTargetSpec.parse(File(r'C:\out\x.3cx.wav')),
+          sampleRate: 44100,
+        ),
+      );
+    });
   });
 
   group('buildExtractAudioArgs', () {
@@ -2119,6 +2313,77 @@ void main() {
         throwsA(isA<CancelledException>()),
       );
       expect(s.ffmpegCalls, isEmpty);
+    });
+  });
+
+  group('FfmpegMediaEngine.convertWithTuning (fake runner)', () {
+    test('передаёт -r и -ar в FFmpeg и валидирует до запуска', () async {
+      const probeJson =
+          '{"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2",'
+          '"duration":"1.000000"},"streams":['
+          '{"index":0,"codec_type":"video","codec_name":"h264",'
+          '"width":160,"height":120,"r_frame_rate":"10/1"},'
+          '{"index":1,"codec_type":"audio","codec_name":"aac",'
+          '"sample_rate":"44100","channels":1}]}';
+      final sandbox = await Directory.systemTemp.createTemp(
+        'omniforge_ffmpeg_tuning_',
+      );
+      addTearDown(() async {
+        if (await sandbox.exists()) await sandbox.delete(recursive: true);
+      });
+      final enginesDir = Directory(p.join(sandbox.path, 'engines'));
+      await enginesDir.create(recursive: true);
+      for (final name in <String>['ffmpeg.exe', 'ffprobe.exe']) {
+        await File(p.join(enginesDir.path, name)).writeAsBytes(const <int>[0]);
+      }
+      final source = File(p.join(sandbox.path, 'input.mp4'));
+      await source.writeAsBytes(const <int>[1, 2, 3, 4]);
+      final target = File(p.join(sandbox.path, 'out', 'converted.mp4'));
+      final calls = <List<String>>[];
+      final runner = _FakeFfmpegRunner(
+        onFfprobe: (request) async => ProcessResult(
+          exitCode: 0,
+          stdout: probeJson,
+          stderr: '',
+          duration: const Duration(milliseconds: 5),
+        ),
+        onFfmpeg: (request) async {
+          calls.add(List<String>.of(request.arguments));
+          await File(request.arguments.last)
+              .writeAsBytes(const <int>[5, 6, 7], flush: true);
+          return const ProcessResult(
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            duration: Duration(milliseconds: 10),
+          );
+        },
+      );
+      final engine = FfmpegMediaEngine(
+        paths: SidecarPaths(enginesDir: enginesDir, modelsDir: sandbox),
+        runner: runner,
+      );
+      expect(engine, isA<MediaConvertTuningSupport>());
+      final tuned = engine as MediaConvertTuningSupport;
+      final result = await tuned.convertWithTuning(
+        source,
+        target,
+        frameRate: 23.976,
+        sampleRate: 48000,
+      );
+      expect(result.path, target.path);
+      expect(await target.exists(), isTrue);
+      expect(calls, hasLength(1));
+      final args = calls.single;
+      expect(args, containsAllInOrder(<String>['-r', '23.976']));
+      expect(args, containsAllInOrder(<String>['-ar', '48000']));
+      expect(args, containsAllInOrder(<String>['-i', source.path]));
+      expect(p.basename(args.last), startsWith('.converted.of_part_'));
+      await expectLater(
+        tuned.convertWithTuning(source, target, frameRate: 0),
+        throwsA(isA<EngineException>()),
+      );
+      expect(calls, hasLength(1));
     });
   });
 }

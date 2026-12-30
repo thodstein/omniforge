@@ -291,19 +291,31 @@ void main() {
       h.app(ArchiveToolsScreen(initialFiles: <String>[archive])),
     );
     await stage5PumpAsync(tester);
-    expect(find.textContaining('7-Zip недоступен'), findsOneWidget);
-    expect(find.textContaining('engines/7z.exe'), findsWidgets);
+    expect(
+      find.textContaining('Компонент «Архиватор» недоступен'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('установленным компонентом «Архиватор»'),
+      findsWidgets,
+    );
     expect(find.text('Добавить папку'), findsOneWidget);
     expect(stage5FilledButton(tester, 'Создать архив').onPressed, isNull);
 
     await stage5TapText(tester, 'Распаковка');
     expect(find.text('Добавить папку'), findsNothing);
-    expect(find.textContaining('7-Zip недоступен'), findsOneWidget);
+    expect(
+      find.textContaining('Компонент «Архиватор» недоступен'),
+      findsOneWidget,
+    );
     expect(stage5FilledButton(tester, 'Распаковать').onPressed, isNull);
 
     await stage5TapText(tester, 'Содержимое');
     expect(find.text('Добавить папку'), findsNothing);
-    expect(find.textContaining('7-Zip недоступен'), findsOneWidget);
+    expect(
+      find.textContaining('Компонент «Архиватор» недоступен'),
+      findsOneWidget,
+    );
     expect(stage5FilledButton(tester, 'Показать содержимое').onPressed, isNull);
     await h.dispose(tester);
   });

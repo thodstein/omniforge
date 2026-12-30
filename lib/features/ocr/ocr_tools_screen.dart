@@ -154,6 +154,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   String _layout = OcrTextLayoutMode.autoId;
   bool _extractRequisites = true;
   bool _index = true;
+  bool _exportDocx = false;
   String? _outputDir;
   bool _processing = false;
 
@@ -536,6 +537,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
           if (_mode.showsExtractRequisites)
             'extractRequisites': _extractRequisites,
           if (_mode.showsIndex) 'index': _index,
+          'docx': _exportDocx,
           if (advanced.layout != OcrTextLayoutMode.autoId)
             'layout': advanced.layout,
           if (advanced.ignoreRegions.isNotEmpty)
@@ -1599,6 +1601,17 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                   ? null
                   : (value) => setState(() => _preprocess = value),
             ),
+            if (_mode.jobKind != null)
+              SwitchListTile(
+                key: const ValueKey<String>('ocr-export-docx'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.tr('ocr.exportDocx')),
+                value: _exportDocx,
+                onChanged: disabled
+                    ? null
+                    : (value) => setState(() => _exportDocx = value),
+              ),
             if (_mode.showsExtractRequisites)
               SwitchListTile(
                 dense: true,

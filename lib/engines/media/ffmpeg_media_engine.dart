@@ -23,7 +23,7 @@ export 'media_engine.dart';
 /// чтение вывода, отмена деревом процессов, таймауты). Результаты пишутся
 /// через временный файл рядом с целью и атомарно подменяют её; passlog-файлы
 /// 2-pass удаляются в `finally`.
-class FfmpegMediaEngine implements MediaEngine {
+class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
   FfmpegMediaEngine({
     required this.paths,
     this.runner = const ProcessRunner(),
@@ -333,9 +333,52 @@ class FfmpegMediaEngine implements MediaEngine {
     bool fastStart = true,
     CancellationToken? cancel,
     void Function(double fraction, String? stage)? onProgress,
+  }) {
+    return convertWithTuning(
+      source,
+      target,
+      videoCodec: videoCodec,
+      audioCodec: audioCodec,
+      crf: crf,
+      preset: preset,
+      audioBitrateKbps: audioBitrateKbps,
+      width: width,
+      height: height,
+      copyVideo: copyVideo,
+      copyAudio: copyAudio,
+      start: start,
+      duration: duration,
+      fastStart: fastStart,
+      cancel: cancel,
+      onProgress: onProgress,
+    );
+  }
+
+  @override
+  Future<File> convertWithTuning(
+    File source,
+    File target, {
+    String? videoCodec,
+    String? audioCodec,
+    int? crf,
+    String? preset,
+    int? audioBitrateKbps,
+    int? width,
+    int? height,
+    bool copyVideo = false,
+    bool copyAudio = false,
+    Duration? start,
+    Duration? duration,
+    bool fastStart = true,
+    double? frameRate,
+    int? sampleRate,
+    CancellationToken? cancel,
+    void Function(double fraction, String? stage)? onProgress,
   }) async {
     _ensureInstalled();
     cancel?.throwIfCancelled();
+    if (frameRate != null) validateFrameRate(frameRate);
+    if (sampleRate != null) validateSampleRate(sampleRate);
     await _ensureSource(source);
     _ensureDistinct(source, target);
     final spec = MediaTargetSpec.parse(target);
@@ -363,6 +406,8 @@ class FfmpegMediaEngine implements MediaEngine {
         start: start,
         duration: duration,
         fastStart: fastStart,
+        frameRate: frameRate,
+        sampleRate: sampleRate,
       ),
     );
     return target;
@@ -1224,7 +1269,7 @@ class FfmpegMediaEngine implements MediaEngine {
           operation: 'convert',
           defaultName: () => _defaultOutputName(source, options),
         );
-        await convert(
+        await convertWithTuning(
           source,
           target,
           videoCodec: options['video_codec'] as String?,
@@ -1239,6 +1284,8 @@ class FfmpegMediaEngine implements MediaEngine {
           start: _durationOption(options, 'start_ms', 'start'),
           duration: _durationOption(options, 'duration_ms', 'duration'),
           fastStart: _boolOption(options, 'fast_start', true),
+          frameRate: _doubleOption(options, 'frame_rate'),
+          sampleRate: _intOption(options, 'sample_rate'),
           cancel: cancel,
           onProgress: report,
         );

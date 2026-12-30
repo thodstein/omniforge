@@ -9,6 +9,7 @@ import '../../core/extract/metadata_writer.dart';
 import '../../core/extract/requisites_extractor.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
+import '../../core/markdown/markdown_converter.dart';
 import '../../core/ocr/csv_writer.dart';
 import '../../core/ocr/markdown_writer.dart';
 import '../../core/ocr/ocr_models.dart';
@@ -27,7 +28,7 @@ import '../../engines/pdf/pdf_engine.dart';
 ///
 /// Поддерживаемые задания:
 /// * `ocr.recognize` — распознавание изображения/PDF в TXT + Markdown,
-///   опционально `.omniforge.json` и индексация FTS5;
+///   опционально DOCX (`docx: true`), `.omniforge.json` и индексация FTS5;
 /// * `ocr.searchablePdf` — сборка PDF с невидимым текстовым слоем;
 /// * `ocr.tables` — извлечение таблиц в XLSX (все таблицы) и CSV;
 /// * `ocr.requisites` — извлечение реквизитов в `.omniforge.json`.
@@ -885,6 +886,7 @@ Map<String, Object?> _docExtra({
   required int tableCount,
   required bool searchablePdf,
   String? textFilePath,
+  String? docxFilePath,
 }) {
   return <String, Object?>{
     'output': <String, Object?>{
@@ -898,6 +900,7 @@ Map<String, Object?> _docExtra({
       'tables': tableCount,
       'has_tables': tableCount > 0,
       'text_file_path': textFilePath,
+      'docx_file_path': docxFilePath,
     },
   };
 }
@@ -921,6 +924,7 @@ Future<JobOutcome> _recognize(
     fallback: true,
   );
   final index = context.boolOption('index', fallback: true);
+  final exportDocx = context.boolOption('docx');
   final layoutMode = _readLayoutMode(context);
   final ignoreRegions = _readIgnoreRegions(context);
 
@@ -963,6 +967,14 @@ Future<JobOutcome> _recognize(
     extension: '.md',
     suffix: '_ocr',
   );
+  final docxTarget = exportDocx
+      ? planOutputPath(
+          sourcePath: source.path,
+          outputDir: outputDir,
+          extension: '.docx',
+          suffix: '_ocr',
+        )
+      : null;
   final txtStaged = await _stageText(
     context,
     'result.txt',
@@ -973,6 +985,14 @@ Future<JobOutcome> _recognize(
     'result.md',
     markdown.isEmpty ? '' : '$markdown\n',
   );
+  File? docxStaged;
+  if (exportDocx) {
+    final docxBytes = MarkdownConverter.toDocx(
+      markdown,
+      title: p.basenameWithoutExtension(source.path).trim(),
+    );
+    docxStaged = await _stageBytes(context, 'result.docx', docxBytes);
+  }
   context.cancel.throwIfCancelled();
   context.progress(0.85, stage: 'Индексация и проверка');
   int? docId;
@@ -999,6 +1019,15 @@ Future<JobOutcome> _recognize(
     targetPath: mdTarget,
   );
   final outputs = <String>[txtCommitted, mdCommitted];
+  String? docxCommitted;
+  if (docxStaged != null && docxTarget != null) {
+    docxCommitted = await _commitResult(
+      context,
+      staged: docxStaged,
+      targetPath: docxTarget,
+    );
+    outputs.add(docxCommitted);
+  }
   if (extractRequisites) {
     final sidecar = await _writeSidecar(
       context,
@@ -1014,6 +1043,7 @@ Future<JobOutcome> _recognize(
         tableCount: 0,
         searchablePdf: false,
         textFilePath: txtCommitted,
+        docxFilePath: docxCommitted,
       ),
     );
     outputs.add(sidecar);
@@ -1033,6 +1063,7 @@ Future<JobOutcome> _recognize(
       'confidence': confidence,
       'requisites': requisites.entities.length,
       'indexed': docId != null,
+      'docx': ?docxCommitted,
       'doc_id': ?docId,
     },
   );

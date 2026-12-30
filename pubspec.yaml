@@ -40,6 +40,7 @@ dependencies:
   pointycastle: ^4.0.0
   archive: ^4.8.0
   xml: ^7.4.0
+  mime: ^2.0.0
 
   # Markdown/HTML: качественная конвертация в/из Markdown (BSD-3-Clause / MIT)
   markdown: ^7.4.0
@@ -69,7 +70,17 @@ flutter:
     - assets/fonts/Roboto-Regular.ttf
     - assets/fonts/Roboto-Bold.ttf
     - assets/fonts/ROBOTO_LICENSE.txt
+    - assets/fonts/DONORS.md
+    - assets/donor/fileconverter/
     - assets/icc/sRGB2014.icc
+
+  fonts:
+    - family: Montserrat
+      fonts:
+        - asset: assets/fonts/Montserrat-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Montserrat-Variable.ttf
+          weight: 700
 
 # Сборка sqlite3 3.x с шифрованием SQLCipher (используется PRAGMA key в AppDatabase).
 hooks:

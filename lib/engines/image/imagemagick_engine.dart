@@ -304,7 +304,8 @@ class ImageMagickEngine implements ImageEngine {
   }
 
   /// Ресайз: `fit` (вписать), `fill` (заполнить с обрезкой), `pad` (вписать
-  /// с полями) или процентное масштабирование; фильтр Lanczos-3.
+  /// с полями), `longSide`/`shortSide` (точная длинная/короткая сторона
+  /// с сохранением пропорций) или процентное масштабирование; Lanczos-3.
   @override
   Future<File> resize(
     File source,
@@ -323,10 +324,29 @@ class ImageMagickEngine implements ImageEngine {
     final hasWidth = width != null && width > 0;
     final hasHeight = height != null && height > 0;
     final normalizedMode = mode.trim().toLowerCase();
-    if (!const <String>{'fit', 'fill', 'pad'}.contains(normalizedMode)) {
+    final isLongSide = normalizedMode == 'longside';
+    final isShortSide = normalizedMode == 'shortside';
+    final isSideMode = isLongSide || isShortSide;
+    if (!const <String>{
+      'fit',
+      'fill',
+      'pad',
+      'longside',
+      'shortside',
+    }.contains(normalizedMode)) {
       throw EngineException('Неизвестный режим вписывания: $mode');
     }
-    if (percent != null) {
+    if (isSideMode) {
+      if (percent != null) {
+        throw EngineException(
+          'Для режима «$mode» процент масштабирования не используется: '
+          'укажите ширину или высоту.',
+        );
+      }
+      if (!hasWidth && !hasHeight) {
+        throw EngineException('Для режима «$mode» укажите ширину или высоту.');
+      }
+    } else if (percent != null) {
       if (percent < 1 || percent > 1000) {
         throw const EngineException(
           'Процент масштабирования должен быть от 1 до 1000.',
@@ -343,7 +363,26 @@ class ImageMagickEngine implements ImageEngine {
     }
     await _ensureParent(target);
     final args = <String>[source.path, '-auto-orient'];
-    if (percent != null) {
+    if (isSideMode) {
+      final requested = width != null && width > 0 ? width : (height ?? 0);
+      final sourceSize = await _readOrientedSize(source, cancel: cancel);
+      final computed = computeSideResizeTarget(
+        sourceWidth: sourceSize.width,
+        sourceHeight: sourceSize.height,
+        target: requested,
+        longSide: isLongSide,
+        allowEnlarge: allowEnlarge,
+      );
+      if (computed.width != sourceSize.width ||
+          computed.height != sourceSize.height) {
+        args.addAll(<String>[
+          '-filter',
+          'Lanczos',
+          '-resize',
+          '${computed.width}x${computed.height}!',
+        ]);
+      }
+    } else if (percent != null) {
       args.addAll(<String>['-filter', 'Lanczos', '-resize', '$percent%']);
     } else {
       final w = hasWidth ? '$width' : '';
@@ -396,6 +435,30 @@ class ImageMagickEngine implements ImageEngine {
       throw EngineException('ImageMagick не создал файл ${target.path}');
     }
     return target;
+  }
+
+  Future<({int width, int height})> _readOrientedSize(
+    File source, {
+    CancellationToken? cancel,
+  }) async {
+    final result = await _run(
+      <String>[source.path, '-auto-orient', '-format', '%w|%h', 'info:'],
+      cancel: cancel,
+      timeout: const Duration(seconds: 60),
+    );
+    final line = result.stdout
+        .split(RegExp(r'\r?\n'))
+        .map((item) => item.trim())
+        .firstWhere((item) => item.isNotEmpty, orElse: () => '');
+    final parts = line.split('|');
+    final width = parts.length == 2 ? int.tryParse(parts[0].trim()) : null;
+    final height = parts.length == 2 ? int.tryParse(parts[1].trim()) : null;
+    if (width == null || height == null || width <= 0 || height <= 0) {
+      throw EngineException(
+        'Не удалось определить размеры изображения ${p.basename(source.path)}.',
+      );
+    }
+    return (width: width, height: height);
   }
 
   @override

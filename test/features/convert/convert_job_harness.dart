@@ -3,14 +3,66 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
+import 'package:omniforge/engines/media/media_engine.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/features/convert/convert_jobs.dart';
 import 'package:path/path.dart' as p;
 
 import '../../support/fake_image_engine.dart';
 import '../../support/fake_stage5_engines.dart';
+
+/// Фейковый медиа-движок с поддержкой дополнительных опций `convert.file`
+/// (`frameRate`/`sampleRate`) через [MediaConvertTuningSupport].
+class HarnessMediaEngine extends FakeMediaEngine
+    implements MediaConvertTuningSupport {
+  @override
+  Future<File> convertWithTuning(
+    File source,
+    File target, {
+    String? videoCodec,
+    String? audioCodec,
+    int? crf,
+    String? preset,
+    int? audioBitrateKbps,
+    int? width,
+    int? height,
+    bool copyVideo = false,
+    bool copyAudio = false,
+    Duration? start,
+    Duration? duration,
+    bool fastStart = true,
+    double? frameRate,
+    int? sampleRate,
+    CancellationToken? cancel,
+    void Function(double fraction, String? stage)? onProgress,
+  }) async {
+    final result = await convert(
+      source,
+      target,
+      videoCodec: videoCodec,
+      audioCodec: audioCodec,
+      crf: crf,
+      preset: preset,
+      audioBitrateKbps: audioBitrateKbps,
+      width: width,
+      height: height,
+      copyVideo: copyVideo,
+      copyAudio: copyAudio,
+      start: start,
+      duration: duration,
+      fastStart: fastStart,
+      cancel: cancel,
+      onProgress: onProgress,
+    );
+    final call = calls.lastWhere((entry) => entry['operation'] == 'convert');
+    call['frameRate'] = frameRate;
+    call['sampleRate'] = sampleRate;
+    return result;
+  }
+}
 
 Map<String, Object?> jobResult(Job job) {
   final raw = job.outputJson;
@@ -104,7 +156,7 @@ class ConvertJobHarness {
       id: 'djvulibre',
       targetFormats: const <String>['pdf', 'tiff'],
     );
-    final media = FakeMediaEngine();
+    final media = HarnessMediaEngine();
     final archive = FakeArchiveEngine();
     final image = FakeImageEngine();
     final enginesDir = Directory(p.join(sandbox.path, 'engines'))

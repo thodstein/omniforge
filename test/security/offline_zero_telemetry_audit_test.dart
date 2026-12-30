@@ -104,6 +104,9 @@ void main() {
       expect(httpImporters, <String>{
         'lib/core/providers.dart',
         'lib/features/updates/update_service.dart',
+        // Установка компонентов — только по явной кнопке и только с доменов
+        // нашего репозитория (DependencyInstaller.allowedHosts).
+        'lib/core/deps/dependency_installer.dart',
       });
       expect(rawHttpClients, <String>{
         // CLI — HTTP-клиент к локальному API.

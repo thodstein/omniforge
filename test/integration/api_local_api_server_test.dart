@@ -2689,6 +2689,112 @@ void main() {
       },
     );
 
+    test(
+      'WebSocket: совместимые JOB_STARTED/PROGRESS_UPDATED/JOB_COMPLETED',
+      () async {
+        final gate = Completer<void>();
+        final started = Completer<void>();
+        final env = await _TestEnv.start(
+          configureHandlers: (queue, calls, root) {
+            queue.registerHandler('test.compat', (context) async {
+              calls.add(
+                _RecordedCall(
+                  kind: context.kind,
+                  input: Map<String, Object?>.from(context.input),
+                  jobId: context.jobId,
+                ),
+              );
+              context.progress(0.5, stage: 'Середина');
+              if (!started.isCompleted) started.complete();
+              await gate.future;
+              return const JobOutcome(
+                outputs: <String>['/tmp/compat.txt'],
+                metrics: <String, Object?>{'compat': true},
+              );
+            });
+          },
+        );
+        try {
+          final ws = await _WsClient.connect(env.wsUri(token: _defaultToken));
+          try {
+            await _waitFor(() => ws.hasEvent('hello'));
+            final jobId = await env.queue.enqueue(
+              const JobRequest(
+                kind: 'test.compat',
+                input: <String, Object?>{'n': 1},
+                id: 'job_compat_1',
+              ),
+            );
+            expect(jobId, 'job_compat_1');
+            await started.future.timeout(const Duration(seconds: 5));
+            await _waitFor(
+              () => ws.hasEvent('JOB_STARTED', jobId: 'job_compat_1'),
+              reason: 'совместимое событие JOB_STARTED не получено',
+            );
+            final startedLegacy = ws.messages.firstWhere(
+              (message) =>
+                  message['event'] == 'job.status' &&
+                  _asMap(message['payload'])['job_id'] == 'job_compat_1' &&
+                  _asMap(message['payload'])['status'] == 'running',
+            );
+            final startedAlias = ws.findEvent(
+              'JOB_STARTED',
+              jobId: 'job_compat_1',
+            )!;
+            expect(startedAlias['payload'], startedLegacy['payload']);
+            expect(startedAlias['timestamp'], startedLegacy['timestamp']);
+
+            await _waitFor(
+              () => ws.messages.any((message) {
+                if (message['event'] != 'PROGRESS_UPDATED') return false;
+                final payload = _asMap(message['payload']);
+                return payload['job_id'] == 'job_compat_1' &&
+                    payload['percentage'] == 50 &&
+                    payload['current_stage'] == 'Середина';
+              }),
+              reason: 'совместимое событие PROGRESS_UPDATED не получено',
+            );
+            final progressLegacy = ws.messages.firstWhere(
+              (message) =>
+                  message['event'] == 'job.progress' &&
+                  _asMap(message['payload'])['job_id'] == 'job_compat_1' &&
+                  _asMap(message['payload'])['percentage'] == 50,
+            );
+            final progressAlias = ws.messages.firstWhere(
+              (message) =>
+                  message['event'] == 'PROGRESS_UPDATED' &&
+                  _asMap(message['payload'])['job_id'] == 'job_compat_1' &&
+                  _asMap(message['payload'])['percentage'] == 50,
+            );
+            expect(progressAlias['payload'], progressLegacy['payload']);
+            expect(progressAlias['timestamp'], progressLegacy['timestamp']);
+
+            gate.complete();
+            await _waitFor(
+              () => ws.hasEvent('JOB_COMPLETED', jobId: 'job_compat_1'),
+              reason: 'совместимое событие JOB_COMPLETED не получено',
+            );
+            final doneLegacy = ws.findEvent('job.done', jobId: 'job_compat_1')!;
+            final doneAlias = ws.findEvent(
+              'JOB_COMPLETED',
+              jobId: 'job_compat_1',
+            )!;
+            expect(doneAlias['payload'], doneLegacy['payload']);
+            expect(doneAlias['timestamp'], doneLegacy['timestamp']);
+            final payload = _asMap(doneAlias['payload']);
+            expect(payload['outputs'], <String>['/tmp/compat.txt']);
+            expect(payload['metrics'], <String, Object?>{'compat': true});
+          } finally {
+            if (!gate.isCompleted) gate.complete();
+            await ws.close();
+          }
+          await _waitFor(() => !env.server.isEventPolling);
+        } finally {
+          await env.dispose();
+        }
+      },
+    );
+
     test('WebSocket: события job.failed и job.cancelled', () async {
       final env = await _TestEnv.start(
         registerDefaultHandlers: false,
@@ -2724,6 +2830,19 @@ void main() {
             ws.findEvent('job.cancelled', jobId: 'job_cancel_1')!['payload'],
           );
           expect(cancelledPayload['status'], 'cancelled');
+          await _waitFor(
+            () => ws.hasEvent('JOB_CANCELLED', jobId: 'job_cancel_1'),
+            reason: 'совместимое событие JOB_CANCELLED не получено',
+          );
+          final cancelledAlias = ws.findEvent(
+            'JOB_CANCELLED',
+            jobId: 'job_cancel_1',
+          )!;
+          expect(cancelledAlias['payload'], cancelledPayload);
+          expect(
+            cancelledAlias['timestamp'],
+            ws.findEvent('job.cancelled', jobId: 'job_cancel_1')!['timestamp'],
+          );
 
           env.queue.resume();
           await env.queue.enqueue(
@@ -2742,6 +2861,16 @@ void main() {
           );
           expect(failedPayload['status'], 'failed');
           expect(failedPayload['error'], 'Сбой движка');
+          await _waitFor(
+            () => ws.hasEvent('JOB_FAILED', jobId: 'job_fail_1'),
+            reason: 'совместимое событие JOB_FAILED не получено',
+          );
+          final failedAlias = ws.findEvent('JOB_FAILED', jobId: 'job_fail_1')!;
+          expect(failedAlias['payload'], failedPayload);
+          expect(
+            failedAlias['timestamp'],
+            ws.findEvent('job.failed', jobId: 'job_fail_1')!['timestamp'],
+          );
         } finally {
           await ws.close();
         }

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/markdown/markdown_converter.dart';
 import 'package:omniforge/core/ocr/ocr_models.dart';
 import 'package:omniforge/core/pdf/pdf_overlay_builder.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
@@ -15,6 +16,7 @@ import 'package:omniforge/engines/ocr/ocr_engine.dart';
 import 'package:omniforge/engines/pdf/pdf_engine.dart';
 import 'package:omniforge/features/ocr/ocr_jobs.dart';
 import 'package:path/path.dart' as p;
+import 'package:xml/xml.dart' as xml;
 
 import '../../support/fake_image_engine.dart';
 import '../../support/fake_ocr_engine.dart';
@@ -39,6 +41,42 @@ Map<String, Object?> _metrics(Job job) {
   final raw = _result(job)['metrics'];
   if (raw is! Map) return const <String, Object?>{};
   return raw.map((key, value) => MapEntry('$key', value));
+}
+
+String _zipPartText(Archive archive, String name) {
+  final file = archive.findFile(name);
+  expect(file, isNotNull, reason: 'Нет части $name');
+  return utf8.decode(file!.readBytes()!);
+}
+
+void _expectValidOcrDocx(
+  List<int> bytes, {
+  required List<String> containsText,
+}) {
+  expect(bytes.length, greaterThan(500));
+  expect(bytes.sublist(0, 2), <int>[0x50, 0x4B]);
+  final archive = ZipDecoder().decodeBytes(bytes);
+  final names = archive.files.map((file) => file.name).toList(growable: false);
+  expect(
+    names,
+    containsAll(<String>[
+      '[Content_Types].xml',
+      '_rels/.rels',
+      'word/document.xml',
+      'word/styles.xml',
+      'word/numbering.xml',
+      'word/_rels/document.xml.rels',
+      'docProps/core.xml',
+    ]),
+  );
+  for (final name in names) {
+    if (!name.endsWith('.xml') && !name.endsWith('.rels')) continue;
+    xml.XmlDocument.parse(_zipPartText(archive, name));
+  }
+  final documentXml = _zipPartText(archive, 'word/document.xml');
+  for (final text in containsText) {
+    expect(documentXml, contains(text));
+  }
 }
 
 OcrPageResult _defaultResult(File image, OcrOptions options) {
@@ -282,11 +320,119 @@ void main() {
     final outputs = _outputs(job);
     expect(outputs, hasLength(2));
     expect(outputs.every((path) => !path.endsWith('.json')), isTrue);
+    expect(outputs.every((path) => !path.endsWith('.docx')), isTrue);
     expect(outputs.any((path) => path.endsWith('.txt')), isTrue);
     final hits = await database.searchOcrDocuments('договор');
     expect(hits, isEmpty);
     expect(_metrics(job)['indexed'], isFalse);
     expect(_metrics(job).containsKey('doc_id'), isFalse);
+    expect(_metrics(job).containsKey('docx'), isFalse);
+  });
+
+  test('ocr.recognize: docx=true → <base>_ocr.docx (ZIP/OOXML) в outputs и metrics', () async {
+    final source = await copyFixture(
+      p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+      name: 'dogovor_docx.png',
+    );
+    final sourceBytes = await source.readAsBytes();
+    ocr.resultBuilder = (file, options) => const OcrPageResult(
+      width: 400,
+      height: 200,
+      blocks: <OcrTextBlock>[
+        OcrTextBlock(
+          text: 'Договор поставки',
+          left: 10,
+          top: 10,
+          right: 300,
+          bottom: 50,
+          score: 0.96,
+        ),
+        OcrTextBlock(
+          text: 'Стороны заключили договор № 148/24 от 14 мая 2024 г.',
+          left: 10,
+          top: 70,
+          right: 390,
+          bottom: 84,
+          score: 0.93,
+        ),
+        OcrTextBlock(
+          text: 'Сумма 12 500,00 руб., НДС 20%',
+          left: 10,
+          top: 90,
+          right: 320,
+          bottom: 104,
+          score: 0.92,
+        ),
+      ],
+    );
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'docx': true,
+      'index': false,
+      'extractRequisites': true,
+    });
+    final outputs = _outputs(job);
+    expect(outputs, hasLength(4));
+    final docxPath = outputs.firstWhere((path) => path.endsWith('_ocr.docx'));
+    expect(p.basename(docxPath), 'dogovor_docx_ocr.docx');
+    expect(_metrics(job)['docx'], docxPath);
+    final sidecarPath = outputs.firstWhere(
+      (path) => path.endsWith('.omniforge.json'),
+    );
+    final sidecar = jsonDecode(await File(sidecarPath).readAsString()) as Map;
+    expect((sidecar['ocr'] as Map)['docx_file_path'], docxPath);
+    final bytes = await File(docxPath).readAsBytes();
+    _expectValidOcrDocx(
+      bytes,
+      containsText: <String>['Договор поставки', '14 мая 2024', '12 500,00'],
+    );
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final documentXml = _zipPartText(archive, 'word/document.xml');
+    expect(documentXml, contains('Heading1'));
+    final back = MarkdownConverter.fromDocx(bytes);
+    expect(back, contains('# Договор поставки'));
+    expect(back, contains('14 мая 2024'));
+    expect(await source.readAsBytes(), sourceBytes);
+  });
+
+  test('PDF: selective OCR + docx=true — DOCX содержит текстовый слой и распознанный скан', () async {
+    final source = File(p.join(inputDir.path, 'docx_scan.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n fake scan\n'));
+    pdf.pageCount = 2;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'docx': true,
+      'index': false,
+      'extractRequisites': false,
+    });
+    final outputs = _outputs(job);
+    expect(outputs, hasLength(3));
+    final docxPath = outputs.firstWhere((path) => path.endsWith('_ocr.docx'));
+    expect(p.basename(docxPath), 'docx_scan_ocr.docx');
+    expect(_metrics(job)['docx'], docxPath);
+    final bytes = await File(docxPath).readAsBytes();
+    _expectValidOcrDocx(
+      bytes,
+      containsText: <String>[
+        'Цифровая страница с готовым текстовым слоем',
+        'Скан страница два',
+      ],
+    );
+    expect(ocr.calls, hasLength(1));
+    expect(p.basename(ocr.calls.single['path']! as String), 'page_2.png');
+    expect(_metrics(job)['pages'], 2);
   });
 
   test(

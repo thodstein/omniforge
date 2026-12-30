@@ -9,8 +9,22 @@ class PdfPageRangeSelection {
   final List<int> pages;
 }
 
+final RegExp _pageRangePattern = RegExp(
+  r'^(\d+|end|конец)?\s*-\s*(\d+|end|конец)?$',
+);
+
+/// Конечная точка диапазона: число (с 1) либо ключевое слово `End`/`конец`,
+/// означающее последнюю страницу документа.
+int? _parsePageRangeEndpoint(String raw, int pageCount) {
+  final value = raw.trim().toLowerCase();
+  if (value == 'end' || value == 'конец') return pageCount;
+  return int.tryParse(value);
+}
+
 /// Разбор строки диапазонов вида `1-3, 5, 8-` (нумерация страниц с 1).
 ///
+/// Вместо номера конечной страницы допускается ключевое слово `End`/`конец`
+/// (без учёта регистра): `11-End` равносильно `11-` (до последней страницы).
 /// Возвращает список выборок с человекочитаемыми метками для имён файлов.
 /// Пустые фрагменты между запятыми игнорируются; выход за пределы документа —
 /// ошибка [EngineException].
@@ -32,8 +46,12 @@ List<PdfPageRangeSelection> parsePdfPageRanges(String raw, int pageCount) {
   final seenLabels = <String>{};
   var counter = 1;
   for (final token in tokens) {
-    final normalized = token.replaceAll('–', '-').replaceAll('—', '-');
-    final match = RegExp(r'^(\d+)?\s*-\s*(\d+)?$').firstMatch(normalized);
+    final normalized = token
+        .replaceAll('–', '-')
+        .replaceAll('—', '-')
+        .trim()
+        .toLowerCase();
+    final match = _pageRangePattern.firstMatch(normalized);
     int start;
     int end;
     if (match != null) {
@@ -42,8 +60,12 @@ List<PdfPageRangeSelection> parsePdfPageRanges(String raw, int pageCount) {
       if (leftRaw == null && rightRaw == null) {
         throw EngineException('Некорректный диапазон страниц: «$token».');
       }
-      start = leftRaw == null ? 1 : (int.tryParse(leftRaw) ?? -1);
-      end = rightRaw == null ? pageCount : (int.tryParse(rightRaw) ?? -1);
+      start = leftRaw == null
+          ? 1
+          : (_parsePageRangeEndpoint(leftRaw, pageCount) ?? -1);
+      end = rightRaw == null
+          ? pageCount
+          : (_parsePageRangeEndpoint(rightRaw, pageCount) ?? -1);
       if (start < 1 || end < 1) {
         throw EngineException('Некорректный диапазон страниц: «$token».');
       }
@@ -51,10 +73,11 @@ List<PdfPageRangeSelection> parsePdfPageRanges(String raw, int pageCount) {
         throw EngineException('Начало диапазона больше конца: «$token».');
       }
     } else {
-      final page = int.tryParse(normalized);
+      final page = _parsePageRangeEndpoint(normalized, pageCount);
       if (page == null) {
         throw EngineException(
-          'Не удалось разобрать диапазон «$token». Используйте 1-3, 5, 8-.',
+          'Не удалось разобрать диапазон «$token». Используйте 1-3, 5, 8- '
+          'или 8-End.',
         );
       }
       start = page;

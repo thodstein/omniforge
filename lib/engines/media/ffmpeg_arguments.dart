@@ -437,6 +437,27 @@ void validateAudioBitrateKbps(int value, {int min = 8, int max = 512}) {
   }
 }
 
+/// Проверяет частоту кадров видео (кадров/с, диапазон 1..240).
+void validateFrameRate(double value) {
+  if (!value.isFinite || value < 1 || value > 240) {
+    final label = value.isFinite ? formatMediaNumber(value) : '$value';
+    throw EngineException(
+      'Частота кадров должна быть в диапазоне 1..240 кадров/с '
+      '(получено $label).',
+    );
+  }
+}
+
+/// Проверяет частоту дискретизации аудио (Гц, диапазон 8000..192000).
+void validateSampleRate(int value) {
+  if (value < 8000 || value > 192000) {
+    throw EngineException(
+      'Частота дискретизации должна быть в диапазоне 8000..192000 Гц '
+      '(получено $value).',
+    );
+  }
+}
+
 /// Форматирует длительность в секундах для аргументов FFmpeg (`0.500`).
 String formatMediaSeconds(Duration value) {
   final milliseconds = value.inMilliseconds;
@@ -588,6 +609,8 @@ List<String> buildConvertArgs({
   Duration? start,
   Duration? duration,
   bool fastStart = true,
+  double? frameRate,
+  int? sampleRate,
 }) {
   if (outputPath.trim().isEmpty) {
     throw const EngineException('Не указан путь результата FFmpeg.');
@@ -607,6 +630,8 @@ List<String> buildConvertArgs({
   }
   if (width != null) validateDimension(width, 'Ширина');
   if (height != null) validateDimension(height, 'Высота');
+  if (frameRate != null) validateFrameRate(frameRate);
+  if (sampleRate != null) validateSampleRate(sampleRate);
 
   final resolvedVideoCodec = _resolveVideoCodec(
     target: target,
@@ -628,6 +653,16 @@ List<String> buildConvertArgs({
       'Нельзя задавать audioBitrateKbps одновременно с copyAudio = true.',
     );
   }
+  if (copyVideo && frameRate != null) {
+    throw const EngineException(
+      'Нельзя задавать frameRate одновременно с copyVideo = true.',
+    );
+  }
+  if (copyAudio && sampleRate != null) {
+    throw const EngineException(
+      'Нельзя задавать sampleRate одновременно с copyAudio = true.',
+    );
+  }
   final explicitAudioCodec = audioCodec != null
       ? normalizeAudioCodec(audioCodec)
       : null;
@@ -642,6 +677,17 @@ List<String> buildConvertArgs({
             : 'Параметры видео (videoCodec/crf/preset) не применимы к формату изображения «${target.extension}».',
       );
     }
+  }
+  if (audioTarget && frameRate != null) {
+    throw EngineException(
+      'Параметр frameRate не применим к аудиоформату «${target.extension}».',
+    );
+  }
+  if (imageTarget && (frameRate != null || sampleRate != null)) {
+    throw EngineException(
+      'Параметры frameRate/sampleRate не применимы к формату изображения '
+      '«${target.extension}».',
+    );
   }
 
   final args = <String>[..._baseArgs()];
@@ -667,6 +713,12 @@ List<String> buildConvertArgs({
           explicitAudioCodec != 'libopencore_amrnb') {
         throw EngineException(
           'Формат AMR использует кодек libopencore_amrnb, а не «$audioCodec».',
+        );
+      }
+      if (sampleRate != null && sampleRate != 8000) {
+        throw EngineException(
+          'Формат AMR использует частоту дискретизации 8000 Гц, а не '
+          '$sampleRate.',
         );
       }
       args.addAll(const <String>[
@@ -695,6 +747,12 @@ List<String> buildConvertArgs({
       if (audioBitrateKbps != null) {
         throw const EngineException(
           'Битрейт аудио не применяется к пресету 3cx.wav.',
+        );
+      }
+      if (sampleRate != null && sampleRate != 8000) {
+        throw EngineException(
+          'Пресет 3cx.wav использует частоту дискретизации 8000 Гц, а не '
+          '$sampleRate.',
         );
       }
       args.addAll(const <String>[
@@ -732,6 +790,9 @@ List<String> buildConvertArgs({
           bitrateKbps: audioBitrateKbps,
         ),
       );
+      if (sampleRate != null) {
+        args.addAll(<String>['-ar', '$sampleRate']);
+      }
     }
     if (fastStart && target.supportsFastStart) {
       args.addAll(const <String>['-movflags', '+faststart']);
@@ -768,6 +829,16 @@ List<String> buildConvertArgs({
       'В исходном файле нет аудио- или видеодорожек.',
     );
   }
+  if (frameRate != null && !probe.hasVideo) {
+    throw const EngineException(
+      'В исходном файле нет видеодорожки для применения frameRate.',
+    );
+  }
+  if (sampleRate != null && !probe.hasAudio) {
+    throw const EngineException(
+      'В исходном файле нет аудиодорожки для применения sampleRate.',
+    );
+  }
   final effectiveVideoCodec =
       resolvedVideoCodec ?? defaultVideoCodecForExtension(target.extension);
   final normalizedPreset = preset != null
@@ -801,6 +872,9 @@ List<String> buildConvertArgs({
         buildScaleFilter(width: width, height: height),
       ]);
     }
+    if (frameRate != null) {
+      args.addAll(<String>['-r', formatMediaNumber(frameRate)]);
+    }
   }
   if (probe.hasAudio) {
     args.addAll(
@@ -811,6 +885,9 @@ List<String> buildConvertArgs({
         bitrateKbps: audioBitrateKbps,
       ),
     );
+    if (sampleRate != null) {
+      args.addAll(<String>['-ar', '$sampleRate']);
+    }
   }
   if (fastStart && target.supportsFastStart) {
     args.addAll(const <String>['-movflags', '+faststart']);

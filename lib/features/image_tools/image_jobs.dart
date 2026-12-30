@@ -418,22 +418,35 @@ Future<JobOutcome> _resize(JobRunContext context, ImageEngine engine) async {
   final width = context.intOption('width');
   final height = context.intOption('height');
   final percent = context.intOption('percent');
-  final mode = (context.stringOption('mode') ?? 'fit').toLowerCase();
-  if (!const <String>{'fit', 'fill', 'pad'}.contains(mode)) {
-    throw EngineException('Неизвестный режим вписывания: $mode');
+  final rawMode = (context.stringOption('mode') ?? 'fit').trim();
+  final mode = normalizeImageResizeMode(rawMode);
+  if (!kImageResizeModes.contains(mode)) {
+    throw EngineException('Неизвестный режим вписывания: $rawMode');
   }
-  if (percent != null) {
+  final hasWidth = width != null && width > 0;
+  final hasHeight = height != null && height > 0;
+  final isSideMode = isSideResizeMode(mode);
+  if (isSideMode) {
+    if (percent != null) {
+      throw EngineException(
+        'Для режима «$mode» процент масштабирования не используется: '
+        'укажите ширину или высоту.',
+      );
+    }
+    if (!hasWidth && !hasHeight) {
+      throw EngineException('Для режима «$mode» укажите ширину или высоту.');
+    }
+  } else if (percent != null) {
     if (percent < 1 || percent > 1000) {
       throw const EngineException(
         'Процент масштабирования должен быть от 1 до 1000.',
       );
     }
-  } else if ((width == null || width <= 0) && (height == null || height <= 0)) {
+  } else if (!hasWidth && !hasHeight) {
     throw const EngineException(
       'Не указаны ширина и/или высота изменения размера.',
     );
-  } else if (mode != 'fit' &&
-      (width == null || width <= 0 || height == null || height <= 0)) {
+  } else if (mode != 'fit' && (!hasWidth || !hasHeight)) {
     throw const EngineException(
       'Для режимов fill и pad нужно указать и ширину, и высоту.',
     );

@@ -236,6 +236,35 @@ class MediaCompressResult {
   };
 }
 
+/// Дополнительные параметры конвертации сверх [MediaEngine.convert]:
+/// частота кадров видео (`-r`) и частота дискретизации аудио (`-ar`).
+///
+/// Вынесены в отдельный интерфейс, чтобы не менять базовый контракт
+/// [MediaEngine] и не ломать альтернативные реализации; `convert.file`
+/// проверяет поддержку до запуска движка и сообщает понятную ошибку.
+abstract interface class MediaConvertTuningSupport {
+  Future<File> convertWithTuning(
+    File source,
+    File target, {
+    String? videoCodec,
+    String? audioCodec,
+    int? crf,
+    String? preset,
+    int? audioBitrateKbps,
+    int? width,
+    int? height,
+    bool copyVideo = false,
+    bool copyAudio = false,
+    Duration? start,
+    Duration? duration,
+    bool fastStart = true,
+    double? frameRate,
+    int? sampleRate,
+    CancellationToken? cancel,
+    void Function(double fraction, String? stage)? onProgress,
+  });
+}
+
 /// Контракт медиа-движка (Windows — FFmpeg/FFprobe CLI).
 ///
 /// Все операции пишут результат строго в [target]; исходный файл не изменяется.

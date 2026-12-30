@@ -170,6 +170,132 @@ void main() {
       );
     }, skip: available ? false : 'ImageMagick не установлен');
 
+    test('resize longSide/shortSide: точные стороны, приоритет width, allowEnlarge', () async {
+      final landscape = File(p.join(sandbox.path, 'landscape.png'));
+      await runMagick(<String>[
+        '-size',
+        '640x480',
+        'gradient:#000000-#ffffff',
+        landscape.path,
+      ]);
+
+      // longSide по width: длинная сторона = 200 → 200x150.
+      final longW = File(p.join(sandbox.path, 'long_w.png'));
+      await engine.resize(landscape, longW, width: 200, mode: 'longSide');
+      final longWInfo = await engine.identify(longW);
+      expect(longWInfo.width, 200);
+      expect(longWInfo.height, 150);
+
+      // longSide по height без width: 200 → 200x150.
+      final longH = File(p.join(sandbox.path, 'long_h.png'));
+      await engine.resize(landscape, longH, height: 200, mode: 'longSide');
+      final longHInfo = await engine.identify(longH);
+      expect(longHInfo.width, 200);
+      expect(longHInfo.height, 150);
+
+      // Оба заданы — приоритет у width (240 → 240x180).
+      final longBoth = File(p.join(sandbox.path, 'long_both.png'));
+      await engine.resize(
+        landscape,
+        longBoth,
+        width: 240,
+        height: 500,
+        mode: 'longSide',
+      );
+      final longBothInfo = await engine.identify(longBoth);
+      expect(longBothInfo.width, 240);
+      expect(longBothInfo.height, 180);
+
+      // allowEnlarge=false не увеличивает, true — увеличивает.
+      final longSmall = File(p.join(sandbox.path, 'long_small.png'));
+      await engine.resize(landscape, longSmall, width: 800, mode: 'longSide');
+      final longSmallInfo = await engine.identify(longSmall);
+      expect(longSmallInfo.width, 640);
+      expect(longSmallInfo.height, 480);
+      final longBig = File(p.join(sandbox.path, 'long_big.png'));
+      await engine.resize(
+        landscape,
+        longBig,
+        width: 800,
+        mode: 'longSide',
+        allowEnlarge: true,
+      );
+      final longBigInfo = await engine.identify(longBig);
+      expect(longBigInfo.width, 800);
+      expect(longBigInfo.height, 600);
+
+      // shortSide: короткая сторона = 200 → 267x200.
+      final shortW = File(p.join(sandbox.path, 'short_w.png'));
+      await engine.resize(landscape, shortW, width: 200, mode: 'shortSide');
+      final shortWInfo = await engine.identify(shortW);
+      expect(shortWInfo.width, 267);
+      expect(shortWInfo.height, 200);
+
+      // shortSide по height; короткая сторона уменьшается до 400 → 533x400.
+      final shortH = File(p.join(sandbox.path, 'short_h.png'));
+      await engine.resize(landscape, shortH, height: 400, mode: 'shortSide');
+      final shortHInfo = await engine.identify(shortH);
+      expect(shortHInfo.width, 533);
+      expect(shortHInfo.height, 400);
+
+      // shortSide: короткая уже < target, allowEnlarge=false не увеличивает.
+      final shortSmall = File(p.join(sandbox.path, 'short_small.png'));
+      await engine.resize(landscape, shortSmall, width: 600, mode: 'shortSide');
+      final shortSmallInfo = await engine.identify(shortSmall);
+      expect(shortSmallInfo.width, 640);
+      expect(shortSmallInfo.height, 480);
+      final shortBig = File(p.join(sandbox.path, 'short_big.png'));
+      await engine.resize(
+        landscape,
+        shortBig,
+        width: 600,
+        mode: 'shortSide',
+        allowEnlarge: true,
+      );
+      final shortBigInfo = await engine.identify(shortBig);
+      expect(shortBigInfo.width, 800);
+      expect(shortBigInfo.height, 600);
+
+      // Портретный исходник: longSide по высоте, shortSide по короткой ширине.
+      final portrait = File(p.join(sandbox.path, 'portrait.png'));
+      await runMagick(<String>[
+        '-size',
+        '480x640',
+        'gradient:#123456-#fedcba',
+        portrait.path,
+      ]);
+      final portraitLong = File(p.join(sandbox.path, 'portrait_long.png'));
+      await engine.resize(portrait, portraitLong, width: 320, mode: 'longSide');
+      final portraitLongInfo = await engine.identify(portraitLong);
+      expect(portraitLongInfo.width, 240);
+      expect(portraitLongInfo.height, 320);
+      final portraitShort = File(p.join(sandbox.path, 'portrait_short.png'));
+      await engine.resize(
+        portrait,
+        portraitShort,
+        width: 320,
+        mode: 'shortSide',
+      );
+      final portraitShortInfo = await engine.identify(portraitShort);
+      expect(portraitShortInfo.width, 320);
+      expect(portraitShortInfo.height, 427);
+
+      await expectLater(
+        engine.resize(landscape, longW, mode: 'longSide'),
+        throwsA(isA<EngineException>()),
+      );
+      await expectLater(
+        engine.resize(
+          landscape,
+          longW,
+          width: 200,
+          percent: 50,
+          mode: 'longSide',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    }, skip: available ? false : 'ImageMagick не установлен');
+
     test(
       'сжатие до строгого лимита JPEG/WebP и ошибка недостижимого лимита',
       () async {

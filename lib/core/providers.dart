@@ -22,6 +22,7 @@ import '../engines/pdf/windows_pdf_engine.dart';
 import '../engines/sidecar/sidecar_paths.dart';
 import '../engines/speech/whisper_engine.dart';
 import '../features/convert/convert_jobs.dart';
+import 'deps/dependency_installer.dart';
 import '../features/image_tools/image_jobs.dart';
 import '../features/ocr/ocr_jobs.dart';
 import '../features/pdf_tools/pdf_jobs.dart';
@@ -121,6 +122,16 @@ final engineRegistryProvider = Provider<EngineRegistry>((ref) {
 final engineHealthProvider = FutureProvider<List<EngineHealth>>(
   (ref) => ref.watch(engineRegistryProvider).probeAll(),
 );
+
+/// Установщик компонентов из нашего репозитория (манифест и архивы).
+final dependencyInstallerProvider = Provider<DependencyInstaller>((ref) {
+  final paths = ref.watch(sidecarPathsProvider);
+  return DependencyInstaller(
+    enginesDir: paths.enginesDir,
+    modelsDir: paths.modelsDir,
+    client: ref.watch(httpClientProvider),
+  );
+});
 
 /// Адаптер обработки изображений: ImageMagick на десктопе, нативные кодеки на Android.
 final imageEngineProvider = Provider<ImageEngine>((ref) {

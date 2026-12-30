@@ -199,6 +199,48 @@ sha256=<HMAC-SHA256>`; сбой доставки только логируетс
   PDF/A — структурный экспорт без сертификации veraPDF; `bundle_engines=true` проверен в CI (run `52522031836`:
   Windows ZIP с движками 469 699 808 Б, установщик 331 699 913 Б, все SHA-256 сверены).
 
+## Компоненты из нашего репозитория (зависимости)
+
+«Настройки → Компоненты»: 9 нейтральных по названию пакетов (`archive`, `pdf`, `graphics`, `media`, `documents`,
+`markup`, `djvu`, `ocr`, `speech`) с кнопками **«Установить»** у каждого и **«Установить все»**. Установщик
+(`lib/core/deps/`) работает только с нашим репозиторием и его зеркалами (`github.com`, `raw.githubusercontent.com`,
+`raw.githack.com`, `cdn.jsdelivr.net`), проверяет размер и SHA-256 каждого архива `of-dep-<id>.zip`, безопасно
+распаковывает только `engines/` и `models/` (отказ при path traversal/symlink/неподдерживаемом корне) и пишет
+маркер `.omni-deps/<id>.json`. Сеть используется только по явному нажатию кнопки. В UI и подсказках нет брендов
+сторонних движков — только нейтральные названия и роли компонентов (ru/en).
+
+Публикация пакетов: кнопка **Run workflow** → `Publish Dependencies` (`.github/workflows/publish-deps.yml`)
+загружает движки/модели, собирает `scripts/pack_dependencies.ps1` (`build/deps/of-dep-*.zip` +
+`dependencies.json`), публикует Release **`deps-latest`** и манифест в ветку **`deps`**. Локально:
+`powershell -ExecutionPolicy Bypass -File scripts/pack_dependencies.ps1`.
+
+## Седьмой проход /max (2026-12-31): дизайн-система, донор-контент, утилиты и доводка
+
+- **Дизайн-система «рабочий стол мастера»:** `AppTheme`/`OmniTokens`/`OmniSpace` (прохладная бумажная
+  поверхность, индиго-чернила, янтарный сигнал, бирюза), Montserrat для заголовков (донор ImageToolbox,
+  происхождение — `assets/fonts/DONORS.md`) + Roboto; общие компоненты `lib/core/widgets/omni_components.dart`.
+  Редизайн: `AppShell` (расширенный rail с брендом, палитрой и «Локальным режимом»), `DashboardScreen` (hero,
+  drop-зона, «Быстрые пресеты», «Подборки», «Совет», справочник форматов, быстрые инструменты),
+  `ToolsHomeScreen` (подборки/поиск/фильтры), `JobsScreen`/`JobStatsHeader` (плитки статусов, изменение размера,
+  доля экономии, открытие папки результата), `SettingsScreen` (навигация по разделам).
+- **Контент доноров как данные:** XML-пресеты File Converter (`assets/donor/fileconverter/` →
+  `FileConverterPresetCatalog` → задания `convert.file`), каталог семейств форматов (`kFormatFamilies`),
+  тематические подборки инструментов и советы (`lib/core/content/`).
+- **Офлайн-утилиты** («Инструменты → Утилиты»): контрольные суммы MD5/SHA-1/SHA-256/SHA-512 (текст и файл
+  чанками), генерация/распознавание QR с сохранением PNG и буфером обмена, текстовые инструменты (статистика,
+  регистр, очистка строк, Base64/URL).
+- **PDF:** диапазоны `End`/открытые (`7-End`, `8-`), глубина закладок при разбиении (`bookmarkDepth` 1..6),
+  редактор страниц с drag-and-drop (`ReorderableListView`).
+- **OCR:** экспорт результата в DOCX (`docx: true` → `<base>_ocr.docx`), доработанные реквизиты (падежи месяцев,
+  суффиксы дней, валюты, НДС в скобках).
+- **Медиа/изображения:** `frameRate` (1..240) и `sampleRate` (8000..192000) в `convert.file`; режимы ресайза
+  «по длинной/короткой стороне» (`longSide`/`shortSide`) в ImageMagick/Android/UI.
+- **Архивы/пайплайны:** `archive.create` `batchPerInput` (отдельный архив на каждый файл/папку); `PipelineCatalog`
+  покрывает все зарегистрированные обработчики заданий с параметрами/валидаторами.
+- **Локальный API:** потоковый `multipart/form-data` для всех job-эндпоинтов, универсальный `POST /api/v1/jobs`
+  (JSON и multipart, allowlist job-kind и каталогов, лимиты 512 МиБ/файл и 1 ГиБ/запрос, очистка загрузок),
+  WebSocket-алиасы `JOB_STARTED`/`PROGRESS_UPDATED`/`JOB_COMPLETED`/`JOB_FAILED`/`JOB_CANCELLED`.
+
 ## Сборка и релизы
 
 - Кнопка **Run workflow** в GitHub Actions (`Build & Release`) собирает Windows x64 (portable ZIP +
@@ -241,6 +283,10 @@ Android-тесты нативного слоя (сканер, геометрия
 LibreOffice 26.8.4 для реальной конвертации офисных форматов:
 `powershell -ExecutionPolicy Bypass -File scripts/install_libreoffice.ps1` (скачивает MSI с проверкой SHA-256 и
 распаковывает в `engines/LibreOfficePortable` без прав администратора).
+
+Компоненты для установки из приложения: `powershell -ExecutionPolicy Bypass -File scripts/pack_dependencies.ps1`
+(пакеты `build/deps/of-dep-*.zip` + `dependencies.json`); публикация — workflow `Publish Dependencies`
+(`gh workflow run publish-deps.yml`) или `gh release upload deps-latest ...` + ветка `deps`.
 
 Движки и модели (Windows): `powershell -ExecutionPolicy Bypass -File scripts/fetch_engines.ps1 -UpdateLock`.
 Модели для Android APK (ONNX PP-OCRv4 в `android/app/src/main/assets/models`, каталог git-ignored):

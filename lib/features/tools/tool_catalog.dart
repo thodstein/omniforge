@@ -9,6 +9,9 @@ import '../pdf_tools/pdf_tools_screen.dart';
 import '../pipelines/pipelines_screen.dart';
 import '../preview/safe_preview_screen.dart';
 import '../scanner/scanner_screen.dart';
+import '../utilities/checksum_tool_screen.dart';
+import '../utilities/qr_tool_screen.dart';
+import '../utilities/text_tools_screen.dart';
 
 /// Категория инструмента для хаба, поиска и командной палитры.
 enum ToolCategory {
@@ -17,7 +20,8 @@ enum ToolCategory {
   images,
   media,
   automation,
-  security;
+  security,
+  utilities;
 
   String get titleKey => 'tools.category.$name';
 }
@@ -239,6 +243,60 @@ abstract final class ToolCatalog {
       ],
       builder: _buildScanner,
     ),
+    ToolEntry(
+      id: 'checksum',
+      icon: Icons.fingerprint,
+      titleKey: 'utilities.checksum.title',
+      descriptionKey: 'utilities.checksum.subtitle',
+      category: ToolCategory.utilities,
+      keywords: <String>[
+        'контрольная сумма',
+        'хеш',
+        'хэш',
+        'sha256',
+        'sha-256',
+        'sha512',
+        'sha1',
+        'md5',
+        'checksum',
+        'hash',
+      ],
+      builder: _buildChecksum,
+    ),
+    ToolEntry(
+      id: 'qr',
+      icon: Icons.qr_code_2,
+      titleKey: 'utilities.qr.title',
+      descriptionKey: 'utilities.qr.subtitle',
+      category: ToolCategory.utilities,
+      keywords: <String>[
+        'qr',
+        'qr-код',
+        'штрихкод',
+        'генерация qr',
+        'распознавание qr',
+        'barcode',
+      ],
+      builder: _buildQr,
+    ),
+    ToolEntry(
+      id: 'text',
+      icon: Icons.text_fields,
+      titleKey: 'utilities.textTools.title',
+      descriptionKey: 'utilities.textTools.subtitle',
+      category: ToolCategory.utilities,
+      keywords: <String>[
+        'текст',
+        'base64',
+        'url',
+        'регистр',
+        'подсчёт символов',
+        'text',
+        'encode',
+        'decode',
+      ],
+      builder: _buildTextTools,
+    ),
   ];
 
   static ToolEntry? byId(String id) {
@@ -263,4 +321,9 @@ abstract final class ToolCatalog {
   static Widget _buildPreview(BuildContext context) =>
       const SafePreviewScreen();
   static Widget _buildScanner(BuildContext context) => const ScannerScreen();
+  static Widget _buildChecksum(BuildContext context) =>
+      const ChecksumToolScreen();
+  static Widget _buildQr(BuildContext context) => const QrToolScreen();
+  static Widget _buildTextTools(BuildContext context) =>
+      const TextToolsScreen();
 }

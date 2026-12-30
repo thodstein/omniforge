@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/l10n/app_localizations.dart';
 import 'package:omniforge/features/media_tools/media_tools_screen.dart';
 import 'package:path/path.dart' as p;
 
@@ -330,14 +331,14 @@ void main() {
         h.app(MediaToolsScreen(initialFiles: <String>[video])),
       );
       await stage5PumpAsync(tester);
-      expect(find.text('FFmpeg/FFprobe недоступен'), findsOneWidget);
-      expect(find.textContaining('engines/ffmpeg.exe'), findsOneWidget);
+      expect(find.text('Медиа-компонент недоступен'), findsOneWidget);
+      expect(find.textContaining('«Медиа-пакет»'), findsOneWidget);
       expect(stage5FilledButton(tester, 'Конвертировать').onPressed, isNull);
 
       await stage5TapText(tester, 'Расшифровка');
-      expect(find.text('FFmpeg/FFprobe недоступен'), findsNothing);
+      expect(find.text('Медиа-компонент недоступен'), findsNothing);
       expect(
-        find.textContaining('Whisper недоступен: проверьте whisper-cli.exe'),
+        find.textContaining('Компонент распознавания речи недоступен'),
         findsOneWidget,
       );
       expect(stage5FilledButton(tester, 'Расшифровать').onPressed, isNull);
@@ -359,7 +360,10 @@ void main() {
       await stage5PumpAsync(tester);
       expect(stage5FilledButton(tester, 'Конвертировать').onPressed, isNull);
       await stage5TapText(tester, 'Расшифровка');
-      expect(find.textContaining('Whisper недоступен'), findsNothing);
+      expect(
+        find.textContaining('Компонент распознавания речи недоступен'),
+        findsNothing,
+      );
       expect(stage5FilledButton(tester, 'Расшифровать').onPressed, isNotNull);
       await h2.dispose(tester);
     },
@@ -430,4 +434,104 @@ void main() {
       await h.dispose(tester);
     },
   );
+
+  testWidgets(
+    'Медиа: frameRate и sampleRate — проброс, валидация и скрытие при копировании',
+    (tester) async {
+      const l10n = AppLocalizations(AppLocalizations.russian);
+      final frameRateLabel = l10n.tr('mediaTools.convert.frameRate');
+      final sampleRateLabel = l10n.tr('mediaTools.convert.sampleRate');
+      stage5SetSurface(tester, const Size(900, 2600));
+      final h = (await tester.runAsync(() async {
+        final harness = await Stage5Harness.create();
+        await harness.writeFile('clip.mp4');
+        return harness;
+      }))!;
+      final video = p.join(h.sandbox.path, 'clip.mp4');
+
+      await tester.pumpWidget(
+        h.app(MediaToolsScreen(initialFiles: <String>[video])),
+      );
+      await stage5PumpAsync(tester);
+
+      await stage5SelectDropdown(tester, 'Целевой формат', 'MKV');
+      expect(stage5Field(frameRateLabel), findsOneWidget);
+      expect(stage5Field(sampleRateLabel), findsOneWidget);
+      await stage5EnterText(tester, frameRateLabel, '29.97');
+      await stage5EnterText(tester, sampleRateLabel, '48000');
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForEnqueued(tester, h, 1);
+      final job = h.enqueued.single;
+      expect(job.kind, 'convert.file');
+      expect(job.input['targetFormat'], 'mkv');
+      expect(job.input['frameRate'], 29.97);
+      expect(job.input['sampleRate'], 48000);
+      await stage5DismissSnackBar(tester);
+
+      await stage5EnterText(tester, frameRateLabel, '0');
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForText(
+        tester,
+        l10n.tr('mediaTools.convert.invalidFrameRate'),
+      );
+      expect(h.enqueued, hasLength(1));
+      await stage5DismissSnackBar(tester);
+
+      await stage5EnterText(tester, frameRateLabel, '24');
+      await stage5EnterText(tester, sampleRateLabel, '7999');
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForText(
+        tester,
+        l10n.tr('mediaTools.convert.invalidSampleRate'),
+      );
+      expect(h.enqueued, hasLength(1));
+      await stage5DismissSnackBar(tester);
+
+      // Копирование видео скрывает frameRate, копирование аудио — sampleRate.
+      await stage5EnterText(tester, sampleRateLabel, '44100');
+      await stage5TapText(tester, 'Копировать видео без пережатия');
+      expect(stage5Field(frameRateLabel), findsNothing);
+      await stage5TapText(tester, 'Копировать аудио без пережатия');
+      expect(stage5Field(sampleRateLabel), findsNothing);
+      await stage5Tap(tester, find.text('Конвертировать'));
+      await stage5WaitForEnqueued(tester, h, 2);
+      final copied = h.enqueued.last;
+      expect(copied.input['copyVideo'], isTrue);
+      expect(copied.input['copyAudio'], isTrue);
+      expect(copied.input.containsKey('frameRate'), isFalse);
+      expect(copied.input.containsKey('sampleRate'), isFalse);
+      await h.dispose(tester);
+    },
+  );
+
+  testWidgets('Медиа: sampleRate для аудиоцели и отсутствие frameRate', (
+    tester,
+  ) async {
+    const l10n = AppLocalizations(AppLocalizations.russian);
+    final sampleRateLabel = l10n.tr('mediaTools.convert.sampleRate');
+    final frameRateLabel = l10n.tr('mediaTools.convert.frameRate');
+    stage5SetSurface(tester, const Size(800, 2400));
+    final h = (await tester.runAsync(() async {
+      final harness = await Stage5Harness.create();
+      await harness.writeFile('track.wav');
+      return harness;
+    }))!;
+    final audio = p.join(h.sandbox.path, 'track.wav');
+
+    await tester.pumpWidget(
+      h.app(MediaToolsScreen(initialFiles: <String>[audio])),
+    );
+    await stage5PumpAsync(tester);
+    await stage5SelectDropdown(tester, 'Целевой формат', 'MP3');
+    expect(stage5Field(frameRateLabel), findsNothing);
+    expect(stage5Field(sampleRateLabel), findsOneWidget);
+    await stage5EnterText(tester, sampleRateLabel, '22050');
+    await stage5Tap(tester, find.text('Конвертировать'));
+    await stage5WaitForEnqueued(tester, h, 1);
+    final job = h.enqueued.single;
+    expect(job.kind, 'convert.file');
+    expect(job.input['sampleRate'], 22050);
+    expect(job.input.containsKey('frameRate'), isFalse);
+    await h.dispose(tester);
+  });
 }

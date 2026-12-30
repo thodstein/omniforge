@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
@@ -59,6 +60,57 @@ Future<({int status, Map<String, Object?> json})> _request(
         ? decoded.cast<String, Object?>()
         : <String, Object?>{},
   );
+}
+
+Future<({int status, Map<String, Object?> json})> _requestMultipart(
+  HttpClient client,
+  Uri uri, {
+  required String token,
+  required String boundary,
+  required List<int> body,
+}) async {
+  final request = await client.openUrl('POST', uri);
+  request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+  request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+  request.headers.set(
+    HttpHeaders.contentTypeHeader,
+    'multipart/form-data; boundary=$boundary',
+  );
+  request.contentLength = body.length;
+  request.add(body);
+  final response = await request.close();
+  final text = await utf8.decodeStream(response);
+  Object? decoded;
+  if (text.trim().isNotEmpty) {
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      decoded = null;
+    }
+  }
+  return (
+    status: response.statusCode,
+    json: decoded is Map
+        ? decoded.cast<String, Object?>()
+        : <String, Object?>{},
+  );
+}
+
+List<int> _multipartOcrBody(String boundary) {
+  final builder = BytesBuilder(copy: false);
+  builder.add(
+    utf8.encode(
+      '--$boundary\r\n'
+      'Content-Disposition: form-data; name="languages"\r\n\r\n'
+      'ru\r\n'
+      '--$boundary\r\n'
+      'Content-Disposition: form-data; name="file"; filename="scan.png"\r\n'
+      'Content-Type: image/png\r\n\r\n',
+    ),
+  );
+  builder.add(<int>[1, 2, 3, 4]);
+  builder.add(utf8.encode('\r\n--$boundary--\r\n'));
+  return builder.takeBytes();
 }
 
 void main() {
@@ -342,8 +394,124 @@ void main() {
         await server.stop();
         queue.dispose();
         await db.close();
-        await sandbox.delete(recursive: true);
+        for (var i = 0; i < 20; i++) {
+          try {
+            if (await sandbox.exists()) {
+              await sandbox.delete(recursive: true);
+            }
+            break;
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+        }
       }
     },
   );
+
+  test('LocalApiServer: multipart на jobs/ocr требует jobs:ocr, '
+      'универсальный jobs — jobs:all', () async {
+    final sandbox = await Directory.systemTemp.createTemp(
+      'omniforge_api_scope_mp_',
+    );
+    final db = AppDatabase.memory();
+    final tempManager = TempFileManager(
+      Directory(p.join(sandbox.path, 'temp')),
+    );
+    final queue = JobQueueService(
+      database: db,
+      tempFileManager: tempManager,
+      maxConcurrent: 1,
+    );
+    queue.registerHandler('ocr.recognize', (context) async {
+      return const JobOutcome(
+        outputs: <String>[],
+        metrics: <String, Object?>{'fake': true},
+      );
+    });
+    final scan = File(p.join(sandbox.path, 'scan.png'));
+    await scan.writeAsBytes(<int>[1, 2, 3, 4]);
+    final ocrToken = _token(
+      'ocr',
+      'ocr-token-0123456789abcdef0123456789abcdef',
+      <String>[ApiScopes.jobsOcr],
+    );
+    final adminToken = _token(
+      'admin',
+      'admin-token-0123456789abcdef0123456789abcdef',
+      <String>[ApiScopes.jobsAll],
+    );
+    final server = LocalApiServer(
+      database: db,
+      queue: queue,
+      config: ApiConfig(
+        port: 0,
+        token: _mainToken,
+        scopedTokens: <ApiScopedToken>[ocrToken, adminToken],
+      ),
+      eventPollInterval: const Duration(milliseconds: 30),
+      allowedRoots: <String>[sandbox.path],
+    );
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      await server.start();
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      const boundary = '----ScopeBoundary';
+      final multipartBody = _multipartOcrBody(boundary);
+
+      final ocrMultipart = await _requestMultipart(
+        client,
+        base.resolve('/api/v1/jobs/ocr'),
+        token: ocrToken.token,
+        boundary: boundary,
+        body: multipartBody,
+      );
+      expect(ocrMultipart.status, 202, reason: '${ocrMultipart.json}');
+      expect(ocrMultipart.json['job_id'], isA<String>());
+
+      final genericWithOcrToken = await _request(
+        client,
+        'POST',
+        base.resolve('/api/v1/jobs'),
+        token: ocrToken.token,
+        body: <String, Object?>{
+          'kind': 'ocr.recognize',
+          'input': <String, Object?>{'source': scan.path},
+        },
+      );
+      expect(genericWithOcrToken.status, 403);
+      expect(genericWithOcrToken.json['error'], 'insufficient_scope');
+      expect(
+        '${genericWithOcrToken.json['message']}',
+        contains(ApiScopes.jobsAll),
+      );
+
+      final genericWithAdminToken = await _request(
+        client,
+        'POST',
+        base.resolve('/api/v1/jobs'),
+        token: adminToken.token,
+        body: <String, Object?>{
+          'kind': 'ocr.recognize',
+          'input': <String, Object?>{'source': scan.path},
+        },
+      );
+      expect(genericWithAdminToken.status, 202);
+      expect(genericWithAdminToken.json['job_id'], isA<String>());
+    } finally {
+      client.close(force: true);
+      await server.stop();
+      queue.dispose();
+      await db.close();
+      for (var i = 0; i < 20; i++) {
+        try {
+          if (await sandbox.exists()) {
+            await sandbox.delete(recursive: true);
+          }
+          break;
+        } on FileSystemException {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
+    }
+  });
 }

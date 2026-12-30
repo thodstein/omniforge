@@ -13,6 +13,7 @@ import 'package:omniforge/core/security/auth_service.dart';
 import 'package:omniforge/core/security/secure_cards_service.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/core/storage/key_store.dart';
+import 'package:omniforge/engines/pdf/pdf_engine.dart';
 import 'package:omniforge/features/pdf_tools/pdf_tools_screen.dart';
 import 'package:omniforge/features/pdf_tools/secure_cards_screen.dart';
 import 'package:path/path.dart' as p;
@@ -956,6 +957,146 @@ void main() {
     expect(find.text(kStringsRu['cards.empty']!), findsOneWidget);
     final afterDelete = await tester.runAsync(() => h.cards.listCards());
     expect(afterDelete, isEmpty);
+    await h.dispose(tester);
+  });
+
+  testWidgets('разбиение: End в диапазонах и глубина закладок', (tester) async {
+    _setSurface(tester, const Size(1400, 1200));
+    final h = (await tester.runAsync(() => _PdfHarness.create()))!;
+    final pdf = (await tester.runAsync(() => h.file('split.pdf')))!;
+    await tester.pumpWidget(
+      h.app(
+        PdfToolsScreen(
+          initialFiles: <String>[pdf.path],
+          initialOutputDir: h.outputDir.path,
+          initialMode: PdfToolMode.split,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('pdf-split-bookmark-depth')),
+      findsNothing,
+    );
+
+    // Диапазоны с ключевым словом End (1, 2-3).
+    await tester.enterText(
+      find.widgetWithText(TextField, kStringsRu['pdf.split.rangesLabel']!),
+      '1, 2-End',
+    );
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-split')));
+    var jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) => items.length == 1 && items.single.status == JobStatus.done,
+    );
+    expect(jobs.single.kind, 'pdf.split');
+    expect(_metrics(jobs.single)['labels'], <String>['1', '2-3']);
+    expect(_outputs(jobs.single), hasLength(2));
+    await _clearSnack(tester);
+
+    // Закладки: дерево H1 → H2, выбор глубины H1.
+    h.engine.outlineItems = const <PdfOutlineItem>[
+      PdfOutlineItem(
+        title: 'Глава 1',
+        pageIndex: 0,
+        children: <PdfOutlineItem>[
+          PdfOutlineItem(title: 'Раздел 1.1', pageIndex: 1),
+        ],
+      ),
+      PdfOutlineItem(title: 'Глава 2', pageIndex: 2),
+    ];
+    await tester.tap(find.byKey(const ValueKey('pdf-split-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('По закладкам').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('pdf-split-bookmark-depth')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('pdf-split-bookmark-depth')));
+    await tester.pumpAndSettle();
+    final depthOneLabel =
+        kStringsRu['pdf.split.depth.1'] ?? 'pdf.split.depth.1';
+    await tester.tap(find.text(depthOneLabel).last);
+    await tester.pumpAndSettle();
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-split')));
+    jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) =>
+          items.length == 2 &&
+          items.every((job) => job.status == JobStatus.done),
+    );
+    final splitInput = jsonDecode(jobs.first.inputJson) as Map<String, dynamic>;
+    expect(splitInput['mode'], 'bookmarks');
+    expect(splitInput['bookmarkDepth'], 1);
+    expect(_metrics(jobs.first)['bookmark_depth'], 1);
+    expect(_metrics(jobs.first)['labels'], <String>['Глава 1', 'Глава 2']);
+    expect(_outputs(jobs.first), hasLength(2));
+    final extractCalls = h.engine.calls
+        .where((call) => call['operation'] == 'extractPages')
+        .toList();
+    expect(
+      extractCalls.skip(2).map((call) => call['pages']).toList(),
+      <Object?>[
+        <int>[0, 1],
+        <int>[2],
+      ],
+    );
+    await _clearSnack(tester);
+    await h.dispose(tester);
+  });
+
+  testWidgets('визуальный редактор: drag-and-drop перестановка страниц', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(1400, 1200));
+    final h = (await tester.runAsync(() => _PdfHarness.create()))!;
+    final pdf = (await tester.runAsync(() => h.file('drag.pdf')))!;
+    await tester.pumpWidget(
+      h.app(
+        PdfToolsScreen(
+          initialFiles: <String>[pdf.path],
+          initialOutputDir: h.outputDir.path,
+          initialMode: PdfToolMode.editor,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tapAsync(tester, find.byKey(const ValueKey('editor-load')));
+    await _pumpAsync(tester, rounds: 12);
+    expect(find.text('Стр. 1'), findsOneWidget);
+    expect(find.text('Стр. 2'), findsOneWidget);
+    expect(find.text('Стр. 3'), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-page-handle-0')), findsOneWidget);
+
+    // Перетаскиваем первую страницу за ручку в конец списка.
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('editor-page-handle-0'))),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    for (var step = 0; step < 10; step++) {
+      await gesture.moveBy(const Offset(32, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    await _tapAsync(tester, find.byKey(const ValueKey('pdf-action-editor')));
+    final jobs = await _waitForJobs(
+      tester,
+      h.db,
+      (items) => items.length == 1 && items.single.status == JobStatus.done,
+    );
+    expect(jobs.single.kind, 'pdf.pagePlan');
+    final planCall = h.engine.calls.lastWhere(
+      (call) => call['operation'] == 'applyPagePlan',
+    );
+    expect(planCall['sourcePages'], <Object?>[1, 2, 0]);
+    expect(planCall['pages'], 3);
+    expect(File(_outputs(jobs.single).single).existsSync(), isTrue);
+    await _pumpAsync(tester, rounds: 8);
     await h.dispose(tester);
   });
 }

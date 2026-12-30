@@ -217,6 +217,10 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
   final TextEditingController _convertStartController = TextEditingController();
   final TextEditingController _convertDurationController =
       TextEditingController();
+  final TextEditingController _convertFrameRateController =
+      TextEditingController();
+  final TextEditingController _convertSampleRateController =
+      TextEditingController();
 
   MediaToolMode _mode = MediaToolMode.convert;
   bool _processing = false;
@@ -267,6 +271,8 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
     _convertAudioBitrateController.dispose();
     _convertStartController.dispose();
     _convertDurationController.dispose();
+    _convertFrameRateController.dispose();
+    _convertSampleRateController.dispose();
     super.dispose();
   }
 
@@ -484,6 +490,24 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
     return value;
   }
 
+  double? _parseOptionalNumber(
+    TextEditingController controller,
+    String message, {
+    double? min,
+    double? max,
+  }) {
+    final raw = controller.text.trim().replaceAll(',', '.');
+    if (raw.isEmpty) return null;
+    final value = double.tryParse(raw);
+    if (value == null ||
+        !value.isFinite ||
+        (min != null && value < min) ||
+        (max != null && value > max)) {
+      throw _ValidationError(message);
+    }
+    return value;
+  }
+
   String? _nonEmptyOption(String? value) {
     final trimmed = value?.trim();
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
@@ -511,6 +535,8 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
         int? width;
         int? height;
         int? audioBitrate;
+        double? frameRate;
+        int? sampleRate;
         var copyVideo = false;
         var copyAudio = false;
         var fastStart = true;
@@ -537,6 +563,12 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
                 );
               }
             }
+            frameRate = _parseOptionalNumber(
+              _convertFrameRateController,
+              l10n.tr('mediaTools.convert.invalidFrameRate'),
+              min: 1,
+              max: 240,
+            );
           }
           fastStart = _convertFastStart;
         }
@@ -550,12 +582,24 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
               min: target == 'amr' ? 5 : 8,
               max: target == 'amr' ? 13 : 512,
             );
+            sampleRate = _parseOptionalInt(
+              _convertSampleRateController,
+              l10n.tr('mediaTools.convert.invalidSampleRate'),
+              min: 8000,
+              max: 192000,
+            );
           } else if (!copyAudio && target == 'amr') {
             audioBitrate = _parseOptionalInt(
               _convertAudioBitrateController,
               l10n.tr('mediaTools.invalidBitrate'),
               min: 5,
               max: 13,
+            );
+            sampleRate = _parseOptionalInt(
+              _convertSampleRateController,
+              l10n.tr('mediaTools.convert.invalidSampleRate'),
+              min: 8000,
+              max: 192000,
             );
           }
           final startRaw = _convertStartController.text.trim();
@@ -602,6 +646,8 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
           if (isVideo) 'copyVideo': copyVideo,
           if (isAudio || isVideo) 'copyAudio': copyAudio,
           if (isVideo) 'fastStart': fastStart,
+          if (isVideo) 'frameRate': ?frameRate,
+          if (isAudio || isVideo) 'sampleRate': ?sampleRate,
           'startSeconds': ?start,
           'durationSeconds': ?duration,
         };
@@ -1178,6 +1224,17 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
                         keyboardType: TextInputType.number,
                       ),
                     ),
+                    SizedBox(
+                      width: 210,
+                      child: _textField(
+                        controller: _convertFrameRateController,
+                        label: l10n.tr('mediaTools.convert.frameRate'),
+                        enabled: !_processing,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               const SizedBox(height: 8),
@@ -1262,6 +1319,15 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
                         keyboardType: TextInputType.number,
                       ),
                     ),
+                    SizedBox(
+                      width: 240,
+                      child: _textField(
+                        controller: _convertSampleRateController,
+                        label: l10n.tr('mediaTools.convert.sampleRate'),
+                        enabled: !_processing,
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
                   ],
                 ),
               if (!_convertCopyAudio)
@@ -1275,6 +1341,15 @@ class _MediaToolsScreenState extends ConsumerState<MediaToolsScreen> {
                         child: _textField(
                           controller: _convertAudioBitrateController,
                           label: l10n.tr('mediaTools.convert.audioBitrate'),
+                          enabled: !_processing,
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                      SizedBox(
+                        width: 240,
+                        child: _textField(
+                          controller: _convertSampleRateController,
+                          label: l10n.tr('mediaTools.convert.sampleRate'),
                           enabled: !_processing,
                           keyboardType: TextInputType.number,
                         ),

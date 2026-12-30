@@ -45,11 +45,14 @@ void main() {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(stage5Dropdown('Целевой формат'), findsOneWidget);
-    expect(find.textContaining('Конвертер: LibreOffice'), findsOneWidget);
+    expect(find.textContaining('Конвертер: Офисный конвертер'), findsOneWidget);
     expect(find.text('Конвертировать'), findsOneWidget);
 
     await stage5SelectDropdown(tester, 'Целевой формат', 'HTML');
-    expect(find.text('Конвертер: LibreOffice, Pandoc'), findsOneWidget);
+    expect(
+      find.text('Конвертер: Офисный конвертер, Конвертер разметки'),
+      findsOneWidget,
+    );
     expect(stage5FilledButton(tester, 'Конвертировать').onPressed, isNotNull);
 
     await stage5Tap(tester, find.text('Конвертировать'));
@@ -86,7 +89,7 @@ void main() {
       await stage5PumpAsync(tester);
 
       expect(find.text('Конвертер недоступен'), findsOneWidget);
-      expect(find.textContaining('LibreOffice'), findsWidgets);
+      expect(find.textContaining('Офисный конвертер'), findsWidgets);
       expect(find.textContaining('Нет доступного конвертера'), findsOneWidget);
       expect(stage5FilledButton(tester, 'Конвертировать').onPressed, isNull);
 
@@ -96,7 +99,10 @@ void main() {
 
       await stage5SelectDropdown(tester, 'Целевой формат', 'MD');
       expect(find.text('Конвертер недоступен'), findsNothing);
-      expect(find.textContaining('Конвертер: Pandoc'), findsOneWidget);
+      expect(
+        find.textContaining('Конвертер: Конвертер разметки'),
+        findsOneWidget,
+      );
       expect(stage5FilledButton(tester, 'Конвертировать').onPressed, isNotNull);
 
       await stage5Tap(tester, find.text('Конвертировать'));

@@ -405,7 +405,7 @@ abstract final class RequisitesExtractor {
     for (final match in _textualDateRe.allMatches(text)) {
       final day = int.tryParse(match.group(1)!);
       final monthName = _lowerNormalized(match.group(2)!);
-      final month = _monthsGenitive[monthName];
+      final month = _monthsByCase[monthName];
       final year = int.tryParse(match.group(3)!);
       if (year == null || month == null || day == null) continue;
       if (!_isValidDate(year, month, day)) continue;
@@ -968,7 +968,7 @@ abstract final class RequisitesExtractor {
     final window = text.substring(from, index);
     final match = _currencyBeforeRe.firstMatch(window);
     if (match == null) return null;
-    final token = match.group(1) ?? match.group(2);
+    final token = match.group(1);
     if (token == null) return null;
     final currency = _mapCurrency(token);
     if (currency == null) return null;
@@ -1011,11 +1011,16 @@ abstract final class RequisitesExtractor {
 
   static String? _mapCurrency(String token) {
     final lower = token.toLowerCase();
-    if (lower == 'rub' || lower.startsWith('руб') || token == '₽') {
+    if (lower == 'rub' ||
+        lower.startsWith('руб') ||
+        lower == 'р.' ||
+        token == '₽') {
       return 'RUB';
     }
-    if (lower == 'usd' || token == r'$') return 'USD';
-    if (lower == 'eur' || token == '€') return 'EUR';
+    if (lower == 'usd' || token == r'$' || lower.startsWith('долл')) {
+      return 'USD';
+    }
+    if (lower == 'eur' || token == '€' || lower == 'евро') return 'EUR';
     return null;
   }
 
@@ -1945,31 +1950,109 @@ abstract final class RequisitesExtractor {
 
 // ------------------------------------------------------------------ константы
 
-const Map<String, int> _monthsGenitive = <String, int>{
+/// Падежные формы русских месяцев (ключи нормализованы: нижний регистр,
+/// `ё→е`; форма «январём» после нормализации совпадает с «январем»).
+const Map<String, int> _monthsByCase = <String, int>{
+  // январь
+  'январь': 1,
   'января': 1,
+  'январю': 1,
+  'январем': 1,
+  'январе': 1,
+  // февраль
+  'февраль': 2,
   'февраля': 2,
+  'февралю': 2,
+  'февралем': 2,
+  'феврале': 2,
+  // март
+  'март': 3,
   'марта': 3,
+  'марту': 3,
+  'мартом': 3,
+  'марте': 3,
+  // апрель
+  'апрель': 4,
   'апреля': 4,
+  'апрелю': 4,
+  'апрелем': 4,
+  'апреле': 4,
+  // май
+  'май': 5,
   'мая': 5,
+  'маю': 5,
+  'маем': 5,
+  'мае': 5,
+  // июнь
+  'июнь': 6,
   'июня': 6,
+  'июню': 6,
+  'июнем': 6,
+  'июне': 6,
+  // июль
+  'июль': 7,
   'июля': 7,
+  'июлю': 7,
+  'июлем': 7,
+  'июле': 7,
+  // август
+  'август': 8,
   'августа': 8,
+  'августу': 8,
+  'августом': 8,
+  'августе': 8,
+  // сентябрь
+  'сентябрь': 9,
   'сентября': 9,
+  'сентябрю': 9,
+  'сентябрем': 9,
+  'сентябре': 9,
+  // октябрь
+  'октябрь': 10,
   'октября': 10,
+  'октябрю': 10,
+  'октябрем': 10,
+  'октябре': 10,
+  // ноябрь
+  'ноябрь': 11,
   'ноября': 11,
+  'ноябрю': 11,
+  'ноябрем': 11,
+  'ноябре': 11,
+  // декабрь
+  'декабрь': 12,
   'декабря': 12,
+  'декабрю': 12,
+  'декабрем': 12,
+  'декабре': 12,
 };
+
+/// Шаблон месяца с учётом `е/ё` (например, «январём»/«январем»).
+final String _monthFormsPattern = () {
+  final forms = _monthsByCase.keys.toList(growable: false)
+    ..sort((a, b) => b.length.compareTo(a.length));
+  return forms
+      .map((form) => RegExp.escape(form).replaceAll('е', '[её]'))
+      .join('|');
+}();
 
 final RegExp _isoDateRe = RegExp(r'(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)');
 final RegExp _numericDateRe = RegExp(
-  r'(?<!\d)(\d{2})[./](\d{2})[./](\d{4})(?!\d)',
+  r'(?<!\d)(?<!\d[./])(\d{1,2})[./](\d{1,2})[./](\d{4})(?!\d)(?![./]\d)',
 );
-final RegExp _textualDateRe = RegExp(
-  r'(?<!\d)(\d{1,2})[ \t\u00A0\u202F]+'
-  r'(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)'
-  r'[ \t\u00A0\u202F]+(\d{4})(?:[ \t\u00A0\u202F]*(?:года|год|г\.))?(?!\d)',
-  caseSensitive: false,
-);
+final String _textualDatePattern = <String>[
+  r'(?<!\d)(\d{1,2})',
+  r'(?:[ \t\u00A0\u202F]*[-–]?[ \t\u00A0\u202F]*(?:го|е|ое|ый|й))?',
+  r'[ \t\u00A0\u202F]+(',
+  _monthFormsPattern,
+  r')',
+  r'[ \t\u00A0\u202F]+(\d{4})',
+  r'(?:[ \t\u00A0\u202F]*(?:года(?![А-Яа-яЁёA-Za-z])',
+  r'|год(?![А-Яа-яЁёA-Za-z])',
+  r'|г\.?(?![А-Яа-яЁёA-Za-z])))?',
+  r'(?!\d)',
+].join();
+final RegExp _textualDateRe = RegExp(_textualDatePattern, caseSensitive: false);
 final RegExp _datePrefixRe = RegExp(
   r'(?:^|[^a-zа-я])(до|от)[ \t\u00A0\u202F]+$',
 );
@@ -2001,20 +2084,27 @@ final RegExp _amountNumberRe = RegExp(
   r'|\d+(?:[.,]\d{1,2})?)(?!\d)',
 );
 
+const String _currencyWordPattern =
+    r'(?:руб(?:\.|лей|ля|ль)?|р\.|RUB|USD|EUR|евро'
+    r'|долл(?:ар(?:ов|а)?)?\.?|[\$€₽])';
+const String _currencyWordNoSymbolPattern =
+    r'(?:руб(?:\.|лей|ля|ль)?|р\.|RUB|USD|EUR|евро'
+    r'|долл(?:ар(?:ов|а)?)?\.?)';
+
 final RegExp _currencyBeforeRe = RegExp(
-  r'(?:(?<![A-Za-zА-Яа-яЁё0-9])(?:RUB|USD|EUR)|([\$€₽]))[ \t\u00A0\u202F]*$',
+  r'(?<![A-Za-zА-Яа-яЁё0-9])(' + _currencyWordPattern + r')[ \t\u00A0\u202F]*$',
   caseSensitive: false,
 );
 
 final RegExp _currencyAfterRe = RegExp(
-  r'^[ \t\u00A0\u202F]*(руб(?:\.|лей|ля|ль)?|RUB|USD|EUR|[\$€₽])'
-  r'(?![A-Za-zА-Яа-яЁё0-9])',
+  r'^[ \t\u00A0\u202F]*(' + _currencyWordPattern + r')(?![A-Za-zА-Яа-яЁё0-9])',
   caseSensitive: false,
 );
 
 final RegExp _anyCurrencyRe = RegExp(
-  r'(?:(?<![А-Яа-яЁёA-Za-z])(?:руб(?:\.|лей|ля|ль)?|RUB|USD|EUR)'
-  r'(?![А-Яа-яЁёA-Za-z])|[\$€₽])',
+  r'(?:(?<![А-Яа-яЁёA-Za-z])' +
+      _currencyWordNoSymbolPattern +
+      r'(?![А-Яа-яЁёA-Za-z])|[\$€₽])',
   caseSensitive: false,
 );
 
@@ -2025,7 +2115,7 @@ final RegExp _vatTokenRe = RegExp(
 
 final RegExp _vatRateAfterRe = RegExp(
   r'^[ \t\u00A0\u202F]*(?:по[ \t\u00A0\u202F]+ставке[ \t\u00A0\u202F]+)?'
-  r'(\d{1,2})[ \t\u00A0\u202F]*%',
+  r'\(?(\d{1,2})[ \t\u00A0\u202F]*%\)?',
   caseSensitive: false,
 );
 

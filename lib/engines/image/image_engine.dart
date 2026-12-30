@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 
+import '../../core/error/app_exception.dart';
 import '../../core/image/jpeg_exif_editor.dart';
 import '../../core/process/cancellation.dart';
 import '../base_engine.dart';
@@ -76,6 +78,68 @@ String normalizeImageFormat(String raw) {
     default:
       return value;
   }
+}
+
+/// Допустимые режимы изменения размера изображения.
+const Set<String> kImageResizeModes = <String>{
+  'fit',
+  'fill',
+  'pad',
+  'longSide',
+  'shortSide',
+};
+
+/// Является ли [mode] режимом привязки к длинной/короткой стороне.
+bool isSideResizeMode(String mode) {
+  final value = mode.trim().toLowerCase();
+  return value == 'longside' || value == 'shortside';
+}
+
+/// Каноническое имя режима изменения размера (`longside` → `longSide`).
+String normalizeImageResizeMode(String raw) {
+  final value = raw.trim().toLowerCase();
+  if (value == 'longside') return 'longSide';
+  if (value == 'shortside') return 'shortSide';
+  return value;
+}
+
+/// Целевые размеры изображения для режимов `longSide`/`shortSide`.
+class ImageSideResizeTarget {
+  const ImageSideResizeTarget({required this.width, required this.height});
+
+  final int width;
+  final int height;
+}
+
+/// Вычисляет точные целевые размеры для режимов `longSide` (длинная сторона
+/// результата = [target]) и `shortSide` (короткая сторона = [target]) с
+/// сохранением пропорций.
+///
+/// При `allowEnlarge = false` изображение не увеличивается: если масштаб
+/// получился бы больше 1, размеры остаются исходными.
+ImageSideResizeTarget computeSideResizeTarget({
+  required int sourceWidth,
+  required int sourceHeight,
+  required int target,
+  required bool longSide,
+  required bool allowEnlarge,
+}) {
+  if (sourceWidth <= 0 || sourceHeight <= 0) {
+    throw const EngineException('Не удалось определить размеры изображения.');
+  }
+  if (target <= 0) {
+    throw const EngineException(
+      'Целевой размер стороны должен быть больше нуля.',
+    );
+  }
+  final basis = longSide
+      ? math.max(sourceWidth, sourceHeight)
+      : math.min(sourceWidth, sourceHeight);
+  var scale = target / basis;
+  if (!allowEnlarge && scale > 1.0) scale = 1.0;
+  final width = math.max(1, (sourceWidth * scale).round());
+  final height = math.max(1, (sourceHeight * scale).round());
+  return ImageSideResizeTarget(width: width, height: height);
 }
 
 /// Общие расширения изображений для выбора файлов и обхода каталогов.
@@ -156,8 +220,12 @@ abstract class ImageEngine implements ProcessingEngineAdapter {
   /// Изменяет размер изображения.
   ///
   /// [mode]: `fit` — вписать в габариты с сохранением пропорций, `fill` —
-  /// заполнить кадр с обрезкой излишков, `pad` — вписать и дополнить полями.
-  /// [percent] (1–1000) задаёт процентное масштабирование вместо габаритов.
+  /// заполнить кадр с обрезкой излишков, `pad` — вписать и дополнить полями,
+  /// `longSide` — длинная сторона результата равна [width] (или [height],
+  /// если [width] не задан), `shortSide` — короткая сторона равна [width]
+  /// (или [height], если [width] не задан); при обоих заданных размерах
+  /// приоритет у [width]. [percent] (1–1000) задаёт процентное масштабирование
+  /// вместо габаритов и для режимов `longSide`/`shortSide` не используется.
   Future<File> resize(
     File source,
     File target, {

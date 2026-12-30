@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:omniforge/core/error/app_exception.dart';
@@ -9,6 +10,7 @@ import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/process_runner.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
+import 'package:omniforge/engines/image/android_image_codec_engine.dart';
 import 'package:omniforge/engines/image/imagemagick_engine.dart';
 import 'package:omniforge/engines/sidecar/sidecar_paths.dart';
 import 'package:omniforge/features/image_tools/image_jobs.dart';
@@ -92,6 +94,7 @@ Future<Job> _awaitFinished(AppDatabase database, String jobId) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory sandbox;
   late Directory inputDir;
   late TempFileManager tempManager;
@@ -367,6 +370,68 @@ void main() {
       final bad = await _awaitFinished(database, badId);
       expect(bad.status, JobStatus.failed);
       expect(bad.error, contains('ширину, и высоту'));
+
+      // longSide/shortSide: режим нормализуется, приоритет width, height как запасной.
+      final longId = await enqueue('image.resize', <String, Object?>{
+        'source': source.path,
+        'mode': 'longside',
+        'width': 200,
+        'height': 999,
+      });
+      final longJob = await _awaitFinished(database, longId);
+      expect(longJob.status, JobStatus.done, reason: longJob.error);
+      final longCall = engine.calls.lastWhere(
+        (c) => c['operation'] == 'resize',
+      );
+      expect(longCall['mode'], 'longSide');
+      expect(longCall['width'], 200);
+      expect(longCall['height'], 999);
+      expect(_metricsOf(longJob)['mode'], 'longSide');
+      expect(
+        p.basename(outputsFromJobOutput(longJob.outputJson).single),
+        'pic_resized_3.png',
+      );
+
+      final shortId = await enqueue('image.resize', <String, Object?>{
+        'source': source.path,
+        'mode': 'shortSide',
+        'height': 150,
+      });
+      final shortJob = await _awaitFinished(database, shortId);
+      expect(shortJob.status, JobStatus.done, reason: shortJob.error);
+      final shortCall = engine.calls.lastWhere(
+        (c) => c['operation'] == 'resize',
+      );
+      expect(shortCall['mode'], 'shortSide');
+      expect(shortCall['width'], isNull);
+      expect(shortCall['height'], 150);
+
+      final sideNoSizeId = await enqueue('image.resize', <String, Object?>{
+        'source': source.path,
+        'mode': 'longSide',
+      });
+      final sideNoSize = await _awaitFinished(database, sideNoSizeId);
+      expect(sideNoSize.status, JobStatus.failed);
+      expect(sideNoSize.error, contains('укажите ширину или высоту'));
+
+      final sidePercentId = await enqueue('image.resize', <String, Object?>{
+        'source': source.path,
+        'mode': 'shortSide',
+        'width': 200,
+        'percent': 50,
+      });
+      final sidePercent = await _awaitFinished(database, sidePercentId);
+      expect(sidePercent.status, JobStatus.failed);
+      expect(sidePercent.error, contains('процент'));
+
+      final unknownId = await enqueue('image.resize', <String, Object?>{
+        'source': source.path,
+        'mode': 'zoom',
+        'width': 200,
+      });
+      final unknown = await _awaitFinished(database, unknownId);
+      expect(unknown.status, JobStatus.failed);
+      expect(unknown.error, contains('режим'));
     });
 
     test('crop и rotate валидируют параметры и нормализуют угол', () async {
@@ -1107,5 +1172,160 @@ void main() {
           ? false
           : 'ImageMagick не установлен (scripts/fetch_engines.ps1)',
     );
+  });
+
+  group('AndroidImageCodecEngine: режимы longSide/shortSide', () {
+    const channel = MethodChannel('test/image_tools_side');
+    late Directory sideSandbox;
+    late List<MethodCall> sideCalls;
+    late AndroidImageCodecEngine androidEngine;
+
+    setUp(() async {
+      sideSandbox = await Directory.systemTemp.createTemp(
+        'omniforge_android_side_',
+      );
+      sideCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            sideCalls.add(call);
+            final args = (call.arguments as Map).cast<String, Object?>();
+            switch (call.method) {
+              case 'resize':
+                return args['target'];
+              case 'identify':
+                return <String, Object?>{
+                  'format': 'HEIC',
+                  'width': 640,
+                  'height': 480,
+                  'depth': 8,
+                  'colorspace': 'sRGB',
+                  'metadata': <String, Object?>{'exif:Orientation': '6'},
+                };
+              default:
+                return null;
+            }
+          });
+      androidEngine = AndroidImageCodecEngine(
+        channel: channel,
+        isAndroidOverride: true,
+      );
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await sideSandbox.exists()) {
+        await sideSandbox.delete(recursive: true);
+      }
+    });
+
+    Future<File> writePng(String name, int width, int height) async {
+      final image = img.Image(width: width, height: height, numChannels: 3);
+      for (var y = 0; y < height; y++) {
+        for (var x = 0; x < width; x++) {
+          image.setPixelRgb(x, y, 10, 20, 30);
+        }
+      }
+      final file = File(p.join(sideSandbox.path, name));
+      await file.writeAsBytes(img.encodePng(image), flush: true);
+      return file;
+    }
+
+    test(
+      'вычисляет точные размеры longSide/shortSide через package:image',
+      () async {
+        final source = await writePng('photo.png', 640, 480);
+        final longTarget = File(p.join(sideSandbox.path, 'long.png'));
+        await androidEngine.resize(
+          source,
+          longTarget,
+          width: 320,
+          mode: 'longSide',
+        );
+        var resizeArgs = (sideCalls.last.arguments as Map)
+            .cast<String, Object?>();
+        expect(sideCalls.last.method, 'resize');
+        expect(resizeArgs['width'], 320);
+        expect(resizeArgs['height'], 240);
+        expect(resizeArgs['mode'], 'fill');
+        expect(resizeArgs['allowEnlarge'], isTrue);
+        expect(resizeArgs['percent'], isNull);
+
+        final shortTarget = File(p.join(sideSandbox.path, 'short.png'));
+        await androidEngine.resize(
+          source,
+          shortTarget,
+          width: 160,
+          mode: 'shortSide',
+        );
+        resizeArgs = (sideCalls.last.arguments as Map).cast<String, Object?>();
+        expect(resizeArgs['width'], 213);
+        expect(resizeArgs['height'], 160);
+        expect(resizeArgs['mode'], 'fill');
+
+        // Приоритет width и allowEnlarge=false (без увеличения).
+        await androidEngine.resize(
+          source,
+          longTarget,
+          width: 800,
+          height: 100,
+          mode: 'longSide',
+        );
+        resizeArgs = (sideCalls.last.arguments as Map).cast<String, Object?>();
+        expect(resizeArgs['width'], 640);
+        expect(resizeArgs['height'], 480);
+
+        final before = sideCalls.length;
+        await expectLater(
+          androidEngine.resize(source, longTarget, mode: 'longSide'),
+          throwsA(isA<EngineException>()),
+        );
+        await expectLater(
+          androidEngine.resize(
+            source,
+            longTarget,
+            width: 320,
+            percent: 50,
+            mode: 'longSide',
+          ),
+          throwsA(isA<EngineException>()),
+        );
+        expect(sideCalls.length, before);
+      },
+    );
+
+    test('фолбэк на нативный identify с EXIF-ориентацией для HEIC', () async {
+      final source = File(p.join(sideSandbox.path, 'photo.heic'));
+      await source.writeAsBytes(const <int>[1, 2, 3, 4], flush: true);
+      final target = File(p.join(sideSandbox.path, 'heic_long.png'));
+      await androidEngine.resize(source, target, width: 240, mode: 'longSide');
+      expect(sideCalls.map((call) => call.method).toList(), <String>[
+        'identify',
+        'resize',
+      ]);
+      final resizeArgs = (sideCalls.last.arguments as Map)
+          .cast<String, Object?>();
+      // Ориентация 6 поворачивает 640x480 в 480x640; длинная сторона 240.
+      expect(resizeArgs['width'], 180);
+      expect(resizeArgs['height'], 240);
+      expect(resizeArgs['mode'], 'fill');
+    });
+
+    test('вне Android режимы longSide/shortSide отклоняются', () async {
+      final source = await writePng('desktop.png', 100, 50);
+      final desktopEngine = AndroidImageCodecEngine(
+        channel: channel,
+        isAndroidOverride: false,
+      );
+      await expectLater(
+        desktopEngine.resize(
+          source,
+          File(p.join(sideSandbox.path, 'out.png')),
+          width: 50,
+          mode: 'longSide',
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
   });
 }

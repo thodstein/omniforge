@@ -239,6 +239,7 @@ abstract final class PipelineCatalog {
         _ocrPreprocessParam,
         _ocrExtractRequisitesParam,
         _ocrIndexParam,
+        _ocrDocxParam,
         _ocrLayoutParam,
         _ocrIgnoreTopParam,
         _ocrIgnoreBottomParam,
@@ -515,6 +516,110 @@ abstract final class PipelineCatalog {
           kind: PipelineParamKind.boolean,
           defaultValue: false,
           description: 'Ошибка вместо замены непредставимых символов.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'spreadsheet.diff',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Сравнить таблицы XLSX',
+      description:
+          'Сравнивает две книги XLSX (или CSV/TSV) по листам и сохраняет '
+          'отчёты в XLSX и CSV (*_diff.xlsx, *_diff.csv).',
+      jobKind: 'spreadsheet.diff',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'left',
+          label: 'Левый файл таблицы',
+          kind: PipelineParamKind.string,
+          required: true,
+          description: 'Путь к XLSX, CSV или TSV.',
+        ),
+        PipelineParamSpec(
+          key: 'right',
+          label: 'Правый файл таблицы',
+          kind: PipelineParamKind.string,
+          required: true,
+          description: 'Путь к XLSX, CSV или TSV.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'spreadsheet.merge',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Объединить таблицы XLSX',
+      description:
+          'Объединяет несколько книг XLSX (или CSV/TSV) в одну книгу по '
+          'стратегии appendRows, separateSheets или replace.',
+      jobKind: 'spreadsheet.merge',
+      passInputsList: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'inputs',
+          label: 'Файлы таблиц',
+          kind: PipelineParamKind.multiline,
+          description:
+              'Пути к файлам (по одному в строке, не менее двух). '
+              'В пайплайне исполнитель передаёт входящие файлы.',
+        ),
+        PipelineParamSpec(
+          key: 'base',
+          label: 'Базовая таблица',
+          kind: PipelineParamKind.string,
+          description: 'Путь к XLSX-основе (необязательно).',
+        ),
+        PipelineParamSpec(
+          key: 'strategy',
+          label: 'Стратегия объединения',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'appendRows',
+          options: <PipelineParamOption>[
+            PipelineParamOption('appendRows', 'Добавить строки (appendRows)'),
+            PipelineParamOption(
+              'separateSheets',
+              'Отдельные листы (separateSheets)',
+            ),
+            PipelineParamOption('replace', 'Заменить (replace)'),
+          ],
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'spreadsheet.mailMerge',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Mail Merge: DOCX по таблице',
+      description:
+          'Подставляет строки таблицы XLSX в шаблон DOCX и сохраняет '
+          'документы в каталог результатов.',
+      jobKind: 'spreadsheet.mailMerge',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'template',
+          label: 'Шаблон DOCX',
+          kind: PipelineParamKind.string,
+          required: true,
+          description: 'Путь к файлу шаблона .docx.',
+        ),
+        PipelineParamSpec(
+          key: 'data',
+          label: 'Таблица данных XLSX',
+          kind: PipelineParamKind.string,
+          required: true,
+          description: 'Путь к файлу данных .xlsx.',
+        ),
+        PipelineParamSpec(
+          key: 'fileNameTemplate',
+          label: 'Шаблон имени результата',
+          kind: PipelineParamKind.string,
+          description: 'Например: Договор_{Номер}.docx.',
+        ),
+        PipelineParamSpec(
+          key: 'sheetName',
+          label: 'Лист XLSX',
+          kind: PipelineParamKind.string,
+          description: 'Пусто — первый лист.',
         ),
       ],
     ),
@@ -868,6 +973,223 @@ abstract final class PipelineCatalog {
         ),
       ],
     ),
+    PipelineOperationSpec(
+      id: 'image.crop',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Обрезать изображение',
+      description:
+          'Вырезает прямоугольную область заданной ширины и высоты со '
+          'смещением (x, y) от левого верхнего угла.',
+      jobKind: 'image.crop',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'width',
+          label: 'Ширина обрезки, px',
+          kind: PipelineParamKind.integer,
+          required: true,
+          min: 1,
+          max: 100000,
+        ),
+        PipelineParamSpec(
+          key: 'height',
+          label: 'Высота обрезки, px',
+          kind: PipelineParamKind.integer,
+          required: true,
+          min: 1,
+          max: 100000,
+        ),
+        PipelineParamSpec(
+          key: 'x',
+          label: 'Отступ слева, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 0,
+          min: 0,
+          max: 100000,
+        ),
+        PipelineParamSpec(
+          key: 'y',
+          label: 'Отступ сверху, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 0,
+          min: 0,
+          max: 100000,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.rotate',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Повернуть изображение',
+      description:
+          'Поворачивает изображение на заданный угол (нормализуется по '
+          'модулю 360°).',
+      jobKind: 'image.rotate',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'degrees',
+          label: 'Угол поворота, °',
+          kind: PipelineParamKind.integer,
+          required: true,
+          description:
+              'Положительное значение — по часовой стрелке; 90, 180 или 270.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.identify',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Информация об изображении',
+      description:
+          'Определяет формат, размеры, глубину цвета и метаданные '
+          '(EXIF/GPS) в metrics задания; файл передаётся дальше без изменений.',
+      jobKind: 'image.identify',
+    ),
+    PipelineOperationSpec(
+      id: 'image.deskew',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Выровнять наклон (deskew)',
+      description: 'Автоматически выпрямляет наклон скана; результат — PNG.',
+      jobKind: 'image.deskew',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'threshold',
+          label: 'Порог deskew, %',
+          kind: PipelineParamKind.integer,
+          defaultValue: 40,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.binarize',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Бинаризовать изображение',
+      description: 'Переводит изображение в чёрно-белый вид (PNG).',
+      jobKind: 'image.binarize',
+    ),
+    PipelineOperationSpec(
+      id: 'image.updateMetadata',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Изменить метаданные изображения (EXIF)',
+      description:
+          'Записывает описание, автора, копирайт, программу, дату и '
+          'GPS-координаты или удаляет GPS из EXIF; результат *_meta.*.',
+      jobKind: 'image.updateMetadata',
+      validator: _validateImageUpdateMetadata,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'description',
+          label: 'Описание (ImageDescription)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'artist',
+          label: 'Автор (Artist)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'copyright',
+          label: 'Копирайт (Copyright)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'software',
+          label: 'Программа (Software)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'dateTime',
+          label: 'Дата и время (DateTime)',
+          kind: PipelineParamKind.string,
+          description: 'Строка EXIF, например 2026:12:31 12:00:00.',
+        ),
+        PipelineParamSpec(
+          key: 'latitude',
+          label: 'Широта, °',
+          kind: PipelineParamKind.number,
+          min: -90,
+          max: 90,
+          description: 'Указывается вместе с долготой.',
+        ),
+        PipelineParamSpec(
+          key: 'longitude',
+          label: 'Долгота, °',
+          kind: PipelineParamKind.number,
+          min: -180,
+          max: 180,
+          description: 'Указывается вместе с широтой.',
+        ),
+        PipelineParamSpec(
+          key: 'removeGps',
+          label: 'Удалить GPS-координаты',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.stitch',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Склеить изображения',
+      description:
+          'Склеивает несколько изображений в одно вертикально или '
+          'горизонтально (PNG).',
+      jobKind: 'image.stitch',
+      passInputsList: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'inputs',
+          label: 'Изображения',
+          kind: PipelineParamKind.multiline,
+          description:
+              'Пути к изображениям (не менее двух, по одному в строке); '
+              'в пайплайне список передаётся исполнителем.',
+        ),
+        PipelineParamSpec(
+          key: 'horizontal',
+          label: 'Горизонтально',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.contactSheet',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Контактный лист изображений',
+      description:
+          'Собирает миниатюры нескольких изображений в сетку (PNG, '
+          '<base>_sheet.png).',
+      jobKind: 'image.contactSheet',
+      passInputsList: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'inputs',
+          label: 'Изображения',
+          kind: PipelineParamKind.multiline,
+          description:
+              'Пути к изображениям (не менее двух, по одному в строке); '
+              'в пайплайне список передаётся исполнителем.',
+        ),
+        PipelineParamSpec(
+          key: 'columns',
+          label: 'Колонок (1–20)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 4,
+          min: 1,
+          max: 20,
+        ),
+        PipelineParamSpec(
+          key: 'tileSize',
+          label: 'Размер плитки, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 240,
+          min: 48,
+          max: 1024,
+        ),
+      ],
+    ),
 
     /* ---------------------------------------------------------------- PDF */
     PipelineOperationSpec(
@@ -1188,6 +1510,616 @@ abstract final class PipelineCatalog {
         _pdfSourcePasswordParam,
       ],
     ),
+    PipelineOperationSpec(
+      id: 'pdf.merge',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Объединить PDF и документы',
+      description:
+          'Склеивает несколько PDF в один файл *_merged.pdf; офисные '
+          'документы, книги, DjVu и изображения предварительно '
+          'конвертируются в PDF.',
+      jobKind: 'pdf.merge',
+      validator: _validatePdfMerge,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'sources',
+          label: 'Исходные файлы',
+          kind: PipelineParamKind.multiline,
+          required: true,
+          description:
+              'Не менее двух путей (по одному в строке): PDF, офисные '
+              'документы, книги, DjVu или изображения.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.split',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Разделить PDF',
+      description:
+          'Делит PDF на части: по диапазонам страниц, по шагу, по '
+          'закладкам, по пустым листам или по максимальному размеру части.',
+      jobKind: 'pdf.split',
+      multiOutput: true,
+      validator: _validatePdfSplit,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'mode',
+          label: 'Режим разбиения',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'ranges',
+          options: <PipelineParamOption>[
+            PipelineParamOption('ranges', 'По диапазонам страниц'),
+            PipelineParamOption('steps', 'Каждые N страниц'),
+            PipelineParamOption('bookmarks', 'По закладкам'),
+            PipelineParamOption('blank', 'По пустым листам'),
+            PipelineParamOption('maxsize', 'По размеру части'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'ranges',
+          label: 'Диапазоны страниц',
+          kind: PipelineParamKind.string,
+          description: 'Например: 1-3, 5, 7-End или 8- (для режима ranges).',
+        ),
+        PipelineParamSpec(
+          key: 'step',
+          label: 'Шаг, страниц',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100000,
+          description: 'Количество страниц в каждой части (для режима steps).',
+        ),
+        PipelineParamSpec(
+          key: 'bookmarkDepth',
+          label: 'Глубина закладок',
+          kind: PipelineParamKind.integer,
+          defaultValue: 0,
+          min: 0,
+          max: 6,
+          description: 'Для режима bookmarks: 0 — все уровни, 1–6 — до H1–H6 включительно.',
+        ),
+        PipelineParamSpec(
+          key: 'maxBytes',
+          label: 'Максимальный размер части, байт',
+          kind: PipelineParamKind.integer,
+          min: 1000,
+          description: 'Для режима maxsize; не менее 1000.',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.decrypt',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Снять защиту PDF',
+      description:
+          'Расшифровывает PDF с известным паролем и сохраняет копию '
+          '*_decrypted.pdf.',
+      jobKind: 'pdf.decrypt',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'password',
+          label: 'Пароль PDF',
+          kind: PipelineParamKind.string,
+          required: true,
+          secret: true,
+          description: 'Пароль защищённого PDF для снятия шифрования.',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.validatePdfA',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Проверить PDF/A (структурно)',
+      description:
+          'Анализирует XMP pdfaid, OutputIntent и ICC-профиль, сохраняет '
+          'отчёт *_check.txt; это структурная проверка, не сертификация '
+          'veraPDF.',
+      jobKind: 'pdf.validatePdfA',
+      params: <PipelineParamSpec>[_pdfSourcePasswordParam],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.pagePlan',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Редактор страниц PDF (план)',
+      description:
+          'Применяет план страниц (порядок, поворот, обрезка, пустые '
+          'страницы); результат — *_edited.pdf.',
+      jobKind: 'pdf.pagePlan',
+      validator: _validatePdfPagePlan,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'plan',
+          label: 'План страниц (JSON)',
+          kind: PipelineParamKind.multiline,
+          required: true,
+          description:
+              'JSON-массив объектов плана (источник, поворот, обрезка, '
+              'пустая страница).',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.watermark',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Водяной знак PDF',
+      description:
+          'Накладывает текстовый водяной знак по центру или плиткой на все '
+          'страницы; результат — *_watermark.pdf.',
+      jobKind: 'pdf.watermark',
+      validator: _validatePdfWatermark,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'text',
+          label: 'Текст водяного знака',
+          kind: PipelineParamKind.string,
+          required: true,
+        ),
+        PipelineParamSpec(
+          key: 'opacity',
+          label: 'Прозрачность (0.01–1)',
+          kind: PipelineParamKind.number,
+          defaultValue: 0.18,
+          min: 0.01,
+          max: 1,
+        ),
+        PipelineParamSpec(
+          key: 'fontSize',
+          label: 'Размер шрифта, pt (6–400)',
+          kind: PipelineParamKind.number,
+          defaultValue: 42,
+          min: 6,
+          max: 400,
+        ),
+        PipelineParamSpec(
+          key: 'angle',
+          label: 'Угол наклона, °',
+          kind: PipelineParamKind.number,
+          defaultValue: -35,
+          min: -180,
+          max: 180,
+        ),
+        PipelineParamSpec(
+          key: 'tile',
+          label: 'Плиткой по всей странице',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        _pdfWatermarkColorParam,
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.pageNumbers',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Нумерация страниц PDF',
+      description:
+          'Добавляет номера страниц по шаблону с {page} и {total}; '
+          'результат — *_numbered.pdf.',
+      jobKind: 'pdf.pageNumbers',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'template',
+          label: 'Шаблон нумерации',
+          kind: PipelineParamKind.string,
+          defaultValue: 'Страница {page} из {total}',
+          description: 'Переменные: {page} и {total}.',
+        ),
+        PipelineParamSpec(
+          key: 'startNumber',
+          label: 'Начальный номер',
+          kind: PipelineParamKind.integer,
+          defaultValue: 1,
+          min: 0,
+          max: 999999,
+        ),
+        _pdfAlignCenterParam,
+        PipelineParamSpec(
+          key: 'fontSize',
+          label: 'Размер шрифта, pt (4–72)',
+          kind: PipelineParamKind.number,
+          defaultValue: 10,
+          min: 4,
+          max: 72,
+        ),
+        PipelineParamSpec(
+          key: 'margin',
+          label: 'Отступ, pt (0–200)',
+          kind: PipelineParamKind.number,
+          defaultValue: 24,
+          min: 0,
+          max: 200,
+        ),
+        _pdfPageNumbersColorParam,
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.bates',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Нумерация Бейтса PDF',
+      description:
+          'Добавляет номера Бейтса (prefix + номер + suffix) на страницы; '
+          'результат — *_bates.pdf.',
+      jobKind: 'pdf.bates',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'prefix',
+          label: 'Префикс',
+          kind: PipelineParamKind.string,
+          defaultValue: '',
+        ),
+        PipelineParamSpec(
+          key: 'suffix',
+          label: 'Суффикс',
+          kind: PipelineParamKind.string,
+          defaultValue: '',
+        ),
+        PipelineParamSpec(
+          key: 'startNumber',
+          label: 'Начальный номер',
+          kind: PipelineParamKind.integer,
+          defaultValue: 1,
+          min: 0,
+          max: 999999999,
+        ),
+        PipelineParamSpec(
+          key: 'digits',
+          label: 'Разрядность номера (1–12)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 6,
+          min: 1,
+          max: 12,
+        ),
+        _pdfAlignRightParam,
+        PipelineParamSpec(
+          key: 'fontSize',
+          label: 'Размер шрифта, pt (4–72)',
+          kind: PipelineParamKind.number,
+          defaultValue: 9,
+          min: 4,
+          max: 72,
+        ),
+        PipelineParamSpec(
+          key: 'margin',
+          label: 'Отступ, pt (0–200)',
+          kind: PipelineParamKind.number,
+          defaultValue: 20,
+          min: 0,
+          max: 200,
+        ),
+        _pdfBatesColorParam,
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.signatureStamp',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Штамп электронной подписи PDF',
+      description:
+          'Накладывает штамп ЭП (изображение-факсимиле или текст реквизитов) '
+          'на все страницы или выбранную страницу; результат — *_stamp.pdf.',
+      jobKind: 'pdf.signatureStamp',
+      validator: _validatePdfSignatureStamp,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'imagePath',
+          label: 'Путь к изображению штампа',
+          kind: PipelineParamKind.string,
+          description:
+              'PNG/JPG с подписью или печатью; пусто — текстовый штамп.',
+        ),
+        PipelineParamSpec(
+          key: 'lines',
+          label: 'Реквизиты штампа',
+          kind: PipelineParamKind.multiline,
+          description: 'Строки текста штампа (по одной в строке).',
+        ),
+        PipelineParamSpec(
+          key: 'title',
+          label: 'Заголовок штампа',
+          kind: PipelineParamKind.string,
+          defaultValue: 'Документ подписан электронной подписью',
+        ),
+        PipelineParamSpec(
+          key: 'x',
+          label: 'Координата X, pt',
+          kind: PipelineParamKind.number,
+          defaultValue: 48,
+          min: 0,
+        ),
+        PipelineParamSpec(
+          key: 'y',
+          label: 'Координата Y, pt',
+          kind: PipelineParamKind.number,
+          defaultValue: 48,
+          min: 0,
+        ),
+        PipelineParamSpec(
+          key: 'width',
+          label: 'Ширина штампа, pt (8–2000)',
+          kind: PipelineParamKind.number,
+          defaultValue: 280,
+          min: 8,
+          max: 2000,
+        ),
+        PipelineParamSpec(
+          key: 'height',
+          label: 'Высота штампа, pt (8–2000)',
+          kind: PipelineParamKind.number,
+          defaultValue: 112,
+          min: 8,
+          max: 2000,
+        ),
+        PipelineParamSpec(
+          key: 'page',
+          label: 'Номер страницы',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100000,
+          description: 'Пусто — штамп на всех страницах.',
+        ),
+        PipelineParamSpec(
+          key: 'threshold',
+          label: 'Порог удаления фона (0–255)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 235,
+          min: 0,
+          max: 255,
+        ),
+        PipelineParamSpec(
+          key: 'padding',
+          label: 'Отступ обрезки фона, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 2,
+          min: 0,
+          max: 64,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.fillForm',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Заполнить форму PDF (AcroForm)',
+      description:
+          'Заполняет поля AcroForm из JSON-объекта values и/или сохранённой '
+          'карточки реквизитов; результат — *_filled.pdf.',
+      jobKind: 'pdf.fillForm',
+      validator: _validatePdfFillForm,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'values',
+          label: 'Значения полей (JSON)',
+          kind: PipelineParamKind.multiline,
+          description:
+              'JSON-объект вида {"Имя поля": "Значение"}; можно оставить '
+              'пустым, если указана карточка.',
+        ),
+        PipelineParamSpec(
+          key: 'cardId',
+          label: 'Карточка реквизитов',
+          kind: PipelineParamKind.string,
+          description: 'ID сохранённой карточки безопасных реквизитов.',
+        ),
+        PipelineParamSpec(
+          key: 'flatten',
+          label: 'Объединить поля с содержимым (flatten)',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.diff',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Сравнить два PDF',
+      description:
+          'Сравнивает текст (отчёт *_diff_report.txt) и/или страницы визуально '
+          '(PNG различий по страницам).',
+      jobKind: 'pdf.diff',
+      multiOutput: true,
+      validator: _validatePdfDiff,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'sources',
+          label: 'Два PDF-файла',
+          kind: PipelineParamKind.multiline,
+          required: true,
+          description: 'Ровно два пути (по одному в строке).',
+        ),
+        PipelineParamSpec(
+          key: 'mode',
+          label: 'Режим сравнения',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'both',
+          options: <PipelineParamOption>[
+            PipelineParamOption('text', 'Только текст'),
+            PipelineParamOption('visual', 'Только визуально'),
+            PipelineParamOption('both', 'Текст и визуально'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'textMode',
+          label: 'Единица сравнения текста',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'words',
+          options: <PipelineParamOption>[
+            PipelineParamOption('words', 'По словам'),
+            PipelineParamOption('chars', 'По символам'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'dpi',
+          label: 'DPI визуального сравнения (24–300)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 96,
+          min: 24,
+          max: 300,
+        ),
+        PipelineParamSpec(
+          key: 'passwordA',
+          label: 'Пароль первого PDF',
+          kind: PipelineParamKind.string,
+          secret: true,
+        ),
+        PipelineParamSpec(
+          key: 'passwordB',
+          label: 'Пароль второго PDF',
+          kind: PipelineParamKind.string,
+          secret: true,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.print',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Печатная раскладка PDF',
+      description:
+          'Готовит файл для печати: N-up (несколько страниц на лист), '
+          'буклет (2 стр./сторона) или разрезка разворотов.',
+      jobKind: 'pdf.print',
+      validator: _validatePdfPrint,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'layout',
+          label: 'Раскладка',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'nUp',
+          options: <PipelineParamOption>[
+            PipelineParamOption('nUp', 'N-up (несколько страниц на лист)'),
+            PipelineParamOption('booklet', 'Буклет (2 стр./сторона)'),
+            PipelineParamOption('spread', 'Разрезка разворотов'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'dpi',
+          label: 'DPI рендера (36–200)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 96,
+          min: 36,
+          max: 200,
+        ),
+        PipelineParamSpec(
+          key: 'perSheet',
+          label: 'Страниц на листе (N-up)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 4,
+          min: 2,
+          max: 16,
+          description: 'Поддерживается 2, 4, 6, 9 или 16.',
+        ),
+        PipelineParamSpec(
+          key: 'landscape',
+          label: 'Альбомная ориентация',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'gap',
+          label: 'Промежуток между ячейками, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 8,
+          min: 0,
+          max: 200,
+        ),
+        PipelineParamSpec(
+          key: 'margin',
+          label: 'Поля листа, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 14,
+          min: 0,
+          max: 200,
+        ),
+        PipelineParamSpec(
+          key: 'borders',
+          label: 'Рамки ячеек',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.qrSplit',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'PDF: разбить по QR-листам',
+      description:
+          'Находит страницы с QR-кодами и делит документ на пачки; тексты '
+          'QR-кодов используются в именах файлов.',
+      jobKind: 'pdf.qrSplit',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'dpi',
+          label: 'DPI распознавания QR (72–300)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 120,
+          min: 72,
+          max: 300,
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.qrSheets',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Сгенерировать QR-листы-разделители',
+      description:
+          'Создаёт PDF с QR-листами-разделителями для печати (по одному на '
+          'метку).',
+      jobKind: 'pdf.qrSheets',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'payloads',
+          label: 'Метки QR-листов',
+          kind: PipelineParamKind.multiline,
+          required: true,
+          description: 'По одной метке в строке.',
+        ),
+        PipelineParamSpec(
+          key: 'title',
+          label: 'Заголовок листа',
+          kind: PipelineParamKind.string,
+          defaultValue: 'QR-разделитель',
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.repair',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Восстановить PDF',
+      description:
+          'Пересобирает структуру/XRef повреждённого PDF; результат — '
+          '*_repaired.pdf.',
+      jobKind: 'pdf.repair',
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.extract',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Извлечь содержимое PDF',
+      description:
+          'Извлекает текстовый слой (TXT/MD), таблицы (CSV), внедрённые '
+          'изображения и вложения в каталог результатов задания.',
+      jobKind: 'pdf.extract',
+      multiOutput: true,
+      validator: _validatePdfExtract,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'parts',
+          label: 'Части извлечения',
+          kind: PipelineParamKind.multiline,
+          description:
+              'Через запятую или с новой строки: text, tables, images, '
+              'attachments; пусто — все части.',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
 
     /* ------------------------------------------------------------ archive */
     PipelineOperationSpec(
@@ -1196,7 +2128,8 @@ abstract final class PipelineCatalog {
       title: 'Создать архив',
       description:
           'Упаковывает текущий файл в архив (ZIP/7Z/TAR/GZ/BZ2/XZ), '
-          'опционально с паролем, шифрованием заголовков и томами.',
+          'опционально с паролем, шифрованием заголовков и томами; при '
+          'batchPerInput создаёт отдельный архив для каждого элемента inputs.',
       jobKind: 'archive.create',
       passInputsList: true,
       params: <PipelineParamSpec>[
@@ -1241,6 +2174,15 @@ abstract final class PipelineCatalog {
           kind: PipelineParamKind.number,
           min: 0,
           description: '0 или пусто — без разбиения на тома.',
+        ),
+        PipelineParamSpec(
+          key: 'batchPerInput',
+          label: 'Каждый элемент в отдельный архив',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+          description:
+              'Создаёт отдельный архив для каждого элемента inputs; имя — '
+              'по базовому имени файла или папки.',
         ),
       ],
     ),
@@ -1379,6 +2321,110 @@ abstract final class PipelineCatalog {
       ],
     ),
     PipelineOperationSpec(
+      id: 'media.trim',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Обрезать медиа',
+      description:
+          'Вырезает фрагмент видео или аудио от startSeconds до endSeconds '
+          '(или durationSeconds); результат — *_trim.<ext>.',
+      jobKind: 'media.trim',
+      validator: _validateMediaTrim,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'startSeconds',
+          label: 'Начало фрагмента, с',
+          kind: PipelineParamKind.number,
+          required: true,
+          min: 0,
+        ),
+        PipelineParamSpec(
+          key: 'endSeconds',
+          label: 'Конец фрагмента, с',
+          kind: PipelineParamKind.number,
+          min: 0,
+          description: 'Должен быть позже начала; пусто — до конца файла.',
+        ),
+        PipelineParamSpec(
+          key: 'durationSeconds',
+          label: 'Конец фрагмента (альтернатива endSeconds), с',
+          kind: PipelineParamKind.number,
+          min: 0.001,
+          description: 'Используется, если endSeconds не задан.',
+        ),
+        PipelineParamSpec(
+          key: 'streamCopy',
+          label: 'Копировать потоки без пережатия',
+          kind: PipelineParamKind.boolean,
+          defaultValue: true,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'media.frames',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Извлечь кадры видео',
+      description:
+          'Извлекает заданное число кадров из видео равномерно по '
+          'длительности в JPG или PNG.',
+      jobKind: 'media.frames',
+      multiOutput: true,
+      validator: _validateMediaFrames,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'count',
+          label: 'Количество кадров (1–100)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 4,
+          min: 1,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат кадров',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'jpg',
+          options: _stillImageFormatOptions,
+        ),
+        PipelineParamSpec(
+          key: 'width',
+          label: 'Ширина кадра, px',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 16384,
+        ),
+        PipelineParamSpec(
+          key: 'startSeconds',
+          label: 'Начало диапазона, с',
+          kind: PipelineParamKind.number,
+          min: 0,
+        ),
+        PipelineParamSpec(
+          key: 'endSeconds',
+          label: 'Конец диапазона, с',
+          kind: PipelineParamKind.number,
+          min: 0,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'media.cover',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Извлечь обложку медиа',
+      description:
+          'Извлекает встроенную обложку аудио (attached_pic) или первый кадр '
+          'видео в JPG или PNG.',
+      jobKind: 'media.cover',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат обложки',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'jpg',
+          options: _stillImageFormatOptions,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
       id: 'speech.transcribe',
       nodeType: PipelineNodeTypes.intelligent,
       title: 'Расшифровать речь (Whisper)',
@@ -1430,6 +2476,19 @@ abstract final class PipelineCatalog {
           label: 'Сохранить VTT',
           kind: PipelineParamKind.boolean,
           defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'md',
+          label: 'Сохранить Markdown',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
+        ),
+        PipelineParamSpec(
+          key: 'modelPath',
+          label: 'Модель Whisper',
+          kind: PipelineParamKind.string,
+          description:
+              'Имя файла модели или путь к .bin; пусто — модель по умолчанию.',
         ),
       ],
     ),
@@ -1823,6 +2882,14 @@ const PipelineParamSpec _ocrIndexParam = PipelineParamSpec(
   defaultValue: true,
 );
 
+const PipelineParamSpec _ocrDocxParam = PipelineParamSpec(
+  key: 'docx',
+  label: 'Экспортировать в DOCX',
+  kind: PipelineParamKind.boolean,
+  defaultValue: false,
+  description: 'Дополнительно сохранить распознанный текст в *_ocr.docx.',
+);
+
 const PipelineParamSpec _ocrLayoutParam = PipelineParamSpec(
   key: 'layout',
   label: 'Раскладка текста',
@@ -1903,6 +2970,66 @@ const List<PipelineParamOption> _imageFormatOptions = <PipelineParamOption>[
   PipelineParamOption('png', 'PNG'),
   PipelineParamOption('webp', 'WebP'),
 ];
+
+const List<PipelineParamOption> _stillImageFormatOptions =
+    <PipelineParamOption>[
+      PipelineParamOption('jpg', 'JPEG'),
+      PipelineParamOption('png', 'PNG'),
+    ];
+
+const PipelineParamSpec _pdfAlignCenterParam = PipelineParamSpec(
+  key: 'align',
+  label: 'Выравнивание',
+  kind: PipelineParamKind.enumeration,
+  defaultValue: 'center',
+  options: <PipelineParamOption>[
+    PipelineParamOption('left', 'Слева'),
+    PipelineParamOption('center', 'По центру'),
+    PipelineParamOption('right', 'Справа'),
+  ],
+);
+
+const PipelineParamSpec _pdfAlignRightParam = PipelineParamSpec(
+  key: 'align',
+  label: 'Выравнивание',
+  kind: PipelineParamKind.enumeration,
+  defaultValue: 'right',
+  options: <PipelineParamOption>[
+    PipelineParamOption('left', 'Слева'),
+    PipelineParamOption('center', 'По центру'),
+    PipelineParamOption('right', 'Справа'),
+  ],
+);
+
+const PipelineParamSpec _pdfWatermarkColorParam = PipelineParamSpec(
+  key: 'colorArgb',
+  label: 'Цвет (ARGB, число)',
+  kind: PipelineParamKind.integer,
+  defaultValue: 0xFF1565C0,
+  min: 0,
+  max: 0xFFFFFFFF,
+  description: 'Десятичное ARGB-число в диапазоне 0…4294967295.',
+);
+
+const PipelineParamSpec _pdfPageNumbersColorParam = PipelineParamSpec(
+  key: 'colorArgb',
+  label: 'Цвет (ARGB, число)',
+  kind: PipelineParamKind.integer,
+  defaultValue: 0xFF424242,
+  min: 0,
+  max: 0xFFFFFFFF,
+  description: 'Десятичное ARGB-число в диапазоне 0…4294967295.',
+);
+
+const PipelineParamSpec _pdfBatesColorParam = PipelineParamSpec(
+  key: 'colorArgb',
+  label: 'Цвет (ARGB, число)',
+  kind: PipelineParamKind.integer,
+  defaultValue: 0xFF212121,
+  min: 0,
+  max: 0xFFFFFFFF,
+  description: 'Десятичное ARGB-число в диапазоне 0…4294967295.',
+);
 
 /* ---------------------------------------------------------- валидаторы */
 
@@ -2063,6 +3190,284 @@ String? _validatePdfEncrypt(Map<String, Object?> params) {
   final owner = _stringOf(params['ownerPassword']);
   if (user == null && owner == null) {
     return 'Укажите userPassword или ownerPassword.';
+  }
+  return null;
+}
+
+List<String> _parseTextLines(Object? raw) {
+  if (raw == null) return const <String>[];
+  if (raw is List) {
+    return raw
+        .map((item) => item == null ? '' : '$item'.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+  return '$raw'
+      .split(RegExp(r'\r?\n'))
+      .map((item) => item.trim())
+      .where((item) => item.isNotEmpty)
+      .toList(growable: false);
+}
+
+bool _hasNonEmptyText(Object? raw) {
+  if (raw == null) return false;
+  if (raw is List) {
+    return raw.any((item) => item != null && '$item'.trim().isNotEmpty);
+  }
+  return '$raw'.trim().isNotEmpty;
+}
+
+String? _validatePdfMerge(Map<String, Object?> params) {
+  final sources = _parseTextLines(params['sources']);
+  if (sources.length < 2) {
+    return 'Укажите не менее двух исходных файлов (sources) — по одному пути '
+        'в строке.';
+  }
+  return null;
+}
+
+String? _validatePdfSplit(Map<String, Object?> params) {
+  final mode = (_stringOf(params['mode']) ?? 'ranges').toLowerCase();
+  switch (mode) {
+    case 'ranges':
+      if (_stringOf(params['ranges']) == null) {
+        return 'Укажите диапазоны страниц (ranges), например: 1-3,5.';
+      }
+      return null;
+    case 'steps':
+      final step = _intOf(params['step']);
+      if (step == null || step < 1) {
+        return 'Укажите шаг разбиения (step) — целое число не меньше 1.';
+      }
+      return null;
+    case 'maxsize':
+      final maxBytes = _intOf(params['maxBytes']);
+      if (maxBytes == null || maxBytes < 1000) {
+        return 'Укажите максимальный размер части (maxBytes) не меньше 1000 байт.';
+      }
+      return null;
+    case 'bookmarks':
+    case 'blank':
+      return null;
+    default:
+      return 'Неизвестный режим разбиения «$mode» '
+          '(допустимо: ranges, steps, bookmarks, blank, maxsize).';
+  }
+}
+
+String? _validatePdfPagePlan(Map<String, Object?> params) {
+  final raw = params['plan'];
+  if (raw is List) {
+    return raw.isEmpty ? 'План страниц PDF пуст.' : null;
+  }
+  final text = _stringOf(raw);
+  if (text == null) {
+    return 'Укажите план страниц PDF (plan) в виде JSON-массива.';
+  }
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(text);
+  } on FormatException catch (error) {
+    return 'Некорректный JSON плана страниц: ${error.message}';
+  }
+  if (decoded is! List || decoded.isEmpty) {
+    return 'План страниц PDF должен быть непустым JSON-массивом.';
+  }
+  return null;
+}
+
+String? _validatePdfWatermark(Map<String, Object?> params) {
+  final opacity = _doubleOf(params['opacity']) ?? 0.18;
+  if (opacity <= 0 || opacity > 1) {
+    return 'Прозрачность водяного знака должна быть в диапазоне 0.01…1.';
+  }
+  final fontSize = _doubleOf(params['fontSize']) ?? 42;
+  if (fontSize < 6 || fontSize > 400) {
+    return 'Размер шрифта водяного знака: 6…400 pt.';
+  }
+  final angle = _doubleOf(params['angle']) ?? -35;
+  if (angle < -180 || angle > 180) {
+    return 'Угол наклона водяного знака: −180…180°.';
+  }
+  return null;
+}
+
+String? _validatePdfSignatureStamp(Map<String, Object?> params) {
+  final image = _stringOf(params['imagePath']);
+  if (image == null && !_hasNonEmptyText(params['lines'])) {
+    return 'Укажите изображение штампа (imagePath) или реквизиты (lines).';
+  }
+  return null;
+}
+
+String? _validatePdfFillForm(Map<String, Object?> params) {
+  final cardId = _stringOf(params['cardId']);
+  final rawValues = params['values'];
+  var hasValues = false;
+  if (rawValues != null) {
+    if (rawValues is Map) {
+      hasValues = rawValues.keys.any((key) => '$key'.trim().isNotEmpty);
+      if (!hasValues) {
+        return 'Поля формы (values) должны содержать хотя бы одно имя поля.';
+      }
+    } else {
+      final text = _stringOf(rawValues);
+      if (text != null) {
+        final Object? decoded;
+        try {
+          decoded = jsonDecode(text);
+        } on FormatException catch (error) {
+          return 'Некорректный JSON полей формы (values): ${error.message}';
+        }
+        if (decoded is! Map ||
+            decoded.keys.every((key) => '$key'.trim().isEmpty)) {
+          return 'Поля формы (values) должны быть JSON-объектом вида '
+              '{"Имя поля": "Значение"}.';
+        }
+        hasValues = true;
+      }
+    }
+  }
+  if (!hasValues && cardId == null) {
+    return 'Укажите значения полей формы (values) или карточку реквизитов '
+        '(cardId).';
+  }
+  return null;
+}
+
+String? _validatePdfDiff(Map<String, Object?> params) {
+  final sources = _parseTextLines(params['sources']);
+  if (sources.length != 2) {
+    return 'Для сравнения укажите ровно два PDF-файла (sources).';
+  }
+  return null;
+}
+
+String? _validatePdfPrint(Map<String, Object?> params) {
+  final layout = (_stringOf(params['layout']) ?? 'nup').toLowerCase();
+  if (layout == 'nup') {
+    final perSheet = _intOf(params['perSheet']) ?? 4;
+    if (!const <int>{2, 4, 6, 9, 16}.contains(perSheet)) {
+      return 'Для N-up поддерживается 2, 4, 6, 9 или 16 страниц на листе '
+          '(perSheet).';
+    }
+  }
+  return null;
+}
+
+const Set<String> _pdfExtractPartValues = <String>{
+  'text',
+  'tables',
+  'images',
+  'attachments',
+};
+
+String? _validatePdfExtract(Map<String, Object?> params) {
+  final raw = params['parts'];
+  if (raw == null) return null;
+  final Iterable<String> tokens;
+  if (raw is List) {
+    tokens = raw
+        .map((item) => item == null ? '' : '$item'.trim().toLowerCase())
+        .where((item) => item.isNotEmpty);
+  } else {
+    tokens = '$raw'
+        .split(RegExp(r'[/;,\s]+'))
+        .map((item) => item.trim().toLowerCase())
+        .where((item) => item.isNotEmpty);
+  }
+  final parts = tokens.toList(growable: false);
+  if (parts.isEmpty) {
+    return 'Укажите части извлечения PDF (parts) или оставьте поле пустым.';
+  }
+  for (final part in parts) {
+    if (!_pdfExtractPartValues.contains(part)) {
+      return 'Неизвестная часть извлечения «$part» '
+          '(допустимо: text, tables, images, attachments).';
+    }
+  }
+  return null;
+}
+
+String? _validateImageUpdateMetadata(Map<String, Object?> params) {
+  final textChanged = const <String>[
+    'description',
+    'artist',
+    'copyright',
+    'software',
+    'dateTime',
+  ].any((key) => params.containsKey(key) && params[key] != null);
+  final removeGps = _boolOf(params['removeGps']) ?? false;
+  final latitudeSet = _isPresent(params['latitude']);
+  final longitudeSet = _isPresent(params['longitude']);
+  if (latitudeSet != longitudeSet) {
+    return 'Широта и долгота должны быть заданы парой.';
+  }
+  if (latitudeSet) {
+    final latitude = _doubleOf(params['latitude']);
+    if (latitude == null || latitude < -90 || latitude > 90) {
+      return 'Широта должна быть числом от −90 до 90.';
+    }
+  }
+  if (longitudeSet) {
+    final longitude = _doubleOf(params['longitude']);
+    if (longitude == null || longitude < -180 || longitude > 180) {
+      return 'Долгота должна быть числом от −180 до 180.';
+    }
+  }
+  if (!textChanged && !latitudeSet && !longitudeSet && !removeGps) {
+    return 'Не заданы изменения метаданных: укажите поле EXIF, координаты '
+        'или removeGps.';
+  }
+  return null;
+}
+
+String? _validateMediaTrim(Map<String, Object?> params) {
+  final rawStart = params['startSeconds'];
+  if (!_isPresent(rawStart)) {
+    return 'Укажите начало обрезки (startSeconds).';
+  }
+  final start = _doubleOf(rawStart);
+  if (start == null) {
+    return 'Начало обрезки должно быть числом.';
+  }
+  if (start < 0) {
+    return 'Начало обрезки не может быть отрицательным.';
+  }
+  final rawEnd = params['endSeconds'];
+  double? end;
+  if (_isPresent(rawEnd)) {
+    end = _doubleOf(rawEnd);
+    if (end == null) return 'Конец обрезки должен быть числом.';
+  }
+  final rawDuration = params['durationSeconds'];
+  double? duration;
+  if (_isPresent(rawDuration)) {
+    duration = _doubleOf(rawDuration);
+    if (duration == null) return 'Длительность должна быть числом.';
+    if (duration < 0) return 'Длительность не может быть отрицательной.';
+  }
+  final effectiveEnd = end ?? duration;
+  if (effectiveEnd != null && effectiveEnd <= start) {
+    return 'Конец обрезки должен быть позже начала.';
+  }
+  return null;
+}
+
+String? _validateMediaFrames(Map<String, Object?> params) {
+  final rawStart = params['startSeconds'];
+  var start = 0.0;
+  if (_isPresent(rawStart)) {
+    final parsed = _doubleOf(rawStart);
+    if (parsed == null) return 'Начало диапазона должно быть числом.';
+    if (parsed < 0) return 'Начало диапазона не может быть отрицательным.';
+    start = parsed;
+  }
+  final rawEnd = params['endSeconds'];
+  if (_isPresent(rawEnd)) {
+    final end = _doubleOf(rawEnd);
+    if (end == null) return 'Конец диапазона должен быть числом.';
+    if (end <= start) return 'Конец диапазона должен быть позже начала.';
   }
   return null;
 }

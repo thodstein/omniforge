@@ -156,6 +156,7 @@ class _ValidationError implements Exception {
 /// Страница в визуальном редакторе (до применения плана).
 class _EditorPage {
   const _EditorPage({
+    this.id = 0,
     this.sourcePage,
     this.rotation = 0,
     this.crop,
@@ -165,6 +166,8 @@ class _EditorPage {
     this.background = PdfBackgroundStyle.white,
   });
 
+  /// Уникальный идентификатор экземпляра страницы для ключей reorder-списка.
+  final int id;
   final int? sourcePage;
   final int rotation;
   final PdfMargins? crop;
@@ -176,6 +179,7 @@ class _EditorPage {
   bool get isBlank => sourcePage == null;
 
   _EditorPage copyWith({
+    int? id,
     int? rotation,
     PdfMargins? crop,
     bool clearCrop = false,
@@ -185,6 +189,7 @@ class _EditorPage {
     PdfTargetSize? blankSize,
     PdfBackgroundStyle? background,
   }) => _EditorPage(
+    id: id ?? this.id,
     sourcePage: sourcePage,
     rotation: rotation ?? this.rotation,
     crop: clearCrop ? null : (crop ?? this.crop),
@@ -243,6 +248,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
 
   // Разбиение.
   String _splitMode = 'ranges';
+  int _splitBookmarkDepth = 0;
   final TextEditingController _splitRanges = TextEditingController(
     text: '1-3, 5',
   );
@@ -276,6 +282,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
 
   // Визуальный редактор.
   List<_EditorPage> _editorPages = <_EditorPage>[];
+  int _editorPageId = 0;
   int? _editorSelected = 0;
   String? _editorSourcePath;
   bool _editorLoading = false;
@@ -972,6 +979,8 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
 
   /* ---------------------------------------------------------- editor */
 
+  int _nextEditorPageId() => ++_editorPageId;
+
   Future<void> _loadEditorPages() async {
     if (_editorLoading) return;
     final files = _requireFiles(1);
@@ -992,9 +1001,10 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
       setState(() {
         _editorSourcePath = source.path;
         _editorPassword = _sourcePasswordValue ?? '';
+        _editorPageId = 0;
         _editorPages = <_EditorPage>[
           for (var i = 0; i < geometries.length; i++)
-            _EditorPage(sourcePage: i),
+            _EditorPage(id: _nextEditorPageId(), sourcePage: i),
         ];
         _editorSelected = _editorPages.isEmpty ? null : 0;
         _editorLoaded = true;
@@ -1038,6 +1048,17 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     });
   }
 
+  void _reorderEditorPage(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _editorPages.length) return;
+    final target = newIndex.clamp(0, _editorPages.length - 1);
+    if (target == oldIndex) return;
+    setState(() {
+      final page = _editorPages.removeAt(oldIndex);
+      _editorPages.insert(target, page);
+      _editorSelected = target;
+    });
+  }
+
   void _rotateEditorPage() {
     _updateSelectedEditorPage(
       (page) => page.copyWith(rotation: (page.rotation + 90) % 360),
@@ -1049,7 +1070,10 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     final index = _editorSelected;
     if (index == null) return;
     setState(() {
-      _editorPages.insert(index + 1, _editorPages[index]);
+      _editorPages.insert(
+        index + 1,
+        _editorPages[index].copyWith(id: _nextEditorPageId()),
+      );
       _editorSelected = index + 1;
       _thumbRevision++;
     });
@@ -1082,6 +1106,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
     setState(() {
       _editorPages.add(
         _EditorPage(
+          id: _nextEditorPageId(),
           blankSize: size,
           background: switch (_blankBackground) {
             'grid' => PdfBackgroundStyle.grid,
@@ -1420,6 +1445,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
         final kb = _readInt(_splitMaxKb, 'pdf.split.maxSizeLabel', min: 1);
         input['maxBytes'] = kb * 1024;
       case 'bookmarks':
+        input['bookmarkDepth'] = _splitBookmarkDepth;
       case 'blank':
         break;
     }
@@ -2646,6 +2672,19 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
           const SizedBox(height: 6),
           _note(context.tr('pdf.split.maxsizeHint')),
         ] else if (_splitMode == 'bookmarks') ...<Widget>[
+          _dropdown(
+            key: 'pdf-split-bookmark-depth',
+            labelKey: 'pdf.split.bookmarkDepth',
+            value: '$_splitBookmarkDepth',
+            options: <({String value, String labelKey})>[
+              (value: '0', labelKey: 'pdf.split.depth.all'),
+              for (var depth = 1; depth <= 6; depth++)
+                (value: '$depth', labelKey: 'pdf.split.depth.$depth'),
+            ],
+            onChanged: (value) =>
+                setState(() => _splitBookmarkDepth = int.tryParse(value) ?? 0),
+          ),
+          const SizedBox(height: 6),
           _note(context.tr('pdf.split.bookmarksHint')),
         ] else ...<Widget>[_note(context.tr('pdf.split.blankHint'))],
         const SizedBox(height: 10),
@@ -2894,11 +2933,20 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
           )
         else ...<Widget>[
           SizedBox(
-            height: 146,
-            child: ListView.separated(
+            height: 210,
+            child: ReorderableListView.builder(
+              key: const ValueKey<String>('editor-pages-list'),
               scrollDirection: Axis.horizontal,
+              buildDefaultDragHandles: false,
+              padding: EdgeInsets.zero,
               itemCount: _editorPages.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              onReorderItem: _reorderEditorPage,
+              proxyDecorator: (child, index, animation) => Material(
+                elevation: 6,
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(10),
+                child: child,
+              ),
               itemBuilder: (context, index) {
                 final page = _editorPages[index];
                 final isSelected = index == selectedIndex;
@@ -2910,64 +2958,111 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
                           'source': '${(page.sourcePage ?? 0) + 1}',
                         },
                       );
-                return InkWell(
-                  key: ValueKey<String>('editor-page-$index'),
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => _selectEditorPage(index),
-                  child: Container(
+                return Padding(
+                  key: ValueKey<String>('editor-page-item-${page.id}'),
+                  padding: const EdgeInsetsDirectional.only(end: 8),
+                  child: SizedBox(
                     width: 104,
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? theme.colorScheme.primaryContainer
-                          : theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isSelected
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.outlineVariant,
-                        width: isSelected ? 2 : 1,
-                      ),
-                    ),
                     child: Column(
                       children: <Widget>[
                         Expanded(
-                          child: Center(
-                            child: _EditorThumb(
-                              key: ValueKey<String>(
-                                'thumb-$_thumbRevision-$index-${page.sourcePage}-${page.rotation}-${page.blankSize.width}',
+                          child: InkWell(
+                            key: ValueKey<String>('editor-page-$index'),
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => _selectEditorPage(index),
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? theme.colorScheme.primaryContainer
+                                    : theme.colorScheme.surfaceContainerHighest
+                                          .withValues(alpha: 0.4),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? theme.colorScheme.primary
+                                      : theme.colorScheme.outlineVariant,
+                                  width: isSelected ? 2 : 1,
+                                ),
                               ),
-                              engine: ref.read(pdfEngineProvider),
-                              sourcePath:
-                                  _editorSourcePath ?? _files.firstOrNull ?? '',
-                              password: _editorPassword.isEmpty
-                                  ? null
-                                  : _editorPassword,
-                              page: page,
-                              thumbDir: _thumbDir,
-                              counter: () => ++_thumbCounter,
+                              child: Column(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Center(
+                                      child: _EditorThumb(
+                                        key: ValueKey<String>(
+                                          'thumb-$_thumbRevision-${page.id}-${page.sourcePage}-${page.rotation}-${page.blankSize.width}',
+                                        ),
+                                        engine: ref.read(pdfEngineProvider),
+                                        sourcePath:
+                                            _editorSourcePath ??
+                                            _files.firstOrNull ??
+                                            '',
+                                        password: _editorPassword.isEmpty
+                                            ? null
+                                            : _editorPassword,
+                                        page: page,
+                                        thumbDir: _thumbDir,
+                                        counter: () => ++_thumbCounter,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    l10n.tr(
+                                      'pdf.editor.pageLabel',
+                                      params: <String, String>{
+                                        'index': '${index + 1}',
+                                      },
+                                    ),
+                                    style: theme.textTheme.labelSmall,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    sourceLabel,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                      fontSize: 10,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          l10n.tr(
-                            'pdf.editor.pageLabel',
-                            params: <String, String>{'index': '${index + 1}'},
+                        Tooltip(
+                          message: l10n.tr('pdf.editor.dragHandle'),
+                          child: Semantics(
+                            button: true,
+                            label: l10n.tr('pdf.editor.dragHandle'),
+                            child: ReorderableDragStartListener(
+                              key: ValueKey<String>(
+                                'editor-page-handle-$index',
+                              ),
+                              index: index,
+                              child: Container(
+                                height: 48,
+                                width: double.infinity,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: theme
+                                      .colorScheme
+                                      .surfaceContainerHighest
+                                      .withValues(alpha: 0.6),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(
+                                  Icons.drag_indicator,
+                                  size: 20,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
                           ),
-                          style: theme.textTheme.labelSmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          sourceLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontSize: 10,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
