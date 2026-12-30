@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Fetch portable engines and models
         shell: pwsh
@@ -32,15 +32,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $assets = Get-ChildItem build/deps -File | Where-Object { $_.Name -like 'of-dep-*.zip' -or $_.Name -eq 'dependencies.json' } | ForEach-Object { $_.FullName }
+          $assets = @(Get-ChildItem build/deps -File | Where-Object { $_.Name -like 'of-dep-*.zip' -or $_.Name -eq 'dependencies.json' } | ForEach-Object { $_.FullName })
           if ($assets.Count -eq 0) { throw 'No dependency assets were packed' }
-          $exists = $true
-          try { gh release view deps-latest *> $null } catch { $exists = $false }
+          gh release view deps-latest --json tagName 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
           if (-not $exists) {
-            gh release create deps-latest @assets --title 'OmniForge dependencies' --notes 'Neutral-named component packages for OmniForge in-app installer.'
+            gh release create deps-latest @assets --title 'OmniForge dependencies' --notes 'Neutral-named component packages for OmniForge in-app installer.' --prerelease
           } else {
             gh release upload deps-latest @assets --clobber
           }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing dependency assets failed with exit code $LASTEXITCODE" }
 
       - name: Publish manifest to deps branch
         shell: pwsh
@@ -54,4 +55,5 @@ jobs:
           git add dependencies.json
           git commit -q -m 'chore(deps): publish dependency manifest'
           git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:deps
+          if ($LASTEXITCODE -ne 0) { throw "Pushing deps branch failed with exit code $LASTEXITCODE" }
           Pop-Location

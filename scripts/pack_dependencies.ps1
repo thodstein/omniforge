@@ -44,6 +44,22 @@ function Copy-FileIfExists {
     Copy-Item -LiteralPath $Source -Destination $DestinationDirectory -Force
 }
 
+function Copy-RuntimeDll {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$DestinationDirectory
+    )
+    $candidate = Join-Path $EnginesDir $Name
+    if (-not (Test-Path -LiteralPath $candidate)) {
+        $candidate = Join-Path $env:SystemRoot "System32\$Name"
+    }
+    if (-not (Test-Path -LiteralPath $candidate)) {
+        throw "Required runtime DLL not found: $Name"
+    }
+    New-Item -ItemType Directory -Path $DestinationDirectory -Force | Out-Null
+    Copy-Item -LiteralPath $candidate -Destination $DestinationDirectory -Force
+}
+
 function Copy-MatchingFiles {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDirectory,
@@ -59,7 +75,8 @@ function Copy-MatchingFiles {
 function New-DependencyArchive {
     param(
         [Parameter(Mandatory = $true)][string]$Id,
-        [Parameter(Mandatory = $true)][scriptblock]$Populate
+        [Parameter(Mandatory = $true)][scriptblock]$Populate,
+        [string[]]$Required = @()
     )
     $stage = Join-Path $StageRoot $Id
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -68,6 +85,12 @@ function New-DependencyArchive {
     New-Item -ItemType Directory -Path $enginesStage -Force | Out-Null
     New-Item -ItemType Directory -Path $modelsStage -Force | Out-Null
     & $Populate $enginesStage $modelsStage
+    foreach ($rel in $Required) {
+        $full = Join-Path $stage ($rel -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $full)) {
+            throw "Package '$Id' is missing required file: $rel"
+        }
+    }
     $zipName = "of-dep-$Id.zip"
     $zipPath = Join-Path $OutputDir $zipName
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
@@ -87,28 +110,30 @@ if (-not $ManifestOnly) {
     if (Test-Path -LiteralPath $StageRoot) { Remove-Item -LiteralPath $StageRoot -Recurse -Force }
     New-Item -ItemType Directory -Path $StageRoot -Force | Out-Null
 
-    $created += New-DependencyArchive -Id 'archive' -Populate {
+    $created += New-DependencyArchive -Id 'archive' -Required @('engines/7z.exe', 'engines/7z.dll') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir '7z.exe') $e
         Copy-FileIfExists (Join-Path $EnginesDir '7z.dll') $e
     }
 
-    $created += New-DependencyArchive -Id 'pdf' -Populate {
+    $created += New-DependencyArchive -Id 'pdf' -Required @('engines/mutool.exe', 'engines/qpdf.exe') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'mutool.exe') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'qpdf.exe') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'qpdf30.dll') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'fix-qdf.exe') $e
-        Copy-MatchingFiles $EnginesDir 'msvcp140*.dll' $e
-        Copy-MatchingFiles $EnginesDir 'vcruntime140*.dll' $e
+        foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            Copy-RuntimeDll $dll $e
+        }
     }
 
-    $created += New-DependencyArchive -Id 'graphics' -Populate {
+    $created += New-DependencyArchive -Id 'graphics' -Required @('engines/magick.exe', 'engines/configure.xml') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'magick.exe') $e
         foreach ($pattern in @('concrt140.dll','msvcp140*.dll','vcruntime140*.dll')) {
             Copy-MatchingFiles $EnginesDir $pattern $e
         }
+        Copy-RuntimeDll 'vcomp140.dll' $e
         foreach ($name in @('colors.xml','configure.xml','delegates.xml','english.xml','locale.xml','log.xml','mime.xml','policy.xml','thresholds.xml','type-ghostscript.xml','type.xml')) {
             Copy-FileIfExists (Join-Path $EnginesDir $name) $e
         }
@@ -117,13 +142,13 @@ if (-not $ManifestOnly) {
         Copy-FileIfExists (Join-Path $EnginesDir 'NOTICE.txt') $e
     }
 
-    $created += New-DependencyArchive -Id 'media' -Populate {
+    $created += New-DependencyArchive -Id 'media' -Required @('engines/ffmpeg.exe', 'engines/ffprobe.exe') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'ffmpeg.exe') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'ffprobe.exe') $e
     }
 
-    $created += New-DependencyArchive -Id 'documents' -Populate {
+    $created += New-DependencyArchive -Id 'documents' -Required @('engines/LibreOfficePortable/program/soffice.com') -Populate {
         param($e, $m)
         $lo = Join-Path $EnginesDir 'LibreOfficePortable'
         if (-not (Test-Path -LiteralPath $lo)) {
@@ -133,22 +158,31 @@ if (-not $ManifestOnly) {
         Copy-Item -LiteralPath $lo -Destination $loStage -Recurse -Force
     }
 
-    $created += New-DependencyArchive -Id 'markup' -Populate {
+    $created += New-DependencyArchive -Id 'markup' -Required @('engines/pandoc.exe') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'pandoc.exe') $e
     }
 
-    $created += New-DependencyArchive -Id 'djvu' -Populate {
+    $created += New-DependencyArchive -Id 'djvu' -Required @('engines/ddjvu.exe') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'ddjvu.exe') $e
-        foreach ($name in @('libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+        foreach ($name in @('libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll')) {
             Copy-FileIfExists (Join-Path $EnginesDir $name) $e
         }
-        Copy-MatchingFiles $EnginesDir 'msvcp140*.dll' $e
-        Copy-MatchingFiles $EnginesDir 'vcruntime140*.dll' $e
+        foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            Copy-RuntimeDll $dll $e
+        }
     }
 
-    $created += New-DependencyArchive -Id 'ocr' -Populate {
+    $created += New-DependencyArchive -Id 'ocr' -Required @(
+        'engines/RapidOCR-json.exe',
+        'models/ch_PP-OCRv4_det_infer.onnx',
+        'models/ch_ppocr_mobile_v2.0_cls_infer.onnx',
+        'models/cyrillic_PP-OCRv3_rec_infer.onnx',
+        'models/en_PP-OCRv4_rec_infer.onnx',
+        'models/cyrillic_dict.txt',
+        'models/en_dict.txt'
+    ) -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'RapidOCR-json.exe') $e
         Copy-MatchingFiles $EnginesDir 'onnxruntime*.dll' $e
@@ -157,13 +191,16 @@ if (-not $ManifestOnly) {
         }
     }
 
-    $created += New-DependencyArchive -Id 'speech' -Populate {
+    $created += New-DependencyArchive -Id 'speech' -Required @('engines/whisper-cli.exe', 'models/whisper/ggml-small-q5_1.bin') -Populate {
         param($e, $m)
         Copy-FileIfExists (Join-Path $EnginesDir 'whisper-cli.exe') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'whisper.dll') $e
         Copy-MatchingFiles $EnginesDir 'ggml*.dll' $e
         Copy-FileIfExists (Join-Path $EnginesDir 'llama.dll') $e
         Copy-FileIfExists (Join-Path $EnginesDir 'parakeet.dll') $e
+        foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            Copy-RuntimeDll $dll $e
+        }
         $whisperModels = Join-Path $m 'whisper'
         Copy-FileIfExists (Join-Path $ModelsDir 'whisper\ggml-small-q5_1.bin') $whisperModels
     }
