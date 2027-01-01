@@ -1793,6 +1793,16 @@ non-zero exit `gh release view`, из-за чего `gh release upload` шёл �
 | Guard                         | `node scripts/of-guard.mjs all`                                                        | PASS: 6/6 OK                                                                                                                                              |
 | Windows release               | `flutter build windows --release`                                                      | PASS: 181.4 с, `data/app.so` 21 758 936 Б, `omniforge.exe` 224 256 Б                                                                                      |
 
+**CI и релиз `auto-latest` build 29 (push `2b84842`, 2027-01-01T03:06:43Z → 03:22:22Z):** workflow run
+[53079992536](https://github.com/thodstein/omniforge/actions/runs/53079992536) — **success** за 15m39s:
+Guards & harness checks 37 с; Flutter analyze & tests 356 с (`No issues found`, все Linux-тесты зелёные);
+Windows x64 313 с (release, AOT CLI, ZIP **24 486 468 Б**, установщик `OmniForge-setup-0.1.0.exe` **19 017 842 Б**);
+Android 728 с (universal APK **251 284 561 Б**, `arm64-v8a` **107 677 370 Б**, `armeabi-v7a` **96 534 828 Б**,
+`x86_64` **118 933 167 Б**, AAB **222 671 101 Б**, Kotlin/JVM-тесты, `apksigner`); Publish 158 с. Артефакты
+`auto-latest` build 29 (0.1.0, `released_at` 2027-01-01T03:20:37Z): `omniforge_update.json` format 2, Windows
+SHA-256 `1ae42915…`, universal APK `9eb08464…`, arm64 `5339aeb2…`, armv7 `cb4d85e7…`; `Publish Dependencies` не
+перезапускался (пакеты `deps-latest`/ветка `deps` не менялись с предыдущего прохода).
+
 **Ограничения восьмого прохода (честно)**
 
 - Перенесены не все фичи доноров (подробный список — `docs/09_DONORS.md`): не реализованы криптоподпись
