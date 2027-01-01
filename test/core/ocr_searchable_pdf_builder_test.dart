@@ -451,4 +451,84 @@ void main() {
       );
     },
   );
+
+  test('buildOverlay: пустые страницы без растра и невидимый текст', () async {
+    final result = await SearchablePdfBuilder.buildOverlay(
+      pages: <SearchablePdfOverlayPage>[
+        const SearchablePdfOverlayPage(
+          pageWidthPt: 200,
+          pageHeightPt: 100,
+          pixelWidth: 200,
+          pixelHeight: 100,
+          blocks: <OcrTextBlock>[],
+        ),
+        SearchablePdfOverlayPage(
+          pageWidthPt: 300,
+          pageHeightPt: 150,
+          pixelWidth: 600,
+          pixelHeight: 300,
+          blocks: <OcrTextBlock>[block('Невидимый текст', 100, 60, 500, 120)],
+        ),
+      ],
+    );
+    expect(looksLikePdf(result.bytes), isTrue);
+    expect(result.pageCount, 2);
+    expect(result.lineCount, 1);
+    expect(result.skippedBlocks, 0);
+    final latin = latin1.decode(result.bytes, allowInvalid: true);
+    expect(latin, isNot(contains('/DCTDecode')));
+    final mutool = File(p.join('engines', 'mutool.exe'));
+    if (mutool.existsSync()) {
+      final pdf = await writePdf('overlay.pdf', result.bytes);
+      final info = await Process.run(mutool.path, <String>['info', pdf.path]);
+      expect(info.exitCode, 0, reason: '${info.stderr}');
+      expect('${info.stdout}', contains('Pages: 2'));
+      final draw = await Process.run(
+        mutool.path,
+        <String>['draw', '-q', '-F', 'txt', pdf.path, '2'],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      expect(draw.exitCode, 0, reason: '${draw.stderr}');
+      expect('${draw.stdout}', contains('Невидимый текст'));
+    }
+  });
+
+  test('buildOverlay: валидация размеров и JPEG', () async {
+    await expectLater(
+      SearchablePdfBuilder.buildOverlay(
+        pages: const <SearchablePdfOverlayPage>[],
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+    await expectLater(
+      SearchablePdfBuilder.buildOverlay(
+        pages: const <SearchablePdfOverlayPage>[
+          SearchablePdfOverlayPage(
+            pageWidthPt: 100,
+            pageHeightPt: 100,
+            pixelWidth: 0,
+            pixelHeight: 100,
+            blocks: <OcrTextBlock>[],
+          ),
+        ],
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+    await expectLater(
+      SearchablePdfBuilder.buildOverlay(
+        pages: <SearchablePdfOverlayPage>[
+          SearchablePdfOverlayPage(
+            jpegBytes: Uint8List.fromList(<int>[1, 2, 3, 4]),
+            pageWidthPt: 100,
+            pageHeightPt: 100,
+            pixelWidth: 100,
+            pixelHeight: 100,
+            blocks: const <OcrTextBlock>[],
+          ),
+        ],
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
 }

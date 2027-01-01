@@ -29,6 +29,48 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
+ * Чистая математика декодирования BitmapFactory (вынесена для JVM-тестов):
+ * подбор inSampleSize без Android-зависимостей.
+ */
+object ImageDecodeMath {
+    private const val MAX_SAMPLE = 1 shl 20
+
+    /** Подбор inSampleSize, чтобы длинная сторона не превышала [maxLongSide]; <= 0 — без ограничения. */
+    fun sampleSizeForMaxLongSide(
+        width: Int,
+        height: Int,
+        maxLongSide: Int,
+    ): Int {
+        if (width <= 0 || height <= 0 || maxLongSide <= 0) return 1
+        val longest = max(width, height)
+        var sample = 1
+        while (longest / sample > maxLongSide && sample < MAX_SAMPLE) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    /** Подбор inSampleSize, чтобы декодирование не стало меньше [targetWidth]×[targetHeight] (без апскейла). */
+    fun sampleSizeForTarget(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): Int {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return 1
+        val needWidth = targetWidth.coerceIn(1, sourceWidth)
+        val needHeight = targetHeight.coerceIn(1, sourceHeight)
+        var sample = 1
+        while (sample < MAX_SAMPLE) {
+            val next = sample * 2
+            if (sourceWidth / next < needWidth || sourceHeight / next < needHeight) break
+            sample = next
+        }
+        return sample
+    }
+}
+
+/**
  * Нативная реализация обработки изображений на Android (BitmapFactory/Bitmap/ExifInterface)
  * для MethodChannel `com.thodstein.omniforge/image_tools`.
  *
@@ -57,6 +99,14 @@ class NativeImageProcessor(
                 "compressToSize",
                 "stitch",
                 "contactSheet",
+            )
+
+        private val SWAPPING_ORIENTATIONS =
+            setOf(
+                ExifInterface.ORIENTATION_TRANSPOSE,
+                ExifInterface.ORIENTATION_ROTATE_90,
+                ExifInterface.ORIENTATION_TRANSVERSE,
+                ExifInterface.ORIENTATION_ROTATE_270,
             )
 
         private val EXIF_TAG_IDS: List<String> =
@@ -179,6 +229,15 @@ class NativeImageProcessor(
                     mainHandler.post { result.success(value) }
                 } catch (error: CancelledByUserException) {
                     mainHandler.post { result.error("CANCELLED", error.message, null) }
+                } catch (error: OutOfMemoryError) {
+                    mainHandler.post {
+                        result.error(
+                            "PROCESSING_ERROR",
+                            "Недостаточно памяти для обработки изображения. " +
+                                "Закройте другие приложения или используйте файл меньшего размера.",
+                            null,
+                        )
+                    }
                 } catch (error: IllegalArgumentException) {
                     mainHandler.post { result.error("BAD_ARGS", error.message, null) }
                 } catch (error: Exception) {
@@ -289,19 +348,25 @@ class NativeImageProcessor(
         val maxWidth = args.optInt("maxWidth")?.takeIf { it > 0 }
         val maxHeight = args.optInt("maxHeight")?.takeIf { it > 0 }
         val quality = (args.optInt("quality") ?: 90).coerceIn(1, 100)
-        var bitmap = decodeOriented(sourcePath, cancel, autoOrient = autoOrient)
+        val original = probeOrientedSize(sourcePath, autoOrient)
+        var scale = 1.0
+        if (maxWidth != null) scale = min(scale, maxWidth.toDouble() / original.width)
+        if (maxHeight != null) scale = min(scale, maxHeight.toDouble() / original.height)
+        val targetWidth = if (scale < 1.0) max(1, (original.width * scale).roundToInt()) else original.width
+        val targetHeight = if (scale < 1.0) max(1, (original.height * scale).roundToInt()) else original.height
+        var bitmap =
+            decodeOriented(
+                sourcePath,
+                cancel,
+                autoOrient = autoOrient,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+            )
         try {
-            if (maxWidth != null || maxHeight != null) {
-                var scale = 1.0
-                if (maxWidth != null) scale = min(scale, maxWidth.toDouble() / bitmap.width)
-                if (maxHeight != null) scale = min(scale, maxHeight.toDouble() / bitmap.height)
-                if (scale < 1.0) {
-                    val w = max(1, (bitmap.width * scale).roundToInt())
-                    val h = max(1, (bitmap.height * scale).roundToInt())
-                    val scaled = scaleBitmap(bitmap, w, h)
-                    bitmap.recycle()
-                    bitmap = scaled
-                }
+            if (bitmap.width != targetWidth || bitmap.height != targetHeight) {
+                val scaled = scaleBitmap(bitmap, targetWidth, targetHeight)
+                bitmap.recycle()
+                bitmap = scaled
             }
             if (grayscale) {
                 val gray = toGrayscale(bitmap)
@@ -337,38 +402,19 @@ class NativeImageProcessor(
         if (percent == null && mode != "fit" && (width == null || height == null)) {
             throw IllegalArgumentException("Для режимов fill/pad нужны и ширина, и высота")
         }
-        val source = decodeOriented(sourcePath, cancel)
-        try {
-            val srcW = source.width
-            val srcH = source.height
-            if (percent != null) {
-                val scale = percent / 100.0
-                val outW = max(1, (srcW * scale).roundToInt())
-                val outH = max(1, (srcH * scale).roundToInt())
-                ensureReasonableSize(outW, outH)
-                val scaled = scaleBitmap(source, outW, outH)
-                try {
-                    writeBitmap(scaled, targetPath, quality, cancel)
-                } finally {
-                    scaled.recycle()
-                }
-                return targetPath
-            }
-            val reqW = width ?: 0
-            val reqH = height ?: 0
-            when (mode) {
-                "fit" -> {
-                    var scale =
-                        when {
-                            width != null && height != null ->
-                                min(width.toDouble() / srcW, height.toDouble() / srcH)
-                            width != null -> width.toDouble() / srcW
-                            else -> height!!.toDouble() / srcH
-                        }
-                    if (!allowEnlarge) scale = min(scale, 1.0)
-                    val outW = max(1, (srcW * scale).roundToInt())
-                    val outH = max(1, (srcH * scale).roundToInt())
-                    ensureReasonableSize(outW, outH)
+        val original = probeOrientedSize(sourcePath, autoOrient = true)
+        val srcW = original.width
+        val srcH = original.height
+        if (percent != null) {
+            val scale = percent / 100.0
+            val outW = max(1, (srcW * scale).roundToInt())
+            val outH = max(1, (srcH * scale).roundToInt())
+            ensureReasonableSize(outW, outH)
+            val source = decodeOriented(sourcePath, cancel, targetWidth = outW, targetHeight = outH)
+            try {
+                if (source.width == outW && source.height == outH) {
+                    writeBitmap(source, targetPath, quality, cancel)
+                } else {
                     val scaled = scaleBitmap(source, outW, outH)
                     try {
                         writeBitmap(scaled, targetPath, quality, cancel)
@@ -376,12 +422,50 @@ class NativeImageProcessor(
                         scaled.recycle()
                     }
                 }
-                "fill" -> {
-                    // Fill всегда заполняет кадр заданного размера с обрезкой излишков.
-                    ensureReasonableSize(reqW, reqH)
-                    val scale = max(reqW.toDouble() / srcW, reqH.toDouble() / srcH)
-                    val scaledW = max(reqW, (srcW * scale).roundToInt())
-                    val scaledH = max(reqH, (srcH * scale).roundToInt())
+            } finally {
+                if (!source.isRecycled) source.recycle()
+            }
+            return targetPath
+        }
+        val reqW = width ?: 0
+        val reqH = height ?: 0
+        when (mode) {
+            "fit" -> {
+                var scale =
+                    when {
+                        width != null && height != null ->
+                            min(width.toDouble() / srcW, height.toDouble() / srcH)
+                        width != null -> width.toDouble() / srcW
+                        else -> height!!.toDouble() / srcH
+                    }
+                if (!allowEnlarge) scale = min(scale, 1.0)
+                val outW = max(1, (srcW * scale).roundToInt())
+                val outH = max(1, (srcH * scale).roundToInt())
+                ensureReasonableSize(outW, outH)
+                val source = decodeOriented(sourcePath, cancel, targetWidth = outW, targetHeight = outH)
+                try {
+                    if (source.width == outW && source.height == outH) {
+                        writeBitmap(source, targetPath, quality, cancel)
+                    } else {
+                        val scaled = scaleBitmap(source, outW, outH)
+                        try {
+                            writeBitmap(scaled, targetPath, quality, cancel)
+                        } finally {
+                            scaled.recycle()
+                        }
+                    }
+                } finally {
+                    if (!source.isRecycled) source.recycle()
+                }
+            }
+            "fill" -> {
+                // Fill всегда заполняет кадр заданного размера с обрезкой излишков.
+                ensureReasonableSize(reqW, reqH)
+                val source = decodeOriented(sourcePath, cancel, targetWidth = reqW, targetHeight = reqH)
+                try {
+                    val scale = max(reqW.toDouble() / source.width, reqH.toDouble() / source.height)
+                    val scaledW = max(reqW, (source.width * scale).roundToInt())
+                    val scaledH = max(reqH, (source.height * scale).roundToInt())
                     val out = Bitmap.createBitmap(reqW, reqH, Bitmap.Config.ARGB_8888)
                     try {
                         val canvas = Canvas(out)
@@ -404,14 +488,19 @@ class NativeImageProcessor(
                     } finally {
                         out.recycle()
                     }
+                } finally {
+                    if (!source.isRecycled) source.recycle()
                 }
-                else -> {
-                    // pad
-                    ensureReasonableSize(reqW, reqH)
-                    var scale = min(reqW.toDouble() / srcW, reqH.toDouble() / srcH)
+            }
+            else -> {
+                // pad
+                ensureReasonableSize(reqW, reqH)
+                val source = decodeOriented(sourcePath, cancel, targetWidth = reqW, targetHeight = reqH)
+                try {
+                    var scale = min(reqW.toDouble() / source.width, reqH.toDouble() / source.height)
                     if (!allowEnlarge) scale = min(scale, 1.0)
-                    val scaledW = max(1, (srcW * scale).roundToInt())
-                    val scaledH = max(1, (srcH * scale).roundToInt())
+                    val scaledW = max(1, (source.width * scale).roundToInt())
+                    val scaledH = max(1, (source.height * scale).roundToInt())
                     val out = Bitmap.createBitmap(reqW, reqH, Bitmap.Config.ARGB_8888)
                     try {
                         val canvas = Canvas(out)
@@ -429,12 +518,12 @@ class NativeImageProcessor(
                     } finally {
                         out.recycle()
                     }
+                } finally {
+                    if (!source.isRecycled) source.recycle()
                 }
             }
-            return targetPath
-        } finally {
-            if (!source.isRecycled) source.recycle()
         }
+        return targetPath
     }
 
     private fun crop(
@@ -728,7 +817,8 @@ class NativeImageProcessor(
         val minQuality = (args.optInt("minQuality") ?: 25).coerceIn(1, 100)
         val maxQuality = (args.optInt("maxQuality") ?: 92).coerceIn(minQuality, 100)
         val originalBytes = sourceFile.length()
-        val source = decodeOriented(sourceFile.absolutePath, cancel)
+        // Сжатие до целевого размера — явный лимит: декодируем не больше 4096 по длинной стороне.
+        val source = decodeOriented(sourceFile.absolutePath, cancel, maxLongSide = 4096)
         val srcW = source.width
         val srcH = source.height
         var scale = 1.0
@@ -898,13 +988,16 @@ class NativeImageProcessor(
         if (outW.toLong() * outH > 60_000_000L) {
             throw IllegalArgumentException("Контактный лист слишком большой ($outW×$outH)")
         }
+        // Контактный лист — явный лимит размера плитки: декодируем с запасом ×2,
+        // чтобы не ухудшать качество миниатюры и не держать в памяти оригиналы.
+        val tileDecodeLimit = (tileSize * 2).coerceAtLeast(1)
         val bitmaps = mutableListOf<Bitmap>()
         try {
             for (path in inputs) {
                 checkCancel(cancel)
                 val file = File(path)
                 if (!file.isFile) throw IllegalArgumentException("Файл не найден: ${file.name}")
-                bitmaps.add(decodeOriented(path, cancel))
+                bitmaps.add(decodeOriented(path, cancel, maxLongSide = tileDecodeLimit))
             }
             val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             try {
@@ -956,37 +1049,85 @@ class NativeImageProcessor(
     private fun decodeOriented(
         path: String,
         cancel: AtomicBoolean?,
-        maxLongSide: Int = 4096,
+        maxLongSide: Int = 0,
         autoOrient: Boolean = true,
+        targetWidth: Int? = null,
+        targetHeight: Int? = null,
     ): Bitmap {
         val file = File(path)
         if (!file.isFile) throw IllegalArgumentException("Файл изображения не найден: ${file.name}")
         checkCancel(cancel)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalArgumentException("Не удалось декодировать изображение: ${file.name}")
-        }
-        var sample = 1
-        val longest = max(bounds.outWidth, bounds.outHeight)
-        while (longest / sample > maxLongSide) sample *= 2
+        val bounds = readImageBounds(path, file)
+        val orientation = if (autoOrient) readExifOrientation(path) else ExifInterface.ORIENTATION_NORMAL
+        val swaps = orientation in SWAPPING_ORIENTATIONS
+        val sourceWidth = if (swaps) bounds.outHeight else bounds.outWidth
+        val sourceHeight = if (swaps) bounds.outWidth else bounds.outHeight
+        val sample =
+            if (targetWidth != null || targetHeight != null) {
+                ImageDecodeMath.sampleSizeForTarget(
+                    sourceWidth,
+                    sourceHeight,
+                    targetWidth ?: sourceWidth,
+                    targetHeight ?: sourceHeight,
+                )
+            } else {
+                ImageDecodeMath.sampleSizeForMaxLongSide(sourceWidth, sourceHeight, maxLongSide)
+            }
         val options =
             BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
         val decoded =
-            BitmapFactory.decodeFile(path, options)
-                ?: throw IllegalArgumentException("Не удалось декодировать изображение: ${file.name}")
-        checkCancel(cancel)
+            try {
+                BitmapFactory.decodeFile(path, options)
+            } catch (error: OutOfMemoryError) {
+                throw IllegalStateException(
+                    "Недостаточно памяти для декодирования изображения «${file.name}» " +
+                        "(${bounds.outWidth}×${bounds.outHeight}): уменьшите размер или закройте другие приложения",
+                    error,
+                )
+            } ?: throw IllegalArgumentException("Не удалось декодировать изображение: ${file.name}")
+        if (cancel?.get() == true) {
+            if (!decoded.isRecycled) decoded.recycle()
+            throw CancelledByUserException()
+        }
         if (!autoOrient) return decoded
-        val orientation =
-            runCatching {
-                ExifInterface(path)
-                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         return applyOrientation(decoded, orientation)
     }
+
+    private fun probeOrientedSize(
+        path: String,
+        autoOrient: Boolean,
+    ): PixelSize {
+        val file = File(path)
+        if (!file.isFile) throw IllegalArgumentException("Файл изображения не найден: ${file.name}")
+        val bounds = readImageBounds(path, file)
+        val orientation = if (autoOrient) readExifOrientation(path) else ExifInterface.ORIENTATION_NORMAL
+        return if (orientation in SWAPPING_ORIENTATIONS) {
+            PixelSize(bounds.outHeight, bounds.outWidth)
+        } else {
+            PixelSize(bounds.outWidth, bounds.outHeight)
+        }
+    }
+
+    private fun readImageBounds(
+        path: String,
+        file: File,
+    ): BitmapFactory.Options {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Не удалось декодировать изображение: ${file.name}")
+        }
+        return bounds
+    }
+
+    private fun readExifOrientation(path: String): Int =
+        runCatching {
+            ExifInterface(path)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun applyOrientation(
         source: Bitmap,
@@ -1176,3 +1317,8 @@ class NativeImageProcessor(
         default: Boolean,
     ): Boolean = this[key] as? Boolean ?: default
 }
+
+private data class PixelSize(
+    val width: Int,
+    val height: Int,
+)

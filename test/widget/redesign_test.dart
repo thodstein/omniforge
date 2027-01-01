@@ -130,6 +130,8 @@ class _Harness {
         appPathsProvider.overrideWithValue(paths),
         keyStoreProvider.overrideWithValue(keyStore),
         databaseProvider.overrideWith((ref) async => db),
+        tempFileManagerProvider.overrideWithValue(tempManager),
+        jobQueueProvider.overrideWith((ref) async => queue),
         currentVersionProvider.overrideWithValue(
           const AppVersion(0, 1, 0, build: 1),
         ),
@@ -242,7 +244,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'Рабочая область: hero, пресеты, подборки, советы, форматы и палитра',
+    'Рабочая область: компактный заголовок, пресеты, недавние, подборки, советы, форматы и палитра',
     (tester) async {
       _setSurface(tester, const Size(1000, 1700));
       final h = (await tester.runAsync(_Harness.create))!;
@@ -251,40 +253,69 @@ void main() {
       });
       await tester.pumpWidget(h.app(const DashboardScreen()));
       await tester.pumpAndSettle();
+      const ru = AppLocalizations(AppLocalizations.russian);
 
       expect(
         find.byKey(const ValueKey<String>('dashboard-hero')),
         findsOneWidget,
       );
       expect(find.text('Рабочая область'), findsOneWidget);
+      expect(find.text('Добавить файлы'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('dashboard-choose-folder')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('dashboard-open-formats')),
+        findsOneWidget,
+      );
       expect(find.text('Перетащите файлы или папки сюда'), findsOneWidget);
       expect(find.text('MP4 24 кадра/с'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('dashboard-drop-area')),
+        findsOneWidget,
+      );
       final applyMp4 = find.byKey(
         const ValueKey<String>('dashboard-preset-apply-to-mp4-24fps'),
       );
       expect(applyMp4, findsOneWidget);
+      // Пустая очередь: кнопка применения пресета недоступна.
+      expect(tester.widget<FilledButton>(applyMp4).onPressed, isNull);
 
-      // Без подходящих файлов пресет показывает SnackBar и не создаёт заданий.
+      // С PDF без подходящих файлов пресет MP4 остаётся недоступен и не
+      // создаёт заданий.
       final pdf = File(p.join(h.sandbox.path, 'doc.pdf'))
         ..writeAsBytesSync(<int>[1, 2, 3]);
       await _addQueuePaths(tester, <String>[pdf.path]);
       expect(find.text('doc.pdf'), findsOneWidget);
       await tester.ensureVisible(applyMp4);
       await tester.pumpAndSettle();
-      await tester.tap(applyMp4);
-      await tester.pump();
-      expect(find.byType(SnackBar), findsOneWidget);
+      expect(tester.widget<FilledButton>(applyMp4).onPressed, isNull);
       final emptyJobs = await tester.runAsync(h.db.recentJobs);
       expect(emptyJobs, isEmpty);
+      // Добавление в очередь сохраняет файл в недавних.
+      final recorded = await tester.runAsync(h.db.recentFiles);
+      expect(recorded!.map((file) => file.path), contains(pdf.path));
       await _removeSnackBars(tester);
 
-      // С подходящим файлом пресет ставит convert.file с параметрами из XML.
+      // С подходящим файлом кнопка показывает количество и ставит convert.file
+      // с параметрами из XML.
       final clip = File(p.join(h.sandbox.path, 'clip.mp4'))
         ..writeAsBytesSync(<int>[1, 2, 3, 4]);
       await _addQueuePaths(tester, <String>[clip.path]);
       expect(find.text('clip.mp4'), findsOneWidget);
       await tester.ensureVisible(applyMp4);
       await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(applyMp4).onPressed, isNotNull);
+      expect(
+        find.text(
+          ru.tr(
+            'dashboard.presets.applyCount',
+            params: <String, String>{'count': '1'},
+          ),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(applyMp4);
       await tester.pump();
       var jobs = const <Job>[];
@@ -344,11 +375,12 @@ void main() {
       Navigator.of(tester.element(find.byType(ToolsHomeScreen))).pop();
       await tester.pumpAndSettle();
 
-      // Совет переключается на следующий.
+      // Совет переключается на следующий; атрибуция донора не показывается.
       final tipNext = find.byKey(const ValueKey<String>('dashboard-tip-next'));
       await tester.ensureVisible(tipNext);
       await tester.pumpAndSettle();
       expect(find.text(kDonorTips[0].bodyRu), findsOneWidget);
+      expect(find.textContaining('Источник:'), findsNothing);
       await tester.tap(tipNext);
       await tester.pump();
       expect(find.text(kDonorTips[1].bodyRu), findsOneWidget);
@@ -404,7 +436,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Кнопка палитры в hero открывает командную палитру.
+      // Кнопка палитры в компактном заголовке открывает командную палитру.
       final paletteButton = find.byKey(
         const ValueKey<String>('dashboard-open-palette'),
       );
@@ -440,14 +472,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey<String>('dashboard-presets-retry')),
-      findsOneWidget,
-    );
+    final retry = find.byKey(const ValueKey<String>('dashboard-presets-retry'));
+    expect(retry, findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    await tester.tap(
-      find.byKey(const ValueKey<String>('dashboard-presets-retry')),
-    );
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey<String>('dashboard-presets-retry')),
@@ -505,8 +535,35 @@ void main() {
         .toList(growable: false);
     expect(savingsTexts.last, '50.0%');
 
-    // В деталях показывается процент изменения размера и кнопка папки.
-    await tester.tap(find.byTooltip('Подробнее'));
+    // В меню действий доступны детали, папка, копирование и LAN Drop.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('job-actions-job-done')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('job-open-folder-job-done')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('job-copy-paths-job-done')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('job-lan-drop-job-done')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('job-details-job-done')),
+    );
+    await tester.pump();
+    await _waitFor(
+      tester,
+      () => find
+          .byKey(const ValueKey<String>('job-size-change'))
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Лист деталей задания не открылся',
+    );
     await tester.pumpAndSettle();
     final sizeChange = find.byKey(const ValueKey<String>('job-size-change'));
     expect(sizeChange, findsOneWidget);
@@ -570,6 +627,70 @@ void main() {
     expect(
       find.byKey(const ValueKey<String>('command-palette-button')),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('Оболочка: индикатор активных заданий и пауза из палитры', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(1200, 900));
+    final h = (await tester.runAsync(_Harness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+    await tester.runAsync(() async {
+      h.queue.pause();
+      await h.queue.enqueue(
+        const JobRequest(
+          kind: 'convert.file',
+          input: <String, Object?>{'source': 'in.pdf', 'targetFormat': 'txt'},
+        ),
+      );
+    });
+    expect(h.queue.pendingCount, 1);
+
+    await tester.pumpWidget(h.fullApp());
+    await tester.pumpAndSettle();
+
+    // Инициализируем провайдер очереди (как после запуска задания) и
+    // переходим на вкладку «Задачи» — оболочка лениво подключает индикатор.
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold).first),
+    );
+    container.read(jobQueueProvider);
+    await tester.runAsync(() => container.read(jobQueueProvider.future));
+    await tester.pump();
+    await tester.tap(find.text('Задачи').last);
+    await tester.pumpAndSettle();
+    final rail = find.byType(NavigationRail);
+    expect(rail, findsOneWidget);
+    expect(
+      find.descendant(of: rail, matching: find.byType(Badge)),
+      findsWidgets,
+    );
+    expect(find.descendant(of: rail, matching: find.text('1')), findsWidgets);
+
+    // В палитре доступно действие паузы/возобновления очереди.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(
+        const ValueKey<String>('command-palette-action-queue-toggle-pause'),
+      ),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // После отмены задания индикатор исчезает.
+    final pending = h.queue.pendingJobIds.single;
+    await tester.runAsync(() => h.queue.cancel(pending));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: rail, matching: find.byType(Badge)),
+      findsNothing,
     );
   });
 }

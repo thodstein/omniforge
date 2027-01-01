@@ -120,6 +120,22 @@ const List<String> kLibvvencPresets = <String>[
 /// Псевдо-кодек H.266/VVC, который кодируется доступным в сборке `libvvenc`.
 const String kH266CodecName = 'libvvenc';
 
+/// Разбирает вывод `ffmpeg -hide_banner -encoders` в множество имён энкодеров.
+///
+/// Строки таблицы имеют вид ` V....D libvvenc             libvvenc H.266 / VVC`;
+/// заголовок `Encoders:` и пояснения (` V..... = Video`) игнорируются.
+Set<String> parseFfmpegEncoderList(String output) {
+  final result = <String>{};
+  final lineRegExp = RegExp(r'^\s*[VASFXBD.]{6}\s+([A-Za-z0-9_.-]+)(?:\s|$)');
+  for (final rawLine in output.split(RegExp(r'\r?\n'))) {
+    final match = lineRegExp.firstMatch(rawLine.trimRight());
+    if (match != null) {
+      result.add(match.group(1)!);
+    }
+  }
+  return result;
+}
+
 /// Целевой формат/пресет, определяемый по имени выходного файла.
 class MediaTargetSpec {
   const MediaTargetSpec({

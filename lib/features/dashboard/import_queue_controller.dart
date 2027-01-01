@@ -1,7 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+
+import '../../core/logging/app_logger.dart';
+import '../../core/providers.dart';
+import '../../core/storage/app_database.dart';
+import 'recent_files_provider.dart';
 
 /// Элемент рабочей области (файл или папка, добавленные пользователем).
 class ImportItem {
@@ -137,8 +143,26 @@ String kindKeyForPath(String path, {bool isDirectory = false}) {
   return 'dashboard.kind.other';
 }
 
+class _RecentInput {
+  const _RecentInput({
+    required this.path,
+    required this.name,
+    required this.sizeBytes,
+    required this.kind,
+  });
+
+  final String path;
+  final String name;
+  final int sizeBytes;
+  final String kind;
+}
+
 /// Очередь импорта рабочей области (файлы/папки, добавленные drag-and-drop,
 /// через диалог выбора или Share Intent).
+///
+/// Добавленные пользователем файлы и папки сохраняются в таблицу
+/// `recent_files` (`AppDatabase.recordRecentFile`) для панели «Недавние
+/// файлы». Явное удаление элемента из очереди убирает его и из недавних.
 class ImportQueueController extends Notifier<List<ImportItem>> {
   static const int maxItems = 5000;
   static const int maxDirectoryDepth = 12;
@@ -151,6 +175,7 @@ class ImportQueueController extends Notifier<List<ImportItem>> {
   Future<int> addPaths(Iterable<String> paths) async {
     final next = List<ImportItem>.of(state);
     final known = next.map((item) => item.path).toSet();
+    final recentInputs = <_RecentInput>[];
     var added = 0;
     for (final rawPath in paths) {
       if (next.length >= maxItems) break;
@@ -159,6 +184,14 @@ class ImportQueueController extends Notifier<List<ImportItem>> {
       if (type == FileSystemEntityType.notFound) continue;
       if (type == FileSystemEntityType.directory) {
         final dir = Directory(normalized);
+        recentInputs.add(
+          _RecentInput(
+            path: normalized,
+            name: p.basename(normalized),
+            sizeBytes: 0,
+            kind: kindKeyForPath(normalized, isDirectory: true),
+          ),
+        );
         if (!known.contains(normalized)) {
           next.add(
             ImportItem(
@@ -189,9 +222,17 @@ class ImportQueueController extends Notifier<List<ImportItem>> {
           added++;
         }
       } else if (type == FileSystemEntityType.file) {
-        if (known.contains(normalized)) continue;
         final file = File(normalized);
         final size = await file.length();
+        recentInputs.add(
+          _RecentInput(
+            path: normalized,
+            name: p.basename(normalized),
+            sizeBytes: size,
+            kind: kindKeyForPath(normalized),
+          ),
+        );
+        if (known.contains(normalized)) continue;
         next.add(
           ImportItem(
             path: normalized,
@@ -207,17 +248,77 @@ class ImportQueueController extends Notifier<List<ImportItem>> {
     if (added > 0) {
       state = List<ImportItem>.unmodifiable(next);
     }
+    await _recordRecentInputs(recentInputs);
     return added;
   }
 
+  /// Убирает элемент по индексу и исключает его из недавних файлов.
   void removeAt(int index) {
     if (index < 0 || index >= state.length) return;
+    final removed = state[index];
     final next = List<ImportItem>.of(state)..removeAt(index);
+    state = List<ImportItem>.unmodifiable(next);
+    ref.read(hiddenRecentFilesProvider.notifier).hide(removed.path);
+    unawaited(_forgetRecentInput(removed.path));
+  }
+
+  /// Убирает элементы с указанными путями (без изменения списка недавних).
+  void removePaths(Iterable<String> paths) {
+    final targets = paths.toSet();
+    if (targets.isEmpty) return;
+    final next = state
+        .where((item) => !targets.contains(item.path))
+        .toList(growable: false);
+    if (next.length == state.length) return;
     state = List<ImportItem>.unmodifiable(next);
   }
 
   void clear() {
     state = const <ImportItem>[];
+  }
+
+  AppDatabase? _readyDatabase() {
+    return ref.read(databaseProvider).asData?.value;
+  }
+
+  Future<void> _recordRecentInputs(List<_RecentInput> inputs) async {
+    if (inputs.isEmpty) return;
+    final hidden = ref.read(hiddenRecentFilesProvider.notifier);
+    for (final input in inputs) {
+      hidden.unhide(input.path);
+    }
+    final database = _readyDatabase();
+    if (database == null) return;
+    try {
+      for (final input in inputs) {
+        await database.recordRecentFile(
+          path: input.path,
+          name: input.name,
+          sizeBytes: input.sizeBytes,
+          kind: input.kind,
+        );
+      }
+      ref.invalidate(recentFilesProvider);
+    } on Object catch (error) {
+      AppLogger.debug(
+        'dashboard',
+        'Не удалось сохранить недавние файлы: $error',
+      );
+    }
+  }
+
+  Future<void> _forgetRecentInput(String path) async {
+    final database = _readyDatabase();
+    if (database == null) return;
+    try {
+      await database.removeRecentFile(path);
+      ref.invalidate(recentFilesProvider);
+    } on Object catch (error) {
+      AppLogger.debug(
+        'dashboard',
+        'Не удалось убрать файл из недавних: $error',
+      );
+    }
   }
 
   Future<List<File>> _expandDirectory(Directory root) async {

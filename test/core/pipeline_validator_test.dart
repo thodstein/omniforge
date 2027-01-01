@@ -317,6 +317,136 @@ void main() {
       expect(badManifestSubdir.any((e) => e.contains('абсолютным')), isTrue);
     });
 
+    test('минимумы входов stitch/contactSheet/merge и входящие файлы для pdf/spreadsheet', () {
+      PipelineGraph single(PipelineNode node) => PipelineGraph(
+        nodes: <PipelineNode>[
+          _node('in', 'input', 'input.files'),
+          node,
+          _node('out', 'output', 'output.save'),
+        ],
+        edges: <PipelineEdge>[
+          const PipelineEdge(from: 'in', to: 'node'),
+          const PipelineEdge(from: 'node', to: 'out'),
+        ],
+      );
+
+      for (final op in const <String>[
+        'image.stitch',
+        'image.contactSheet',
+        'spreadsheet.merge',
+      ]) {
+        final one = PipelineValidator.validate(
+          single(
+            _node('node', 'transform', op, <String, Object?>{
+              'inputs': 'a.bin',
+            }),
+          ),
+        );
+        expect(
+          one.any((error) => error.contains('не менее двух')),
+          isTrue,
+          reason: op,
+        );
+        expect(
+          PipelineValidator.validate(
+            single(
+              _node('node', 'transform', op, <String, Object?>{
+                'inputs': 'a.bin\nb.bin',
+              }),
+            ),
+          ),
+          isEmpty,
+          reason: op,
+        );
+        expect(
+          PipelineValidator.validate(single(_node('node', 'transform', op))),
+          isEmpty,
+          reason: '$op без inputs берёт входящие файлы',
+        );
+      }
+
+      expect(
+        PipelineValidator.validate(
+          single(_node('node', 'transform', 'pdf.merge')),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'pdf.merge', <String, Object?>{
+              'sources': 'a.pdf',
+            }),
+          ),
+        ),
+        isNotEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'pdf.merge', <String, Object?>{
+              'sources': 'a.pdf\nb.pdf',
+            }),
+          ),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(_node('node', 'transform', 'pdf.diff')),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'pdf.diff', <String, Object?>{
+              'sources': 'a.pdf',
+            }),
+          ),
+        ),
+        isNotEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'pdf.diff', <String, Object?>{
+              'sources': 'a.pdf\nb.pdf',
+            }),
+          ),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(_node('node', 'transform', 'spreadsheet.diff')),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'spreadsheet.diff', <String, Object?>{
+              'left': 'a.xlsx',
+              'right': 'b.xlsx',
+            }),
+          ),
+        ),
+        isEmpty,
+      );
+      expect(
+        PipelineValidator.validate(
+          single(
+            _node('node', 'transform', 'spreadsheet.diff', <String, Object?>{
+              'left': 'a.xlsx',
+              'right': 'a.xlsx',
+            }),
+          ),
+        ),
+        isNotEmpty,
+      );
+    });
+
     test('метки ветвления condition: true/false допустимы, иные — ошибка', () {
       PipelineGraph branchGraph(List<PipelineEdge> branchEdges) =>
           PipelineGraph(

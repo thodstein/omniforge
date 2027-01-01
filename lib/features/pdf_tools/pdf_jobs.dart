@@ -1122,6 +1122,13 @@ Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
     'info',
     'Необратимая редакция ${p.basename(source.path)}: областей ${regions.length}',
   );
+  if (engine.redactionRasterizes) {
+    context.log(
+      'warn',
+      'Редакция на Android растеризует страницы с областями (текст '
+          'заменяется растровым изображением) — метрика redaction_rasterized.',
+    );
+  }
   final staged = _stageFile(context, 'redacted.pdf');
   await engine.redact(
     source,
@@ -1151,6 +1158,7 @@ Future<JobOutcome> _redact(JobRunContext context, PdfEngine engine) async {
       'pii_matches': matchedPii,
       'custom_regex_matches': customMatches,
       'pii_counts': countsByType,
+      'redaction_rasterized': engine.redactionRasterizes,
     },
   );
 }
@@ -1292,15 +1300,21 @@ Future<JobOutcome> _toPdfA(JobRunContext context, PdfEngine engine) async {
     cancel: context.cancel,
   );
   context.cancel.throwIfCancelled();
+  final nonEmbedded = await engine.nonEmbeddedFonts(
+    staged,
+    cancel: context.cancel,
+  );
   final report = PdfAValidator.analyze(
     await staged.readAsBytes(),
     encrypted: (await engine.info(staged, cancel: context.cancel)).encrypted,
+    nonEmbeddedFonts: nonEmbedded,
   );
   if (!report.valid) {
     throw EngineException(
       'PDF/A не прошёл структурную проверку: ${report.issues.join(' ')}',
     );
   }
+  context.log('warn', PdfAValidator.structuralOnlyWarning);
   context.progress(0.9, stage: 'Проверка целостности');
   final committed = await _commitPdf(
     context,
@@ -1318,7 +1332,9 @@ Future<JobOutcome> _toPdfA(JobRunContext context, PdfEngine engine) async {
       'pdfa_part': report.part,
       'pdfa_conformance': report.conformance,
       'structural_validation': report.valid,
+      'structuralOnly': true,
       'certified': false,
+      'non_embedded_fonts': nonEmbedded,
     },
   );
 }
@@ -1343,6 +1359,13 @@ Future<JobOutcome> _validatePdfA(
   }
   final bytes = await source.readAsBytes();
   var pdfValid = false;
+  final nonEmbedded = info == null
+      ? const <String>[]
+      : await engine.nonEmbeddedFonts(
+          source,
+          password: password,
+          cancel: context.cancel,
+        );
   PdfAValidationReport report;
   if (info == null) {
     report = PdfAValidator.analyze(
@@ -1361,13 +1384,14 @@ Future<JobOutcome> _validatePdfA(
     report = PdfAValidator.analyze(
       bytes,
       encrypted: info.encrypted,
+      nonEmbeddedFonts: nonEmbedded,
       knownIssue: <String>[
         if (!pdfValid) 'Структурная проверка PDF выявила ошибки.',
       ],
     );
   }
   final lines = <String>[
-    'Проверка PDF/A (структурная, без сертификации veraPDF)',
+    'Проверка PDF/A (структурная, без сертификации ISO 19005 / veraPDF)',
     'Файл: ${p.basename(source.path)}',
     'Размер: ${_fmtBytes(bytes.length)}',
     'Страниц: ${info?.pageCount ?? '—'}',
@@ -1378,6 +1402,7 @@ Future<JobOutcome> _validatePdfA(
     'OutputIntent GTS_PDFA1: ${report.hasOutputIntent ? 'да' : 'нет'}',
     'ICC DestOutputProfile: ${report.hasIccProfile ? 'да' : 'нет'}',
     'Итог PDF/A: ${report.valid ? 'соответствует (структурно)' : 'не соответствует'}',
+    ...report.warnings.map((warning) => 'Предупреждение: $warning'),
   ];
   if (report.issues.isNotEmpty) {
     lines.add('Замечания:');
@@ -1414,6 +1439,10 @@ Future<JobOutcome> _validatePdfA(
       'pdfa_version': report.versionLabel,
       'pdfa_part': report.part,
       'pdfa_conformance': report.conformance,
+      'structuralOnly': true,
+      'certified': false,
+      'warnings': report.warnings,
+      'non_embedded_fonts': nonEmbedded,
       'encrypted': info?.encrypted ?? false,
       'issues': report.issues,
     },
@@ -1946,7 +1975,7 @@ Future<JobOutcome> _fillForm(
   );
   context.progress(0.2, stage: 'Заполнение полей');
   final staged = _stageFile(context, 'filled_form.pdf');
-  await engine.fillForm(
+  final fillResult = await engine.fillFormWithReport(
     source,
     staged,
     values,
@@ -1955,6 +1984,17 @@ Future<JobOutcome> _fillForm(
     cancel: context.cancel,
   );
   context.cancel.throwIfCancelled();
+  final unfilled = List<String>.unmodifiable(fillResult.unfilledFields);
+  if (unfilled.isNotEmpty) {
+    final radioSuffix = fillResult.radioFields.isEmpty
+        ? ''
+        : ' (radio: ${fillResult.radioFields.join(', ')})';
+    context.log(
+      'warn',
+      'Не заполнено полей формы PDF: ${unfilled.length} — '
+          '${unfilled.join(', ')}$radioSuffix',
+    );
+  }
   context.progress(0.9, stage: 'Проверка целостности');
   final committed = await _commitPdf(
     context,
@@ -1968,7 +2008,10 @@ Future<JobOutcome> _fillForm(
     bytesIn: await source.length(),
     bytesOut: await File(committed).length(),
     metrics: <String, Object?>{
-      'fields_set': values.length,
+      'fields_set': fillResult.filledFields.length,
+      'fields_unfilled': unfilled,
+      'fields_requested': values.length,
+      'radio_fields': fillResult.radioFields,
       'flatten': flatten,
       'card_id': cardId,
     },
@@ -2194,9 +2237,9 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
   final source = await _requireSource(context);
   final password = _password(context);
   final layout = (context.stringOption('layout') ?? 'nUp').toLowerCase();
-  final dpi = context.intOption('dpi') ?? 96;
-  if (dpi < 36 || dpi > 200) {
-    throw const EngineException('DPI печатной раскладки: 36…200.');
+  final dpi = context.intOption('dpi') ?? PdfPrintLayout.defaultDpi;
+  if (dpi < PdfPrintLayout.minDpi || dpi > PdfPrintLayout.maxDpi) {
+    throw const EngineException('DPI печатной раскладки: 72…600.');
   }
   final geometries = await engine.pageGeometries(
     source,
@@ -2629,6 +2672,13 @@ Future<JobOutcome> _repair(JobRunContext context, PdfEngine engine) async {
 }
 
 Future<JobOutcome> _linearize(JobRunContext context, PdfEngine engine) async {
+  if (!engine.supportsLinearize) {
+    throw const EngineException(
+      'Линеаризация PDF (Fast Web View) не поддерживается на Android: '
+      'PDFBox-Android не сохраняет линейную структуру. Откройте файл '
+      'в Windows-версии OmniForge.',
+    );
+  }
   final source = await _requireSource(context);
   final password = _password(context);
   context.log(
@@ -3198,6 +3248,8 @@ Future<JobOutcome> _metadataJob(JobRunContext context, PdfEngine engine) async {
         'has_xmp': before.hasXmp,
         'fields_count': fields.length,
         'keyword_list': before.keywordList,
+        'pdfa_part': before.pdfaPart,
+        'pdfa_conformance': before.pdfaConformance,
       },
     );
   }
@@ -3291,6 +3343,10 @@ Future<JobOutcome> _metadataJob(JobRunContext context, PdfEngine engine) async {
       'metadata_after': after.toMap(),
       'has_xmp_before': before.hasXmp,
       'has_xmp_after': after.hasXmp,
+      'pdfa_part_before': before.pdfaPart,
+      'pdfa_conformance_before': before.pdfaConformance,
+      'pdfa_part_after': after.pdfaPart,
+      'pdfa_conformance_after': after.pdfaConformance,
       'pages': info.pageCount,
       'output_bytes': bytesOut,
     },

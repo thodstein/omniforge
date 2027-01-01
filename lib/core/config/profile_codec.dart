@@ -6,8 +6,10 @@ import 'dart:typed_data';
 import 'package:drift/drift.dart' show Value;
 import 'package:path/path.dart' as p;
 
+import '../../engines/task_pipeline.dart';
 import '../logging/app_logger.dart';
 import '../pipeline/pipeline_catalog.dart';
+import '../pipeline/pipeline_validator.dart';
 import '../storage/app_database.dart';
 
 /// Ошибка чтения, проверки или записи файла профиля `.omniforge-config.json`.
@@ -46,7 +48,10 @@ class ProfileImportResult {
 ///
 /// Формат (`format: omniforge-profile`, `version: 1`) переносит безопасные
 /// настройки, пайплайны, профили сжатия и правила горячих папок между
-/// Windows и Android. Защищённые карточки (`secure_cards`), журналы и кэши
+/// Windows и Android. При импорте графы пайплайнов проверяются
+/// [PipelineValidator], а `params_json` профилей сжатия должен быть
+/// JSON-объектом; некорректные записи пропускаются с предупреждением.
+/// Защищённые карточки (`secure_cards`), журналы и кэши
 /// не экспортируются. Из настроек исключаются ключи, имя которых содержит
 /// `secret`, `token`, `password`, `passwd`, `pin`, `key`, `biometric`,
 /// `credential`, `salt` или `hash` (без учёта регистра), а также значения,
@@ -582,10 +587,10 @@ abstract final class ProfileCodec {
         warnings.add('$label пропущен: отсутствует graph_json.');
         continue;
       }
-      if (!_isValidPipelineGraph(graphValue)) {
+      final graphError = _pipelineGraphError(graphValue);
+      if (graphError != null) {
         warnings.add(
-          '$label пропущен: graph_json не является корректным JSON-объектом '
-          'графа.',
+          '$label пропущен: некорректный граф пайплайна: $graphError',
         );
         continue;
       }
@@ -690,6 +695,10 @@ abstract final class ProfileCodec {
       ]);
       if (paramsValue is! String || paramsValue.trim().isEmpty) {
         warnings.add('$label пропущен: отсутствует params_json.');
+        continue;
+      }
+      if (!_isJsonObjectString(paramsValue)) {
+        warnings.add('$label пропущен: params_json должен быть JSON-объектом.');
         continue;
       }
       if (!overwriteExisting && existingIds.contains(id)) {
@@ -949,15 +958,22 @@ abstract final class ProfileCodec {
     }
   }
 
-  static bool _isValidPipelineGraph(String source) {
+  /// Возвращает текст ошибки валидации графа пайплайна или `null`.
+  static String? _pipelineGraphError(String source) {
+    final PipelineGraph graph;
     try {
-      final decoded = jsonDecode(source);
-      if (decoded is! Map) return false;
-      final nodes = decoded['nodes'];
-      final edges = decoded['edges'];
-      if (nodes != null && nodes is! List) return false;
-      if (edges != null && edges is! List) return false;
-      return true;
+      graph = PipelineGraph.decode(source);
+    } on FormatException catch (error) {
+      return 'некорректный JSON: ${error.message}';
+    }
+    final errors = PipelineValidator.validate(graph);
+    if (errors.isEmpty) return null;
+    return errors.join(' ');
+  }
+
+  static bool _isJsonObjectString(String source) {
+    try {
+      return jsonDecode(source) is Map;
     } on FormatException {
       return false;
     }

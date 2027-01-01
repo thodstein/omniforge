@@ -1,15 +1,13 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/app_version.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/omni_components.dart';
 import '../../core/widgets/status_views.dart';
 import '../updates/update_section.dart';
+import 'about_section.dart';
 import 'api_section.dart';
 import 'engines_section.dart';
 import 'integration_section.dart';
@@ -24,133 +22,182 @@ class _SettingsSectionSpec {
     required this.id,
     required this.icon,
     required this.titleKey,
+    required this.keywords,
   });
 
   final String id;
   final IconData icon;
   final String titleKey;
+
+  /// Дополнительные ключевые слова для поиска разделов (ru/en).
+  final String keywords;
 }
 
+/// Разделы настроек. Порядок и идентификаторы совпадают со списком разделов
+/// командной палитры в `AppShell` (`settings-nav-<id>`).
 const List<_SettingsSectionSpec> _sectionSpecs = <_SettingsSectionSpec>[
   _SettingsSectionSpec(
     id: 'appearance',
     icon: Icons.palette_outlined,
     titleKey: 'settings.appearance.title',
+    keywords: 'оформление тема язык theme language appearance',
   ),
   _SettingsSectionSpec(
     id: 'updates',
     icon: Icons.system_update_alt,
     titleKey: 'updates.title',
+    keywords: 'обновления updates версия version',
   ),
   _SettingsSectionSpec(
     id: 'engines',
     icon: Icons.extension_outlined,
     titleKey: 'settings.deps.title',
+    keywords: 'компоненты движки зависимости engines deps components',
   ),
   _SettingsSectionSpec(
     id: 'watch',
     icon: Icons.folder_special_outlined,
     titleKey: 'settings.watch.title',
+    keywords: 'горячие папки watch folders',
   ),
   _SettingsSectionSpec(
     id: 'integration',
     icon: Icons.integration_instructions_outlined,
     titleKey: 'settings.integration.title',
+    keywords: 'интеграция система integration',
   ),
   _SettingsSectionSpec(
     id: 'api',
     icon: Icons.api,
     titleKey: 'settings.api.title',
+    keywords: 'api локальный сервер',
   ),
   _SettingsSectionSpec(
     id: 'webhooks',
     icon: Icons.webhook,
     titleKey: 'settings.webhooks.title',
+    keywords: 'webhooks вебхуки',
   ),
   _SettingsSectionSpec(
     id: 'profile',
     icon: Icons.import_export,
     titleKey: 'settings.profile.title',
+    keywords: 'профиль перенос profile import export',
   ),
   _SettingsSectionSpec(
     id: 'security',
     icon: Icons.shield_outlined,
     titleKey: 'security.title',
+    keywords: 'безопасность pin биометрия security',
   ),
   _SettingsSectionSpec(
     id: 'data',
     icon: Icons.storage_outlined,
     titleKey: 'settings.data.title',
+    keywords: 'данные обслуживание очистка data storage',
+  ),
+  _SettingsSectionSpec(
+    id: 'about',
+    icon: Icons.info_outline,
+    titleKey: 'settings.data.about',
+    keywords:
+        'о программе about версия version доноры sources лицензии license docs',
   ),
 ];
 
-/// Экран настроек: оформление, обновления, компоненты, безопасность, данные.
+/// Экран настроек с мастер-детальной навигацией.
 ///
-/// На широких экранах слева отображается список разделов с якорной
-/// прокруткой, на узких — вертикальный список разделов над секциями.
+/// На широких экранах слева отображается прокручиваемый список разделов с
+/// поиском, справа — только выбранный раздел (ленивая сборка). На узких
+/// экранах показывается выбранный раздел и кнопка выбора раздела, открывающая
+/// нижний лист со списком и поиском.
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
+
+  /// Идентификатор раздела по умолчанию — «Обновления», чтобы кнопка проверки
+  /// обновлений была видна сразу после открытия настроек.
+  static const String defaultSectionId = 'updates';
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  final ScrollController _scrollController = ScrollController();
-  final Map<String, GlobalKey> _sectionKeys = <String, GlobalKey>{
-    for (final spec in _sectionSpecs)
-      spec.id: GlobalKey(debugLabel: 'settings-section-${spec.id}'),
-  };
-  String _activeSection = _sectionSpecs.first.id;
-  bool _programmaticScroll = false;
-  bool _wideLayout = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _scrollController.addListener(_handleScroll);
-  }
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  String _selectedId = SettingsScreen.defaultSectionId;
+  bool _pickerOpen = false;
 
   @override
   void dispose() {
-    _scrollController.removeListener(_handleScroll);
-    _scrollController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  void _handleScroll() {
-    if (!mounted || !_wideLayout || _programmaticScroll) return;
-    String? active;
+  String _normalize(String value) => value.toLowerCase().replaceAll('ё', 'е');
+
+  _SettingsSectionSpec _specById(String id) {
     for (final spec in _sectionSpecs) {
-      final sectionContext = _sectionKeys[spec.id]?.currentContext;
-      if (sectionContext == null) continue;
-      final renderObject = sectionContext.findRenderObject();
-      if (renderObject is! RenderBox || !renderObject.attached) continue;
-      final top = renderObject.localToGlobal(Offset.zero).dy;
-      if (top <= 200) active = spec.id;
+      if (spec.id == id) return spec;
     }
-    if (active != null && active != _activeSection) {
-      setState(() => _activeSection = active!);
-    }
+    return _sectionSpecs.first;
   }
 
-  void _jumpTo(String id) {
-    final target = _sectionKeys[id];
-    if (target == null) return;
-    setState(() => _activeSection = id);
-    final targetContext = target.currentContext;
-    if (targetContext == null) return;
-    _programmaticScroll = true;
-    unawaited(
-      Scrollable.ensureVisible(
-        targetContext,
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-        alignment: 0.02,
-      ).whenComplete(() {
-        _programmaticScroll = false;
-      }),
-    );
+  List<_SettingsSectionSpec> _filteredSpecs(
+    AppLocalizations l10n,
+    String query,
+  ) {
+    final normalizedQuery = _normalize(query).trim();
+    if (normalizedQuery.isEmpty) return _sectionSpecs;
+    final tokens = normalizedQuery
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .toList(growable: false);
+    return <_SettingsSectionSpec>[
+      for (final spec in _sectionSpecs)
+        if (tokens.every(
+          _normalize('${l10n.tr(spec.titleKey)} ${spec.keywords}').contains,
+        ))
+          spec,
+    ];
+  }
+
+  void _selectSection(String id) {
+    if (_selectedId == id) return;
+    setState(() => _selectedId = id);
+  }
+
+  void _clearWideSearch() {
+    _searchController.clear();
+    setState(() => _query = '');
+  }
+
+  Future<void> _openPicker() async {
+    if (_pickerOpen) return;
+    setState(() => _pickerOpen = true);
+    String? selected;
+    try {
+      selected = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          top: false,
+          child: _SectionPickerSheet(
+            specs: _sectionSpecs,
+            selectedId: _selectedId,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        final picked = selected;
+        setState(() {
+          _pickerOpen = false;
+          if (picked != null) _selectedId = picked;
+        });
+      }
+    }
   }
 
   Future<void> _cleanTemp(BuildContext context, WidgetRef ref) async {
@@ -176,12 +223,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     String id, {
     required ThemeMode themeMode,
     required String languageCode,
-    required AppVersion version,
   }) {
-    final Widget child;
     switch (id) {
       case 'appearance':
-        child = _AppearanceCard(
+        return _AppearanceCard(
           themeMode: themeMode,
           languageCode: languageCode,
           onThemeModeChanged: (mode) =>
@@ -190,65 +235,50 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ref.read(settingsProvider.notifier).setLanguage(code),
         );
       case 'updates':
-        child = const UpdateSection();
+        return const UpdateSection();
       case 'engines':
-        child = const EnginesSection();
+        return const EnginesSection();
       case 'watch':
-        child = const WatchFoldersSection();
+        return const WatchFoldersSection();
       case 'integration':
-        child = const IntegrationSection();
+        return const IntegrationSection();
       case 'api':
-        child = const ApiSection();
+        return const ApiSection();
       case 'webhooks':
-        child = const WebhooksSection();
+        return const WebhooksSection();
       case 'profile':
-        child = const ProfileSection();
+        return const ProfileSection();
       case 'security':
-        child = const SecuritySection();
+        return const SecuritySection();
       case 'data':
-        child = _DataCard(
-          version: version,
-          onCleanTemp: () => _cleanTemp(context, ref),
-        );
+        return _DataCard(onCleanTemp: () => _cleanTemp(context, ref));
+      case 'about':
+        return const AboutSection();
       default:
-        child = const SizedBox.shrink();
+        return const SizedBox.shrink();
     }
-    return Padding(
-      key: _sectionKeys[id],
-      padding: const EdgeInsets.only(bottom: OmniSpace.lg),
-      child: child,
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context;
+    final l10n = AppLocalizations.of(context);
     final settingsAsync = ref.watch(settingsProvider);
     final themeMode = settingsAsync.asData?.value.themeMode ?? ThemeMode.system;
     final languageCode = settingsAsync.asData?.value.languageCode ?? 'ru';
-    final version = ref.watch(currentVersionProvider);
+    final selectedSpec = _specById(_selectedId);
 
-    final sectionWidgets = <Widget>[
-      for (final spec in _sectionSpecs)
-        _buildSection(
+    Widget buildContent() {
+      return KeyedSubtree(
+        key: ValueKey<String>('settings-section-${selectedSpec.id}'),
+        child: _buildSection(
           context,
           ref,
-          spec.id,
+          selectedSpec.id,
           themeMode: themeMode,
           languageCode: languageCode,
-          version: version,
         ),
-    ];
-    final navItems = <Widget>[
-      for (var i = 0; i < _sectionSpecs.length; i++)
-        _SettingsNavItem(
-          id: _sectionSpecs[i].id,
-          icon: _sectionSpecs[i].icon,
-          label: '${i + 1}. ${l10n.tr(_sectionSpecs[i].titleKey)}',
-          selected: _activeSection == _sectionSpecs[i].id,
-          onTap: () => _jumpTo(_sectionSpecs[i].id),
-        ),
-    ];
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
@@ -269,13 +299,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 980;
-                    _wideLayout = wide;
                     if (wide) {
+                      final filtered = _filteredSpecs(l10n, _query);
                       return Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           SizedBox(
-                            width: 252,
+                            width: 256,
                             child: SingleChildScrollView(
                               padding: const EdgeInsets.only(
                                 bottom: OmniSpace.xl,
@@ -283,58 +313,136 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               child: SurfacePanel(
                                 tone: SurfaceTone.subtle,
                                 padding: const EdgeInsets.all(OmniSpace.sm),
-                                child: Column(children: navItems),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    TextField(
+                                      key: const ValueKey<String>(
+                                        'settings-search-field',
+                                      ),
+                                      controller: _searchController,
+                                      decoration: InputDecoration(
+                                        hintText: l10n.tr(
+                                          'settings.searchHint',
+                                        ),
+                                        prefixIcon: const Icon(
+                                          Icons.search,
+                                          size: 20,
+                                        ),
+                                        suffixIcon: _query.isEmpty
+                                            ? null
+                                            : IconButton(
+                                                key: const ValueKey<String>(
+                                                  'settings-search-clear',
+                                                ),
+                                                tooltip: l10n.tr(
+                                                  'common.clear',
+                                                ),
+                                                onPressed: _clearWideSearch,
+                                                icon: const Icon(
+                                                  Icons.close,
+                                                  size: 18,
+                                                ),
+                                              ),
+                                        isDense: true,
+                                      ),
+                                      onChanged: (value) =>
+                                          setState(() => _query = value),
+                                    ),
+                                    const SizedBox(height: OmniSpace.sm),
+                                    if (filtered.isEmpty)
+                                      EmptyHint(
+                                        key: const ValueKey<String>(
+                                          'settings-search-empty',
+                                        ),
+                                        icon: Icons.search_off,
+                                        title: l10n.tr('settings.search.empty'),
+                                        message: l10n.tr(
+                                          'settings.search.emptyHint',
+                                        ),
+                                      )
+                                    else
+                                      _SettingsNavList(
+                                        specs: filtered,
+                                        selectedId: selectedSpec.id,
+                                        onSelected: _selectSection,
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                           const SizedBox(width: OmniSpace.xl),
                           Expanded(
                             child: SingleChildScrollView(
-                              controller: _scrollController,
+                              key: ValueKey<String>(
+                                'settings-scroll-${selectedSpec.id}',
+                              ),
                               padding: const EdgeInsets.only(
                                 bottom: OmniSpace.xl,
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: sectionWidgets,
-                              ),
+                              child: buildContent(),
                             ),
                           ),
                         ],
                       );
                     }
-                    return SingleChildScrollView(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.only(bottom: OmniSpace.xl),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          SurfacePanel(
-                            tone: SurfaceTone.subtle,
-                            padding: const EdgeInsets.all(OmniSpace.sm),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Tooltip(
+                          message: l10n.tr('settings.sections.title'),
+                          child: OutlinedButton(
+                            key: const ValueKey<String>(
+                              'settings-section-picker',
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              alignment: Alignment.centerLeft,
+                            ),
+                            onPressed: _openPicker,
+                            child: Row(
                               children: <Widget>[
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    OmniSpace.sm,
-                                    OmniSpace.xs,
-                                    OmniSpace.sm,
-                                    OmniSpace.xs,
-                                  ),
-                                  child: SectionTitle(
-                                    icon: Icons.list_alt,
-                                    title: l10n.tr('settings.sections.title'),
+                                Icon(selectedSpec.icon, size: 20),
+                                const SizedBox(width: OmniSpace.sm),
+                                Expanded(
+                                  child: Text(
+                                    l10n.tr(selectedSpec.titleKey),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                ...navItems,
+                                const SizedBox(width: OmniSpace.xs),
+                                const Icon(Icons.expand_more),
                               ],
                             ),
                           ),
-                          const SizedBox(height: OmniSpace.lg),
-                          ...sectionWidgets,
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: OmniSpace.md),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            key: ValueKey<String>(
+                              'settings-scroll-${selectedSpec.id}',
+                            ),
+                            padding: const EdgeInsets.only(
+                              bottom: OmniSpace.xl,
+                            ),
+                            child: buildContent(),
+                          ),
+                        ),
+                        if (!_pickerOpen)
+                          Offstage(
+                            offstage: true,
+                            child: ExcludeFocus(
+                              child: _SettingsNavList(
+                                specs: _sectionSpecs,
+                                selectedId: selectedSpec.id,
+                                onSelected: _selectSection,
+                              ),
+                            ),
+                          ),
+                      ],
                     );
                   },
                 ),
@@ -343,6 +451,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SettingsNavList extends StatelessWidget {
+  const _SettingsNavList({
+    required this.specs,
+    required this.selectedId,
+    required this.onSelected,
+  });
+
+  final List<_SettingsSectionSpec> specs;
+  final String selectedId;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (final spec in specs)
+          _SettingsNavItem(
+            id: spec.id,
+            icon: spec.icon,
+            label: l10n.tr(spec.titleKey),
+            selected: selectedId == spec.id,
+            onTap: () => onSelected(spec.id),
+          ),
+      ],
     );
   }
 }
@@ -368,55 +506,160 @@ class _SettingsNavItem extends StatelessWidget {
     final scheme = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: OmniSpace.xs),
-      child: Material(
-        color: selected ? scheme.primaryContainer : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
-          side: BorderSide(
-            color: selected ? scheme.primary : Colors.transparent,
-            width: 1.4,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: ValueKey<String>('settings-nav-$id'),
+      child: InkWell(
+        key: ValueKey<String>('settings-nav-$id'),
+        onTap: onTap,
+        excludeFromSemantics: true,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+        borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+        child: HoverSurface(
           onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: OmniSpace.sm,
-                vertical: OmniSpace.sm,
+          selected: selected,
+          minHeight: 48,
+          padding: const EdgeInsets.symmetric(
+            horizontal: OmniSpace.sm,
+            vertical: OmniSpace.sm,
+          ),
+          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+          backgroundColor: selected
+              ? scheme.primaryContainer
+              : scheme.surfaceContainerLow,
+          borderColor: selected ? scheme.primary : scheme.outline,
+          semanticLabel: label,
+          child: Row(
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 20,
+                color: selected
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
               ),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    icon,
-                    size: 20,
+              const SizedBox(width: OmniSpace.sm),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
                     color: selected
                         ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
+                        : scheme.onSurface,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   ),
-                  const SizedBox(width: OmniSpace.sm),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: selected
-                            ? scheme.onPrimaryContainer
-                            : scheme.onSurface,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionPickerSheet extends StatefulWidget {
+  const _SectionPickerSheet({required this.specs, required this.selectedId});
+
+  final List<_SettingsSectionSpec> specs;
+  final String selectedId;
+
+  @override
+  State<_SectionPickerSheet> createState() => _SectionPickerSheetState();
+}
+
+class _SectionPickerSheetState extends State<_SectionPickerSheet> {
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  String _normalize(String value) => value.toLowerCase().replaceAll('ё', 'е');
+
+  List<_SettingsSectionSpec> _filtered(AppLocalizations l10n) {
+    final normalizedQuery = _normalize(_query).trim();
+    if (normalizedQuery.isEmpty) return widget.specs;
+    final tokens = normalizedQuery
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .toList(growable: false);
+    return <_SettingsSectionSpec>[
+      for (final spec in widget.specs)
+        if (tokens.every(
+          _normalize('${l10n.tr(spec.titleKey)} ${spec.keywords}').contains,
+        ))
+          spec,
+    ];
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() => _query = '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final filtered = _filtered(l10n);
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.72,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          OmniSpace.lg,
+          0,
+          OmniSpace.lg,
+          OmniSpace.md,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(bottom: OmniSpace.sm),
+              child: SectionTitle(
+                icon: Icons.list_alt,
+                title: l10n.tr('settings.sections.title'),
               ),
             ),
-          ),
+            TextField(
+              key: const ValueKey<String>('settings-search-field'),
+              controller: _searchController,
+              decoration: InputDecoration(
+                hintText: l10n.tr('settings.searchHint'),
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        key: const ValueKey<String>('settings-search-clear'),
+                        tooltip: l10n.tr('common.clear'),
+                        onPressed: _clearSearch,
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                isDense: true,
+              ),
+              onChanged: (value) => setState(() => _query = value),
+            ),
+            const SizedBox(height: OmniSpace.md),
+            Expanded(
+              child: filtered.isEmpty
+                  ? EmptyHint(
+                      key: const ValueKey<String>('settings-search-empty'),
+                      icon: Icons.search_off,
+                      title: l10n.tr('settings.search.empty'),
+                      message: l10n.tr('settings.search.emptyHint'),
+                    )
+                  : SingleChildScrollView(
+                      child: _SettingsNavList(
+                        specs: filtered,
+                        selectedId: widget.selectedId,
+                        onSelected: (id) => Navigator.of(context).pop(id),
+                      ),
+                    ),
+            ),
+          ],
         ),
       ),
     );
@@ -514,9 +757,8 @@ class _AppearanceCard extends StatelessWidget {
 }
 
 class _DataCard extends StatelessWidget {
-  const _DataCard({required this.version, required this.onCleanTemp});
+  const _DataCard({required this.onCleanTemp});
 
-  final AppVersion version;
   final VoidCallback onCleanTemp;
 
   @override
@@ -541,22 +783,6 @@ class _DataCard extends StatelessWidget {
               trailing: OutlinedButton(
                 onPressed: onCleanTemp,
                 child: Text(l10n.tr('common.clear')),
-              ),
-            ),
-            const Divider(),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.info_outline),
-              title: Text(l10n.tr('settings.data.about')),
-              subtitle: Text(
-                l10n.tr(
-                  'settings.data.aboutText',
-                  params: <String, String>{
-                    'version': version.build > 0
-                        ? '${version.semver} (сборка ${version.build})'
-                        : version.semver,
-                  },
-                ),
               ),
             ),
           ],

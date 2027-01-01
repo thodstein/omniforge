@@ -708,7 +708,7 @@ void main() {
         pool,
         pagePngs: <Uint8List>[beforePng, beforePng],
         perSheet: 2,
-        dpi: 36,
+        dpi: 96,
       );
       expect(sheets, hasLength(1));
       expect(sheets.single.sublist(0, 4), <int>[0x89, 0x50, 0x4E, 0x47]);
@@ -716,7 +716,7 @@ void main() {
       final sides = await OffloadTasks.printLayoutBooklet(
         pool,
         pagePngs: <Uint8List?>[beforePng, beforePng, null, null],
-        dpi: 36,
+        dpi: 96,
       );
       expect(sides, hasLength(2));
       for (final side in sides) {

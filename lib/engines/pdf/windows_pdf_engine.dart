@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import 'package:xml/xml.dart';
 
 import '../../core/error/app_exception.dart';
 import '../../core/logging/app_logger.dart';
@@ -16,7 +17,12 @@ import 'pdf_engine.dart';
 
 /// PDF-движок Windows: MuPDF (`mutool.exe` 1.28.5) + QPDF (`qpdf.exe` 12.4+)
 /// + чистый Dart (`pdf`/`image`) для вспомогательных слоёв.
-class WindowsPdfEngine implements PdfEngine {
+class WindowsPdfEngine
+    implements
+        PdfEngine,
+        PdfEngineCapabilities,
+        PdfFormFillReporter,
+        PdfNonEmbeddedFontsReporter {
   WindowsPdfEngine({
     required this.paths,
     this.runner = const ProcessRunner(),
@@ -42,6 +48,12 @@ class WindowsPdfEngine implements PdfEngine {
   @override
   bool get isInstalled =>
       File(_mutool).existsSync() && File(_qpdf).existsSync();
+
+  @override
+  bool get redactionRasterizes => false;
+
+  @override
+  bool get supportsLinearize => true;
 
   @override
   Future<EngineHealth> probe() async {
@@ -214,7 +226,15 @@ class WindowsPdfEngine implements PdfEngine {
     }
   }
 
-  Future<({Map<String, String> metadata, bool hasXmp})> _readMetadataFull(
+  Future<
+    ({
+      Map<String, String> metadata,
+      String? xmp,
+      int? pdfaPart,
+      String? pdfaConformance,
+    })
+  >
+  _readMetadataFull(
     File file,
     String? password,
     CancellationToken? cancel,
@@ -286,22 +306,38 @@ class WindowsPdfEngine implements PdfEngine {
         result[entry.value] = value.trim();
       }
     }
-    var hasXmp = false;
+    String? xmp;
     try {
       final xmpRes = await _run(
         _mutool,
-        <String>[...base, file.path, 'trailer/Root/Metadata'],
+        <String>[...base, '-b', file.path, 'trailer/Root/Metadata'],
         cancel: cancel,
         timeoutOverride: const Duration(seconds: 30),
+        maxOutputBytes: 8 * 1024 * 1024,
       );
       final output = xmpRes.stdout.trim();
-      hasXmp = output.isNotEmpty && output != 'null';
+      if (output.isNotEmpty && output != 'null') xmp = output;
     } on CancelledException {
       rethrow;
     } on AppException {
-      hasXmp = false;
+      xmp = null;
     }
-    return (metadata: result, hasXmp: hasXmp);
+    int? pdfaPart;
+    String? pdfaConformance;
+    if (xmp != null) {
+      final parsed = _parseXmpFields(xmp);
+      for (final entry in parsed.fields.entries) {
+        result.putIfAbsent(entry.key, () => entry.value);
+      }
+      pdfaPart = parsed.pdfaPart;
+      pdfaConformance = parsed.pdfaConformance;
+    }
+    return (
+      metadata: result,
+      xmp: xmp,
+      pdfaPart: pdfaPart,
+      pdfaConformance: pdfaConformance,
+    );
   }
 
   Future<Map<String, String>> _readMetadata(
@@ -355,7 +391,12 @@ class WindowsPdfEngine implements PdfEngine {
     try {
       await _requirePasswordIfEncrypted(source, password, cancel);
       final full = await _readMetadataFull(source, password, cancel);
-      return PdfMetadata.fromMap(full.metadata, hasXmp: full.hasXmp);
+      return PdfMetadata.fromMap(
+        full.metadata,
+        hasXmp: full.xmp != null,
+        pdfaPart: full.pdfaPart,
+        pdfaConformance: full.pdfaConformance,
+      );
     } on CancelledException {
       rethrow;
     } on AppException catch (error) {
@@ -1221,6 +1262,369 @@ doc.save(${jsonEncode(_jsPath(target))}, "garbage=deduplicate,compress=yes");
     return buffer.toString();
   }
 
+  static const String _xmpRdfNs = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+  static const String _xmpDcNs = 'http://purl.org/dc/elements/1.1/';
+  static const String _xmpXmpNs = 'http://ns.adobe.com/xap/1.0/';
+  static const String _xmpPdfNs = 'http://ns.adobe.com/pdf/1.3/';
+  static const String _xmpPdfaNs = 'http://www.aiim.org/pdfa/ns/id/';
+  static const String _xmpXmlNs = 'http://www.w3.org/XML/1998/namespace';
+
+  static const Map<String, List<String>> _xmpFieldSpecs =
+      <String, List<String>>{
+        'title': <String>[_xmpDcNs, 'title'],
+        'author': <String>[_xmpDcNs, 'creator'],
+        'subject': <String>[_xmpDcNs, 'description'],
+        'keywords': <String>[_xmpPdfNs, 'Keywords'],
+        'creator': <String>[_xmpXmpNs, 'CreatorTool'],
+        'producer': <String>[_xmpPdfNs, 'Producer'],
+        'creationDate': <String>[_xmpXmpNs, 'CreateDate'],
+        'modDate': <String>[_xmpXmpNs, 'ModifyDate'],
+      };
+
+  String? _xmpAttributeValue(
+    XmlDocument document,
+    String namespaceUri,
+    String local,
+  ) {
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      for (final attribute in element.attributes) {
+        if (attribute.name.local != local ||
+            attribute.name.namespaceUri != namespaceUri) {
+          continue;
+        }
+        final value = attribute.value.trim();
+        if (value.isNotEmpty) return value;
+      }
+    }
+    return null;
+  }
+
+  String? _xmpSimpleValue(
+    XmlDocument document,
+    String namespaceUri,
+    String local,
+  ) {
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      if (element.name.local != local ||
+          element.name.namespaceUri != namespaceUri) {
+        continue;
+      }
+      final value = element.innerText.trim();
+      if (value.isNotEmpty) return value;
+    }
+    return _xmpAttributeValue(document, namespaceUri, local);
+  }
+
+  String? _xmpLocalizedValue(
+    XmlDocument document,
+    String namespaceUri,
+    String local,
+  ) {
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      if (element.name.local != local ||
+          element.name.namespaceUri != namespaceUri) {
+        continue;
+      }
+      String? fallback;
+      for (final item in element.descendants.whereType<XmlElement>()) {
+        if (item.name.local != 'li') continue;
+        if (item.name.namespaceUri != null &&
+            item.name.namespaceUri != _xmpRdfNs) {
+          continue;
+        }
+        final text = item.innerText.trim();
+        if (text.isEmpty) continue;
+        for (final attribute in item.attributes) {
+          final isLang =
+              attribute.name.local == 'lang' &&
+              (attribute.name.namespaceUri == _xmpXmlNs ||
+                  attribute.name.qualified == 'xml:lang');
+          if (isLang && attribute.value.trim().toLowerCase() == 'x-default') {
+            return text;
+          }
+        }
+        fallback ??= text;
+      }
+      if (fallback != null) return fallback;
+      final plain = element.innerText.trim();
+      if (plain.isNotEmpty) return plain;
+    }
+    return _xmpAttributeValue(document, namespaceUri, local);
+  }
+
+  String? _xmpSequenceValue(
+    XmlDocument document,
+    String namespaceUri,
+    String local,
+  ) {
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      if (element.name.local != local ||
+          element.name.namespaceUri != namespaceUri) {
+        continue;
+      }
+      final values = <String>[];
+      for (final item in element.descendants.whereType<XmlElement>()) {
+        if (item.name.local != 'li') continue;
+        if (item.name.namespaceUri != null &&
+            item.name.namespaceUri != _xmpRdfNs) {
+          continue;
+        }
+        final text = item.innerText.trim();
+        if (text.isNotEmpty) values.add(text);
+      }
+      if (values.isNotEmpty) return values.join(', ');
+      final plain = element.innerText.trim();
+      if (plain.isNotEmpty) return plain;
+    }
+    return _xmpAttributeValue(document, namespaceUri, local);
+  }
+
+  ({Map<String, String> fields, int? pdfaPart, String? pdfaConformance})
+  _parseXmpFields(String xml) {
+    final fields = <String, String>{};
+    int? pdfaPart;
+    String? pdfaConformance;
+    try {
+      final document = XmlDocument.parse(xml);
+      void put(String key, String? value) {
+        if (value != null && value.trim().isNotEmpty) {
+          fields[key] = value.trim();
+        }
+      }
+
+      put('title', _xmpLocalizedValue(document, _xmpDcNs, 'title'));
+      put('author', _xmpSequenceValue(document, _xmpDcNs, 'creator'));
+      put('subject', _xmpLocalizedValue(document, _xmpDcNs, 'description'));
+      put('keywords', _xmpSimpleValue(document, _xmpPdfNs, 'Keywords'));
+      put('creator', _xmpSimpleValue(document, _xmpXmpNs, 'CreatorTool'));
+      put('producer', _xmpSimpleValue(document, _xmpPdfNs, 'Producer'));
+      put('creationDate', _xmpSimpleValue(document, _xmpXmpNs, 'CreateDate'));
+      put('modDate', _xmpSimpleValue(document, _xmpXmpNs, 'ModifyDate'));
+      String? rawPart;
+      String? rawConformance;
+      void readMarker(String local, String value) {
+        final trimmed = value.trim();
+        if (trimmed.isEmpty) return;
+        if (local == 'part' && rawPart == null) rawPart = trimmed;
+        if (local == 'conformance' && rawConformance == null) {
+          rawConformance = trimmed;
+        }
+      }
+
+      for (final element in document.descendants.whereType<XmlElement>()) {
+        if (element.name.namespaceUri == _xmpPdfaNs) {
+          readMarker(element.name.local, element.innerText);
+        }
+        for (final attribute in element.attributes) {
+          if (attribute.name.namespaceUri == _xmpPdfaNs) {
+            readMarker(attribute.name.local, attribute.value);
+          }
+        }
+      }
+      final partValue = rawPart;
+      final confValue = rawConformance;
+      if (partValue != null && RegExp(r'^[123]$').hasMatch(partValue)) {
+        pdfaPart = int.tryParse(partValue);
+      }
+      if (confValue != null && RegExp(r'^[aAbBuU]$').hasMatch(confValue)) {
+        pdfaConformance = confValue.toLowerCase();
+      }
+    } on XmlException catch (error) {
+      AppLogger.debug('pdf', 'Не удалось разобрать XMP-метаданные: $error');
+    }
+    return (
+      fields: fields,
+      pdfaPart: pdfaPart,
+      pdfaConformance: pdfaConformance,
+    );
+  }
+
+  String _xmpPrefixForNamespace(String namespaceUri) {
+    if (namespaceUri == _xmpDcNs) return 'dc';
+    if (namespaceUri == _xmpXmpNs) return 'xmp';
+    if (namespaceUri == _xmpPdfNs) return 'pdf';
+    if (namespaceUri == _xmpRdfNs) return 'rdf';
+    if (namespaceUri == _xmpPdfaNs) return 'pdfaid';
+    return 'ns';
+  }
+
+  void _xmpEnsureNamespace(
+    XmlElement element,
+    String prefix,
+    String namespaceUri,
+  ) {
+    final qualified = 'xmlns:$prefix';
+    XmlNode? node = element;
+    while (node != null) {
+      if (node is XmlElement) {
+        for (final attribute in node.attributes) {
+          if (attribute.name.qualified == qualified) return;
+        }
+      }
+      node = node.parent;
+    }
+    element.attributes.add(XmlAttribute(XmlName(qualified), namespaceUri));
+  }
+
+  XmlElement _xmpAltElement(
+    String prefix,
+    String local,
+    String namespaceUri,
+    String value,
+  ) {
+    final name = XmlName.parts(
+      local,
+      prefix: prefix,
+      namespaceUri: namespaceUri,
+    );
+    return XmlElement(name, const <XmlAttribute>[], <XmlNode>[
+      XmlElement(
+        XmlName.parts('Alt', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+        const <XmlAttribute>[],
+        <XmlNode>[
+          XmlElement(
+            XmlName.parts('li', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+            <XmlAttribute>[
+              XmlAttribute(
+                XmlName.parts('lang', prefix: 'xml', namespaceUri: _xmpXmlNs),
+                'x-default',
+              ),
+            ],
+            <XmlNode>[XmlText(value)],
+          ),
+        ],
+      ),
+    ]);
+  }
+
+  XmlElement _xmpSeqElement(String local, String namespaceUri, String value) {
+    return XmlElement(
+      XmlName.parts(local, prefix: 'dc', namespaceUri: namespaceUri),
+      const <XmlAttribute>[],
+      <XmlNode>[
+        XmlElement(
+          XmlName.parts('Seq', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+          const <XmlAttribute>[],
+          <XmlNode>[
+            XmlElement(
+              XmlName.parts('li', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+              const <XmlAttribute>[],
+              <XmlNode>[XmlText(value)],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Вливает актуальные поля Info в существующий XMP-документ, сохраняя
+  /// неизвестные свойства и маркеры `pdfaid:*` (PDF/A).
+  String _mergeXmpXml(String existingXml, Map<String, String> merged) {
+    XmlDocument document;
+    try {
+      document = XmlDocument.parse(existingXml);
+    } on XmlException catch (error) {
+      AppLogger.warn(
+        'pdf',
+        'Существующий XMP повреждён ($error); XMP пересобран из Info.',
+      );
+      return _buildMetadataXmp(merged);
+    }
+    XmlElement? rdf;
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      if (element.name.local == 'RDF' &&
+          (element.name.namespaceUri == _xmpRdfNs ||
+              element.name.namespaceUri == null)) {
+        rdf = element;
+        break;
+      }
+    }
+    if (rdf == null) {
+      AppLogger.warn(
+        'pdf',
+        'В XMP отсутствует rdf:RDF; XMP пересобран из Info.',
+      );
+      return _buildMetadataXmp(merged);
+    }
+    XmlElement? description;
+    for (final element in rdf.descendants.whereType<XmlElement>()) {
+      if (element.name.local == 'Description' &&
+          (element.name.namespaceUri == _xmpRdfNs ||
+              element.name.namespaceUri == null)) {
+        description = element;
+        break;
+      }
+    }
+    if (description == null) {
+      description = XmlElement(
+        XmlName.parts('Description', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+        <XmlAttribute>[
+          XmlAttribute(
+            XmlName.parts('about', prefix: 'rdf', namespaceUri: _xmpRdfNs),
+            '',
+          ),
+        ],
+      );
+      rdf.children.add(description);
+    }
+    _xmpEnsureNamespace(description, 'rdf', _xmpRdfNs);
+
+    for (final spec in _xmpFieldSpecs.values) {
+      final namespaceUri = spec[0];
+      final local = spec[1];
+      final existingElements = document.descendants
+          .whereType<XmlElement>()
+          .where(
+            (element) =>
+                element.name.local == local &&
+                element.name.namespaceUri == namespaceUri,
+          )
+          .toList(growable: false);
+      for (final element in existingElements) {
+        if (element.parent != null) element.remove();
+      }
+      for (final element in document.descendants.whereType<XmlElement>().toList(
+        growable: false,
+      )) {
+        final existingAttributes = element.attributes
+            .where(
+              (attribute) =>
+                  attribute.name.local == local &&
+                  attribute.name.namespaceUri == namespaceUri,
+            )
+            .toList(growable: false);
+        for (final attribute in existingAttributes) {
+          attribute.remove();
+        }
+      }
+    }
+
+    for (final entry in merged.entries) {
+      final value = entry.value.trim();
+      if (value.isEmpty) continue;
+      final spec = _xmpFieldSpecs[entry.key];
+      if (spec == null) continue;
+      final namespaceUri = spec[0];
+      final local = spec[1];
+      final prefix = _xmpPrefixForNamespace(namespaceUri);
+      _xmpEnsureNamespace(description, prefix, namespaceUri);
+      final XmlElement property;
+      if (entry.key == 'title' || entry.key == 'subject') {
+        property = _xmpAltElement(prefix, local, namespaceUri, value);
+      } else if (entry.key == 'author') {
+        property = _xmpSeqElement(local, namespaceUri, value);
+      } else {
+        property = XmlElement(
+          XmlName.parts(local, prefix: prefix, namespaceUri: namespaceUri),
+          const <XmlAttribute>[],
+          <XmlNode>[XmlText(value)],
+        );
+      }
+      description.children.add(property);
+    }
+    return document.toXmlString();
+  }
+
   @override
   Future<File> updateMetadata(
     File source,
@@ -1280,9 +1684,11 @@ doc.save(${jsonEncode(_jsPath(target))}, "garbage=deduplicate,compress=yes");
         }
       }
       onProgress?.call(0.45, 'Обновление Info и XMP');
-      final current = update.touchesMetadata
-          ? (await _readMetadataFull(workingSource, null, cancel)).metadata
-          : const <String, String>{};
+      final full = update.touchesMetadata
+          ? await _readMetadataFull(workingSource, null, cancel)
+          : null;
+      final current = full?.metadata ?? const <String, String>{};
+      final existingXmp = full?.xmp;
       final merged = <String, String>{};
       if (update.touchesMetadata) {
         if (!update.stripAll) merged.addAll(current);
@@ -1314,9 +1720,20 @@ doc.save(${jsonEncode(_jsPath(target))}, "garbage=deduplicate,compress=yes");
           stripFields[_infoFieldKeys[entry.key]!] = entry.value;
         }
       }
-      final xmpAscii = update.touchesMetadata && merged.isNotEmpty
-          ? _toAsciiXml(_buildMetadataXmp(merged))
-          : null;
+      String? xmpAscii;
+      if (update.touchesMetadata) {
+        String? xmpOut;
+        if (update.stripAll) {
+          if (merged.isNotEmpty) xmpOut = _buildMetadataXmp(merged);
+        } else if (existingXmp != null && existingXmp.trim().isNotEmpty) {
+          // Сохраняем существующий XMP (неизвестные свойства, pdfaid:* PDF/A)
+          // и вливаем в него актуальные поля Info.
+          xmpOut = _mergeXmpXml(existingXmp, merged);
+        } else if (merged.isNotEmpty) {
+          xmpOut = _buildMetadataXmp(merged);
+        }
+        if (xmpOut != null) xmpAscii = _toAsciiXml(xmpOut);
+      }
       final script = StringBuffer()
         ..writeln(
           'var doc = new PDFDocument(${jsonEncode(_jsPath(workingSource))});',
@@ -2487,30 +2904,66 @@ doc.save(${jsonEncode(_jsPath(out))}, "garbage=deduplicate,compress=yes");
     }
   }
 
-  Future<void> _ensureFontsEmbedded(
-    File file,
+  Future<List<String>> _findNonEmbeddedFonts(
+    File file, {
+    String? password,
     CancellationToken? cancel,
-  ) async {
+  }) async {
     final res = await _run(
       _mutool,
-      <String>['info', file.path],
+      <String>[
+        'info',
+        if (password != null && password.isNotEmpty) ...<String>[
+          '-p',
+          password,
+        ],
+        file.path,
+      ],
       cancel: cancel,
       timeoutOverride: const Duration(seconds: 60),
     );
     final fontPattern = RegExp(
       r'\b(?:Type1|TrueType|Type0|CIDFont|Type1C|Type3)\b[^\r\n"]*"([^"]+)"',
     );
+    final seen = <String>{};
+    final result = <String>[];
     for (final match in fontPattern.allMatches(res.stdout)) {
       final name = match.group(1)?.trim() ?? '';
-      if (name.isNotEmpty && !name.contains('+')) {
-        throw EngineException(
-          'PDF/A: шрифт «$name» не встроен в документ — экспорт PDF/A требует '
-          'внедрённых шрифтов (пересоберите PDF из исходного документа).',
-        );
+      if (name.isNotEmpty && !name.contains('+') && seen.add(name)) {
+        result.add(name);
       }
+    }
+    return result;
+  }
+
+  @override
+  Future<List<String>> nonEmbeddedFonts(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    await _requireFile(source, 'PDF-файл');
+    cancel?.throwIfCancelled();
+    return _findNonEmbeddedFonts(source, password: password, cancel: cancel);
+  }
+
+  Future<void> _ensureFontsEmbedded(
+    File file,
+    CancellationToken? cancel,
+  ) async {
+    final nonEmbedded = await _findNonEmbeddedFonts(file, cancel: cancel);
+    if (nonEmbedded.isNotEmpty) {
+      throw EngineException(
+        'PDF/A: шрифт «${nonEmbedded.first}» не встроен в документ — экспорт '
+        'PDF/A требует внедрённых шрифтов (пересоберите PDF из исходного '
+        'документа).',
+      );
     }
   }
 
+  /// Читает поля AcroForm. Для radio-групп список допустимых значений
+  /// (`options`) собирается из on-state имён в `/AP /N` всех виджетов группы
+  /// (MuPDF `getOptions()` для radio обычно пуст).
   @override
   Future<List<PdfFormField>> formFields(
     File source, {
@@ -2530,6 +2983,24 @@ doc.save(${jsonEncode(_jsPath(out))}, "garbage=deduplicate,compress=yes");
           '''
 var doc = new PDFDocument(${jsonEncode(_jsPath(workingSource))});
 var out = [];
+function widgetOptions(w) {
+  var opts = w.getOptions();
+  if (opts && opts.length > 0) return opts;
+  if (w.getFieldType() === "radiobutton") {
+    var o = w.getObject();
+    var ap = o ? o.get("AP") : null;
+    if (ap && ap.resolve) ap = ap.resolve();
+    var n = ap ? ap.get("N") : null;
+    if (n && n.forEach) {
+      var arr = [];
+      n.forEach(function(v, k) {
+        if (k && k !== "Off" && arr.indexOf(k) < 0) arr.push(k);
+      });
+      if (arr.length > 0) return arr;
+    }
+  }
+  return [];
+}
 for (var i = 0; i < doc.countPages(); i++) {
   var page = doc.loadPage(i);
   var ws = page.getWidgets();
@@ -2542,7 +3013,7 @@ for (var i = 0; i < doc.countPages(); i++) {
       value: w.getValue(),
       rect: w.getRect(),
       readonly: w.isReadOnly(),
-      options: w.getOptions(),
+      options: widgetOptions(w),
       flags: w.getFieldFlags()
     });
   }
@@ -2557,7 +3028,7 @@ print(JSON.stringify(out));
       );
       final decoded = jsonDecode(stdout.trim());
       if (decoded is! List) return const <PdfFormField>[];
-      final fields = <String, PdfFormField>{};
+      final grouped = <String, List<PdfFormField>>{};
       for (final raw in decoded) {
         if (raw is! Map) continue;
         final name = (raw['name'] ?? '').toString();
@@ -2590,28 +3061,66 @@ print(JSON.stringify(out));
         final options = optionsRaw is List
             ? optionsRaw.map((e) => '$e').toList(growable: false)
             : const <String>[];
-        fields.putIfAbsent(
-          name,
-          () => PdfFormField(
-            name: name,
-            type: type,
-            value: raw['value']?.toString(),
-            pageIndex: (raw['page'] as num?)?.toInt(),
-            rect: rect,
-            options: options,
-            readOnly: raw['readonly'] == true,
+        grouped
+            .putIfAbsent(name, () => <PdfFormField>[])
+            .add(
+              PdfFormField(
+                name: name,
+                type: type,
+                value: raw['value']?.toString(),
+                pageIndex: (raw['page'] as num?)?.toInt(),
+                rect: rect,
+                options: options,
+                readOnly: raw['readonly'] == true,
+              ),
+            );
+      }
+      final fields = <PdfFormField>[];
+      for (final entry in grouped.entries) {
+        final items = entry.value;
+        final first = items.first;
+        if (items.length == 1) {
+          fields.add(first);
+          continue;
+        }
+        final mergedOptions = <String>[];
+        for (final item in items) {
+          for (final option in item.options) {
+            if (!mergedOptions.contains(option)) mergedOptions.add(option);
+          }
+        }
+        var value = first.value;
+        if (value == null || value.isEmpty || value == 'Off') {
+          for (final item in items) {
+            final candidate = item.value;
+            if (candidate != null &&
+                candidate.isNotEmpty &&
+                candidate != 'Off') {
+              value = candidate;
+              break;
+            }
+          }
+        }
+        fields.add(
+          PdfFormField(
+            name: first.name,
+            type: first.type,
+            value: value,
+            pageIndex: first.pageIndex,
+            rect: first.rect,
+            options: List<String>.unmodifiable(mergedOptions),
+            readOnly: items.any((item) => item.readOnly),
           ),
         );
       }
-      final list = fields.values.toList()
-        ..sort((a, b) {
-          final byPage = (a.pageIndex ?? 0).compareTo(b.pageIndex ?? 0);
-          if (byPage != 0) return byPage;
-          final ay = a.rect?.isEmpty ?? true ? 0.0 : a.rect![1];
-          final by = b.rect?.isEmpty ?? true ? 0.0 : b.rect![1];
-          return ay.compareTo(by);
-        });
-      return list;
+      fields.sort((a, b) {
+        final byPage = (a.pageIndex ?? 0).compareTo(b.pageIndex ?? 0);
+        if (byPage != 0) return byPage;
+        final ay = a.rect?.isEmpty ?? true ? 0.0 : a.rect![1];
+        final by = b.rect?.isEmpty ?? true ? 0.0 : b.rect![1];
+        return ay.compareTo(by);
+      });
+      return fields;
     } finally {
       await _deleteDirQuietly(work);
     }
@@ -2619,6 +3128,50 @@ print(JSON.stringify(out));
 
   @override
   Future<File> fillForm(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    final result = await _fillFormInternal(
+      source,
+      target,
+      values,
+      flatten: flatten,
+      password: password,
+      cancel: cancel,
+    );
+    return result.file;
+  }
+
+  @override
+  Future<PdfFormFillResult> fillFormWithReport(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  }) => _fillFormInternal(
+    source,
+    target,
+    values,
+    flatten: flatten,
+    password: password,
+    cancel: cancel,
+  );
+
+  /// Заполняет AcroForm и возвращает отчёт по полям.
+  ///
+  /// Radio-группы: в MuPDF JS у `Widget` нет корректного setValue для
+  /// `/FT /Btn` (setTextValue/setChoiceValue/toggle переписывают `/V` строкой
+  /// и ломают внешний вид), поэтому выбор выполняется через низкоуровневые
+  /// объекты виджета: on-state берётся из `/AP /N`, выставляются `/AS` у
+  /// виджетов и `/V` (имя) у поля; при недопустимом значении поле попадает
+  /// в unfilledFields/radioFields и не считается заполненным.
+  Future<PdfFormFillResult> _fillFormInternal(
     File source,
     File target,
     Map<String, String> values, {
@@ -2641,52 +3194,157 @@ print(JSON.stringify(out));
           '''
 var doc = new PDFDocument(${jsonEncode(_jsPath(workingSource))});
 var values = $valuesJson;
-var skippedReadonly = [];
-var skippedRadio = [];
+var filled = [];
+var unfilled = [];
+var reasons = {};
+var radioUnfilled = [];
+function markFilled(name) {
+  if (filled.indexOf(name) < 0) filled.push(name);
+}
+function markUnfilled(name, reason) {
+  if (filled.indexOf(name) >= 0) return;
+  if (unfilled.indexOf(name) < 0) unfilled.push(name);
+  reasons[name] = reason;
+}
+function trimStr(s) {
+  var start = 0;
+  var end = s.length;
+  while (start < end && s.charCodeAt(start) <= 32) start++;
+  while (end > start && s.charCodeAt(end - 1) <= 32) end--;
+  return s.substring(start, end);
+}
+var groups = {};
+var requested = [];
+for (var k in values) {
+  if (!Object.prototype.hasOwnProperty.call(values, k)) continue;
+  requested.push(k);
+  groups[k] = { type: null, widgets: [] };
+}
 for (var i = 0; i < doc.countPages(); i++) {
-  var page = doc.loadPage(i);
-  var ws = page.getWidgets();
+  var ws = doc.loadPage(i).getWidgets();
   for (var j = 0; j < ws.length; j++) {
     var w = ws[j];
     var name = w.getName();
-    if (!Object.prototype.hasOwnProperty.call(values, name)) continue;
-    if (w.isReadOnly()) { if (skippedReadonly.indexOf(name) < 0) skippedReadonly.push(name); continue; }
-    var val = String(values[name]);
-    var t = w.getFieldType();
-    if (t === "text") {
-      w.setTextValue(val);
-    } else if (t === "checkbox") {
-      var low = val.toLowerCase();
-      var want = (low === "true" || low === "1" || low === "on" || low === "yes" || low === "да" || low === "/yes" || low === "x");
+    if (!groups[name]) continue;
+    groups[name].widgets.push(w);
+    if (groups[name].type === null) groups[name].type = w.getFieldType();
+  }
+}
+function radioOnStates(w) {
+  var res = [];
+  var o = w.getObject();
+  if (!o) return res;
+  var ap = o.get("AP");
+  if (ap && ap.resolve) ap = ap.resolve();
+  var n = ap ? ap.get("N") : null;
+  if (n && n.forEach) {
+    n.forEach(function(v, k) {
+      if (k && k !== "Off" && res.indexOf(k) < 0) res.push(k);
+    });
+  }
+  return res;
+}
+for (var r = 0; r < requested.length; r++) {
+  var name = requested[r];
+  var g = groups[name];
+  if (!g || g.widgets.length === 0) { markUnfilled(name, "missing"); continue; }
+  var readonly = false;
+  for (var wi = 0; wi < g.widgets.length; wi++) {
+    if (g.widgets[wi].isReadOnly()) readonly = true;
+  }
+  if (readonly) { markUnfilled(name, "readonly"); continue; }
+  var t = g.type;
+  var val = String(values[name]);
+  if (t === "text") {
+    for (var wi = 0; wi < g.widgets.length; wi++) g.widgets[wi].setTextValue(val);
+    markFilled(name);
+  } else if (t === "checkbox") {
+    var low = val.toLowerCase();
+    var want = (low === "true" || low === "1" || low === "on" || low === "yes" || low === "да" || low === "/yes" || low === "x");
+    for (var wi = 0; wi < g.widgets.length; wi++) {
+      var w = g.widgets[wi];
       var cur = w.getValue();
       var on = !(cur === "Off" || cur === "/Off" || cur === "No" || cur === "" || cur === null || cur === undefined);
       if (on !== want) w.toggle();
-    } else if (t === "combobox" || t === "listbox") {
-      if (val !== "") w.setChoiceValue(val);
-    } else if (t === "radiobutton") {
-      if (skippedRadio.indexOf(name) < 0) skippedRadio.push(name);
     }
+    markFilled(name);
+  } else if (t === "combobox" || t === "listbox") {
+    if (val !== "") {
+      for (var wi = 0; wi < g.widgets.length; wi++) g.widgets[wi].setChoiceValue(val);
+      markFilled(name);
+    } else {
+      markUnfilled(name, "empty");
+    }
+  } else if (t === "radiobutton") {
+    var desired = trimStr(val);
+    if (desired.charAt(0) === "/") desired = desired.substring(1);
+    var desiredLower = desired.toLowerCase();
+    var chosen = null;
+    var chosenState = null;
+    if (desired !== "") {
+      for (var wi = 0; wi < g.widgets.length && chosen === null; wi++) {
+        var states = radioOnStates(g.widgets[wi]);
+        for (var si = 0; si < states.length; si++) {
+          if (states[si].toLowerCase() === desiredLower) {
+            chosen = g.widgets[wi];
+            chosenState = states[si];
+            break;
+          }
+        }
+      }
+    }
+    if (chosen === null) {
+      markUnfilled(name, "radio");
+      if (radioUnfilled.indexOf(name) < 0) radioUnfilled.push(name);
+      continue;
+    }
+    for (var wi = 0; wi < g.widgets.length; wi++) {
+      var w = g.widgets[wi];
+      var o = w.getObject();
+      o.put("AS", doc.newName(w === chosen ? chosenState : "Off"));
+    }
+    var chosenObj = chosen.getObject();
+    var parentObj = chosenObj.get("Parent");
+    if (parentObj && parentObj.resolve) parentObj = parentObj.resolve();
+    if (!parentObj) parentObj = chosenObj;
+    parentObj.put("V", doc.newName(chosenState));
+    markFilled(name);
+  } else if (t === "signature" || t === "pushbutton" || t === "button") {
+    markUnfilled(name, "unsupported");
+  } else {
+    markUnfilled(name, "unsupported");
   }
 }
 doc.save(${jsonEncode(_jsPath(filled))}, "garbage=deduplicate,compress=yes,appearance=all");
-print("READONLY:" + skippedReadonly.join(","));
-print("RADIO:" + skippedRadio.join(","));
+print("RESULT:" + JSON.stringify({filled: filled, unfilled: unfilled, radio: radioUnfilled, reasons: reasons}));
 ''';
       final stdout = await _runJs(work, 'fill_form.js', script, cancel: cancel);
+      Map<String, Object?>? report;
       for (final line in stdout.split(RegExp(r'\r?\n'))) {
-        if (line.startsWith('READONLY:') && line.length > 9) {
-          AppLogger.warn(
-            'pdf',
-            'Пропущены read-only поля формы: ${line.substring(9)}',
-          );
-        }
-        if (line.startsWith('RADIO:') && line.length > 6) {
-          AppLogger.warn(
-            'pdf',
-            'Radio-группы формы не заполняются автоматически: ${line.substring(6)}',
-          );
+        if (!line.startsWith('RESULT:')) continue;
+        final decoded = jsonDecode(line.substring('RESULT:'.length));
+        if (decoded is Map) {
+          report = <String, Object?>{
+            for (final entry in decoded.entries) '${entry.key}': entry.value,
+          };
         }
       }
+      if (report == null) {
+        throw const EngineException(
+          'Не удалось получить отчёт о заполнении полей PDF-формы.',
+        );
+      }
+      List<String> toStringList(Object? raw) {
+        if (raw is! List) return const <String>[];
+        return raw
+            .map((item) => '$item'.trim())
+            .where((item) => item.isNotEmpty)
+            .toList(growable: false);
+      }
+
+      final filledFields = toStringList(report['filled']);
+      final unfilledFields = toStringList(report['unfilled']);
+      final radioFields = toStringList(report['radio']);
       if (!await filled.exists() || await filled.length() == 0) {
         throw const EngineException('Не удалось заполнить PDF-форму.');
       }
@@ -2706,7 +3364,12 @@ print("RADIO:" + skippedRadio.join(","));
           'Не удалось сохранить заполненную PDF-форму.',
         );
       }
-      return target;
+      return PdfFormFillResult(
+        file: target,
+        filledFields: List<String>.unmodifiable(filledFields),
+        unfilledFields: List<String>.unmodifiable(unfilledFields),
+        radioFields: List<String>.unmodifiable(radioFields),
+      );
     } finally {
       await _deleteDirQuietly(work);
     }

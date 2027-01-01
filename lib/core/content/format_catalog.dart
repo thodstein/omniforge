@@ -78,8 +78,14 @@ const List<FormatFamily> kFormatFamilies = <FormatFamily>[
     id: 'images',
     titleRu: 'Изображения',
     titleEn: 'Images',
-    descriptionRu: 'Растровая и векторная графика: JPG, PNG, WebP, AVIF, HEIC/HEIF, TIFF, BMP, GIF, ICO, JXL, SVG, PSD, TGA, PPM/PGM/PBM.',
-    descriptionEn: 'Raster and vector graphics: JPG, PNG, WebP, AVIF, HEIC/HEIF, TIFF, BMP, GIF, ICO, JXL, SVG, PSD, TGA, PPM/PGM/PBM.',
+    descriptionRu:
+        'Растровая и векторная графика: JPG, PNG, WebP, AVIF, HEIC/HEIF, TIFF, BMP, GIF, ICO, JXL, SVG, PSD, '
+        'XCF, RAW (CR2/CR3/NEF/ARW/DNG/ORF/RW2), TGA, PPM/PGM/PBM. На Windows доступны AVIF/JXL/TIFF/ICO/SVG/PSD/RAW, '
+        'на Android — JPG/PNG/WebP на запись (декодирование зависит от устройства).',
+    descriptionEn:
+        'Raster and vector graphics: JPG, PNG, WebP, AVIF, HEIC/HEIF, TIFF, BMP, GIF, ICO, JXL, SVG, PSD, '
+        'XCF, RAW (CR2/CR3/NEF/ARW/DNG/ORF/RW2), TGA, PPM/PGM/PBM. On Windows AVIF/JXL/TIFF/ICO/SVG/PSD/RAW are '
+        'available; on Android JPG/PNG/WebP can be encoded (decoding depends on the device).',
     inputs: <String>[
       'jpg',
       'jpeg',
@@ -96,6 +102,15 @@ const List<FormatFamily> kFormatFamilies = <FormatFamily>[
       'jxl',
       'svg',
       'psd',
+      'xcf',
+      'raw',
+      'cr2',
+      'cr3',
+      'nef',
+      'arw',
+      'dng',
+      'orf',
+      'rw2',
       'tga',
       'ppm',
       'pgm',

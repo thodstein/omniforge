@@ -8,7 +8,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
 import '../../core/qr/qr_codec.dart';
-import '../../core/widgets/status_views.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/omni_components.dart';
 import 'utilities_common.dart';
 
 /// Максимальный размер изображения для распознавания QR-кода (50 МБ).
@@ -401,240 +402,199 @@ class _QrToolScreenState extends State<QrToolScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.tr('utilities.qr.title'))),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 940;
-            final horizontal = constraints.maxWidth < 600 ? 12.0 : 20.0;
-            final header = Column(
+    return buildUtilitiesPage(
+      context: context,
+      title: l10n.tr('utilities.qr.title'),
+      subtitle: l10n.tr('utilities.qr.subtitle'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 940;
+          final generateCard = _buildGenerateCard(l10n);
+          final decodeCard = _buildDecodeCard(l10n);
+          if (wide) {
+            return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  l10n.tr('utilities.qr.title'),
-                  style: theme.textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  l10n.tr('utilities.qr.subtitle'),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                Expanded(child: generateCard),
+                const SizedBox(width: OmniSpace.lg),
+                Expanded(child: decodeCard),
               ],
             );
-            final generateCard = _buildGenerateCard(l10n);
-            final decodeCard = _buildDecodeCard(l10n);
-            final content = wide
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(child: generateCard),
-                      const SizedBox(width: 16),
-                      Expanded(child: decodeCard),
-                    ],
-                  )
-                : Column(
-                    children: <Widget>[
-                      generateCard,
-                      const SizedBox(height: 12),
-                      decodeCard,
-                    ],
-                  );
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1100),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      header,
-                      const SizedBox(height: 16),
-                      content,
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              generateCard,
+              const SizedBox(height: OmniSpace.md),
+              decodeCard,
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _buildGenerateCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SectionHeader(
-              icon: Icons.qr_code_2,
-              title: l10n.tr('utilities.qr.generate.title'),
-              subtitle: l10n.tr('utilities.qr.generate.subtitle'),
+    final scheme = theme.colorScheme;
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SectionTitle(
+            icon: Icons.qr_code_2,
+            title: l10n.tr('utilities.qr.generate.title'),
+            subtitle: l10n.tr('utilities.qr.generate.subtitle'),
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          TextField(
+            key: const ValueKey<String>('qr-payload-field'),
+            controller: _payloadController,
+            enabled: !_encoding,
+            maxLines: 4,
+            minLines: 2,
+            keyboardType: TextInputType.multiline,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.qr.payloadLabel'),
+              hintText: l10n.tr('utilities.qr.payloadHint'),
+              alignLabelWithHint: true,
             ),
-            const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey<String>('qr-payload-field'),
-              controller: _payloadController,
-              enabled: !_encoding,
-              maxLines: 4,
-              minLines: 2,
-              keyboardType: TextInputType.multiline,
-              decoration: InputDecoration(
-                labelText: l10n.tr('utilities.qr.payloadLabel'),
-                hintText: l10n.tr('utilities.qr.payloadHint'),
-                border: const OutlineInputBorder(),
-                alignLabelWithHint: true,
+            onChanged: (_) => _invalidatePreview(),
+          ),
+          const SizedBox(height: OmniSpace.md),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              UtilitiesActionButton(
+                key: const ValueKey<String>('qr-paste-button'),
+                icon: Icons.content_paste_outlined,
+                label: l10n.tr('utilities.paste'),
+                onPressed: _encoding ? null : _pastePayload,
               ),
-              onChanged: (_) => _invalidatePreview(),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.md),
+          Text(
+            l10n.tr('utilities.qr.scaleLabel'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              for (final scale in _qrScales)
+                ChoiceChip(
+                  key: ValueKey<String>('qr-scale-$scale'),
+                  label: Text(
+                    l10n.tr(
+                      'utilities.qr.scaleOption',
+                      params: <String, String>{'scale': '$scale'},
+                    ),
+                  ),
+                  selected: _scale == scale,
+                  showCheckmark: false,
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 8,
+                  ),
+                  onSelected: _encoding ? null : (_) => _selectScale(scale),
+                ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          UtilitiesActionButton(
+            key: const ValueKey<String>('qr-generate-button'),
+            tone: UtilitiesActionTone.filled,
+            icon: Icons.qr_code_2,
+            label: l10n.tr('utilities.qr.generateButton'),
+            onPressed: _encoding ? null : _generate,
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          if (_encoding) ...<Widget>[
+            const LinearProgressIndicator(
+              key: ValueKey<String>('qr-generate-progress'),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: OmniSpace.sm),
+            Text(
+              l10n.tr('utilities.qr.generating'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ] else if (_generateError != null) ...<Widget>[
+            UtilitiesErrorBox(
+              key: const ValueKey<String>('qr-generate-error'),
+              message: _generateError!,
+            ),
+          ] else if (_pngBytes == null) ...<Widget>[
+            EmptyHint(
+              key: const ValueKey<String>('qr-generate-empty'),
+              icon: Icons.qr_code_2,
+              title: l10n.tr('utilities.qr.generateEmpty'),
+            ),
+          ] else ...<Widget>[
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(OmniSpace.md),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+                  border: Border.all(color: scheme.outline),
+                ),
+                child: SizedBox(
+                  width: 240,
+                  height: 240,
+                  child: Image.memory(
+                    _pngBytes!,
+                    key: const ValueKey<String>('qr-preview-image'),
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.none,
+                    semanticLabel: l10n.tr('utilities.qr.previewSemantics'),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: OmniSpace.md),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: OmniSpace.md,
+              runSpacing: OmniSpace.sm,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('qr-paste-button'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 48),
+                UtilitiesActionButton(
+                  key: const ValueKey<String>('qr-save-button'),
+                  tone: UtilitiesActionTone.filledTonal,
+                  icon: Icons.save_alt_outlined,
+                  label: l10n.tr(
+                    _saving ? 'utilities.qr.saving' : 'utilities.qr.save',
                   ),
-                  onPressed: _encoding ? null : _pastePayload,
-                  icon: const Icon(Icons.content_paste_outlined),
-                  label: Text(l10n.tr('utilities.paste')),
+                  onPressed: _saving ? null : _savePng,
                 ),
               ],
             ),
-            const SizedBox(height: 14),
-            Text(
-              l10n.tr('utilities.qr.scaleLabel'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                for (final scale in _qrScales)
-                  ChoiceChip(
-                    key: ValueKey<String>('qr-scale-$scale'),
-                    label: Text(
-                      l10n.tr(
-                        'utilities.qr.scaleOption',
-                        params: <String, String>{'scale': '$scale'},
-                      ),
-                    ),
-                    selected: _scale == scale,
-                    showCheckmark: false,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 8,
-                    ),
-                    onSelected: _encoding ? null : (_) => _selectScale(scale),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              key: const ValueKey<String>('qr-generate-button'),
-              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: _encoding ? null : _generate,
-              icon: const Icon(Icons.qr_code_2),
-              label: Text(l10n.tr('utilities.qr.generateButton')),
-            ),
-            const SizedBox(height: 16),
-            if (_encoding) ...<Widget>[
-              const LinearProgressIndicator(
-                key: ValueKey<String>('qr-generate-progress'),
+            if (_saveError != null) ...<Widget>[
+              const SizedBox(height: 10),
+              UtilitiesErrorBox(
+                key: const ValueKey<String>('qr-save-error'),
+                message: _saveError!,
               ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.tr('utilities.qr.generating'),
+            ],
+            if (_savedPath != null) ...<Widget>[
+              const SizedBox(height: 10),
+              SelectableText(
+                l10n.tr(
+                  'utilities.qr.savedPath',
+                  params: <String, String>{'path': _savedPath!},
+                ),
+                key: const ValueKey<String>('qr-saved-path'),
                 style: theme.textTheme.bodySmall,
               ),
-            ] else if (_generateError != null) ...<Widget>[
-              UtilitiesErrorBox(
-                key: const ValueKey<String>('qr-generate-error'),
-                message: _generateError!,
-              ),
-            ] else if (_pngBytes == null) ...<Widget>[
-              UtilitiesPlaceholder(
-                key: const ValueKey<String>('qr-generate-empty'),
-                icon: Icons.qr_code_2,
-                message: l10n.tr('utilities.qr.generateEmpty'),
-              ),
-            ] else ...<Widget>[
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.colorScheme.outlineVariant),
-                  ),
-                  child: SizedBox(
-                    width: 240,
-                    height: 240,
-                    child: Image.memory(
-                      _pngBytes!,
-                      key: const ValueKey<String>('qr-preview-image'),
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.none,
-                      semanticLabel: l10n.tr('utilities.qr.previewSemantics'),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  FilledButton.tonalIcon(
-                    key: const ValueKey<String>('qr-save-button'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    onPressed: _saving ? null : _savePng,
-                    icon: const Icon(Icons.save_alt_outlined),
-                    label: Text(
-                      l10n.tr(
-                        _saving ? 'utilities.qr.saving' : 'utilities.qr.save',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (_saveError != null) ...<Widget>[
-                const SizedBox(height: 10),
-                UtilitiesErrorBox(
-                  key: const ValueKey<String>('qr-save-error'),
-                  message: _saveError!,
-                ),
-              ],
-              if (_savedPath != null) ...<Widget>[
-                const SizedBox(height: 10),
-                SelectableText(
-                  l10n.tr(
-                    'utilities.qr.savedPath',
-                    params: <String, String>{'path': _savedPath!},
-                  ),
-                  key: const ValueKey<String>('qr-saved-path'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
             ],
           ],
-        ),
+        ],
       ),
     );
   }
@@ -642,122 +602,116 @@ class _QrToolScreenState extends State<QrToolScreen> {
   Widget _buildDecodeCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
     final failureKey = _decodeFailure?.widgetKey;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SectionHeader(
-              icon: Icons.qr_code_scanner,
-              title: l10n.tr('utilities.qr.decode.title'),
-              subtitle: l10n.tr('utilities.qr.decode.subtitle'),
-            ),
-            const SizedBox(height: 16),
-            if (_imagePath == null)
-              Text(
-                l10n.tr('utilities.qr.noImage'),
-                key: const ValueKey<String>('qr-decode-no-image'),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              )
-            else
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    SelectableText(
-                      _imagePath!,
-                      key: const ValueKey<String>('qr-image-path'),
-                      style: theme.textTheme.bodySmall,
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SectionTitle(
+            icon: Icons.qr_code_scanner,
+            title: l10n.tr('utilities.qr.decode.title'),
+            subtitle: l10n.tr('utilities.qr.decode.subtitle'),
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          if (_imagePath == null)
+            Text(
+              l10n.tr('utilities.qr.noImage'),
+              key: const ValueKey<String>('qr-decode-no-image'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            )
+          else
+            SurfacePanel(
+              tone: SurfaceTone.subtle,
+              padding: const EdgeInsets.all(OmniSpace.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SelectableText(
+                    _imagePath!,
+                    key: const ValueKey<String>('qr-image-path'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (_imageSize != null) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: OmniSpace.sm,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          l10n.tr('utilities.qr.imageSizeLabel'),
+                          style: theme.textTheme.labelMedium,
+                        ),
+                        Text(
+                          formatByteSize(context, _imageSize!),
+                          key: const ValueKey<String>('qr-image-size'),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
                     ),
-                    if (_imageSize != null) ...<Widget>[
-                      const SizedBox(height: 6),
-                      Row(
-                        children: <Widget>[
-                          Text(
-                            l10n.tr('utilities.qr.imageSizeLabel'),
-                            style: theme.textTheme.labelMedium,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            formatByteSize(context, _imageSize!),
-                            key: const ValueKey<String>('qr-image-size'),
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const ValueKey<String>('qr-decode-pick-button'),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: _decoding ? null : _pickImage,
-              icon: const Icon(Icons.image_search_outlined),
-              label: Text(l10n.tr('utilities.qr.pickImage')),
             ),
-            const SizedBox(height: 16),
-            if (_decoding) ...<Widget>[
-              const LinearProgressIndicator(
-                key: ValueKey<String>('qr-decode-progress'),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.tr('utilities.qr.decoding'),
-                style: theme.textTheme.bodySmall,
-              ),
-            ] else if (_decodeError != null) ...<Widget>[
-              UtilitiesErrorBox(
-                key: ValueKey<String>(failureKey ?? 'qr-decode-error-failed'),
-                message: _decodeError!,
-                onRetry: _imagePath == null ? null : _retryDecode,
-              ),
-            ] else if (_decodedText != null) ...<Widget>[
-              Text(
-                l10n.tr('utilities.qr.decodedTitle'),
-                style: theme.textTheme.titleSmall,
-              ),
-              const SizedBox(height: 8),
-              Container(
+          const SizedBox(height: OmniSpace.md),
+          UtilitiesActionButton(
+            key: const ValueKey<String>('qr-decode-pick-button'),
+            icon: Icons.image_search_outlined,
+            label: l10n.tr('utilities.qr.pickImage'),
+            onPressed: _decoding ? null : _pickImage,
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          if (_decoding) ...<Widget>[
+            const LinearProgressIndicator(
+              key: ValueKey<String>('qr-decode-progress'),
+            ),
+            const SizedBox(height: OmniSpace.sm),
+            Text(
+              l10n.tr('utilities.qr.decoding'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ] else if (_decodeError != null) ...<Widget>[
+            UtilitiesErrorBox(
+              key: ValueKey<String>(failureKey ?? 'qr-decode-error-failed'),
+              message: _decodeError!,
+              onRetry: _imagePath == null ? null : _retryDecode,
+            ),
+          ] else if (_decodedText != null) ...<Widget>[
+            Text(
+              l10n.tr('utilities.qr.decodedTitle'),
+              style: theme.textTheme.titleSmall,
+            ),
+            const SizedBox(height: OmniSpace.sm),
+            SurfacePanel(
+              tone: SurfaceTone.subtle,
+              padding: const EdgeInsets.all(OmniSpace.md),
+              child: SizedBox(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
                 child: SelectableText(
                   _decodedText!,
                   key: const ValueKey<String>('qr-decoded-text'),
                   style: theme.textTheme.bodyMedium,
                 ),
               ),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                key: const ValueKey<String>('qr-decode-copy-button'),
-                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-                onPressed: _copyDecoded,
-                icon: const Icon(Icons.copy_outlined),
-                label: Text(l10n.tr('utilities.copy')),
-              ),
-            ] else ...<Widget>[
-              UtilitiesPlaceholder(
-                key: const ValueKey<String>('qr-decode-empty'),
-                icon: Icons.qr_code_scanner,
-                message: l10n.tr('utilities.qr.decodeEmptyHint'),
-              ),
-            ],
+            ),
+            const SizedBox(height: OmniSpace.md),
+            UtilitiesActionButton(
+              key: const ValueKey<String>('qr-decode-copy-button'),
+              tone: UtilitiesActionTone.filledTonal,
+              icon: Icons.copy_outlined,
+              label: l10n.tr('utilities.copy'),
+              onPressed: _copyDecoded,
+            ),
+          ] else ...<Widget>[
+            EmptyHint(
+              key: const ValueKey<String>('qr-decode-empty'),
+              icon: Icons.qr_code_scanner,
+              title: l10n.tr('utilities.qr.decodeEmptyHint'),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

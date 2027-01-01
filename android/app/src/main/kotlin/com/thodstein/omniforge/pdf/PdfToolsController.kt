@@ -25,6 +25,7 @@ import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.multipdf.Overlay
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentCatalog
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
 import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -71,12 +72,20 @@ import com.tom_roush.pdfbox.text.TextPosition
 import com.tom_roush.pdfbox.util.Version
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Attr
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.w3c.dom.ProcessingInstruction
+import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.StringReader
 import java.util.Base64
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -216,6 +225,25 @@ class PdfToolsController(
                 "producer" to COSName.PRODUCER,
                 "creationDate" to COSName.CREATION_DATE,
                 "modDate" to COSName.MOD_DATE,
+            )
+
+        private const val XMP_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        private const val XMP_DC_NS = "http://purl.org/dc/elements/1.1/"
+        private const val XMP_XMP_NS = "http://ns.adobe.com/xap/1.0/"
+        private const val XMP_PDF_NS = "http://ns.adobe.com/pdf/1.3/"
+        private const val XMP_X_NS = "adobe:ns:meta/"
+        private const val XMP_XML_NS = "http://www.w3.org/XML/1998/namespace"
+
+        private val METADATA_XMP_PROPERTIES =
+            mapOf(
+                "title" to XmpProperty("dc", XMP_DC_NS, "title", XmpValueKind.ALT),
+                "author" to XmpProperty("dc", XMP_DC_NS, "creator", XmpValueKind.SEQ),
+                "subject" to XmpProperty("dc", XMP_DC_NS, "description", XmpValueKind.ALT),
+                "keywords" to XmpProperty("pdf", XMP_PDF_NS, "Keywords", XmpValueKind.TEXT),
+                "creator" to XmpProperty("xmp", XMP_XMP_NS, "CreatorTool", XmpValueKind.TEXT),
+                "producer" to XmpProperty("pdf", XMP_PDF_NS, "Producer", XmpValueKind.TEXT),
+                "creationDate" to XmpProperty("xmp", XMP_XMP_NS, "CreateDate", XmpValueKind.TEXT),
+                "modDate" to XmpProperty("xmp", XMP_XMP_NS, "ModifyDate", XmpValueKind.TEXT),
             )
     }
 
@@ -1117,7 +1145,6 @@ class PdfToolsController(
                 }
             }
             checkCancelFlag(cancel)
-            clearMetadata(doc, removeAttachments = true, removeJavaScript = false)
             saveDocument(doc, target)
         } finally {
             doc.close()
@@ -1425,6 +1452,10 @@ class PdfToolsController(
                 saveDocument(source, target)
                 return targetPath
             }
+            // Правка конфиденциальных областей намеренно выполняется растровой
+            // перерисовкой страниц с плашками (200 DPI, JPEG): это физически удаляет
+            // скрытый текст и объекты под плашками. Страницы без областей переносятся
+            // как есть; метаданные и вложения очищаются, чтобы не перенести секреты.
             val out = PDDocument()
             try {
                 for (pageIndex in 0 until pageCount) {
@@ -1697,10 +1728,12 @@ class PdfToolsController(
                 info = doc.documentInformation
             }
             if (touchesMetadata) {
+                val normalizedFields = linkedMapOf<String, String>()
                 val infoDict = info.cosObject
                 for ((name, rawValue) in fields) {
                     val cosKey = METADATA_COS_KEYS.getValue(name)
                     val value = rawValue.trim()
+                    normalizedFields[name] = value
                     if (value.isEmpty()) {
                         infoDict.removeItem(cosKey)
                     } else {
@@ -1712,16 +1745,11 @@ class PdfToolsController(
                 } else {
                     doc.document.trailer.removeItem(COSName.INFO)
                 }
-                val merged = readMetadataMap(doc)
-                val catalog = doc.documentCatalog
-                if (merged.isEmpty()) {
-                    catalog.setMetadata(null)
-                    catalog.cosObject.removeItem(COSName.METADATA)
+                if (stripAll) {
+                    // Метаданные очищены, поэтому XMP собирается заново из итоговых Info-полей.
+                    writeMetadataFromInfo(doc)
                 } else {
-                    val metadata = PDMetadata(doc)
-                    metadata.importXMPMetadata(buildMetadataXmp(merged).toByteArray(Charsets.UTF_8))
-                    catalog.setMetadata(metadata)
-                    catalog.cosObject.setItem(COSName.METADATA, metadata.cosObject)
+                    updateXmpMetadata(doc, normalizedFields)
                 }
             }
             checkCancelFlag(cancel)
@@ -1730,6 +1758,281 @@ class PdfToolsController(
             doc.close()
         }
         return targetPath
+    }
+
+    private fun writeMetadataFromInfo(doc: PDDocument) {
+        val merged = readMetadataMap(doc)
+        if (merged.isEmpty()) {
+            removeCatalogMetadata(doc.documentCatalog)
+        } else {
+            writeCatalogMetadata(doc, buildMetadataXmp(merged).toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun removeCatalogMetadata(catalog: PDDocumentCatalog) {
+        catalog.setMetadata(null)
+        catalog.cosObject.removeItem(COSName.METADATA)
+    }
+
+    private fun writeCatalogMetadata(
+        doc: PDDocument,
+        xmpBytes: ByteArray,
+    ) {
+        val metadata = PDMetadata(doc)
+        metadata.importXMPMetadata(xmpBytes)
+        val catalog = doc.documentCatalog
+        catalog.setMetadata(metadata)
+        catalog.cosObject.setItem(COSName.METADATA, metadata.cosObject)
+    }
+
+    private fun readExistingXmpMetadata(catalog: PDDocumentCatalog): ByteArray? {
+        val metadata = catalog.metadata ?: return null
+        val bytes =
+            try {
+                metadata.exportXMPMetadata().use { it.readBytes() }
+            } catch (error: Exception) {
+                Log.w(TAG, "Не удалось прочитать XMP-метаданные: ${error.message}")
+                return null
+            }
+        return bytes.takeIf { it.isNotEmpty() }
+    }
+
+    private fun updateXmpMetadata(
+        doc: PDDocument,
+        fields: Map<String, String>,
+    ) {
+        val catalog = doc.documentCatalog
+        val existing = readExistingXmpMetadata(catalog)
+        if (existing == null) {
+            writeMetadataFromInfo(doc)
+            return
+        }
+        val document =
+            try {
+                parseXmpDocument(existing)
+            } catch (error: Exception) {
+                Log.w(TAG, "Не удалось разобрать существующие XMP-метаданные: ${error.message}")
+                writeMetadataFromInfo(doc)
+                return
+            }
+        applyXmpFieldUpdates(document, fields)
+        writeCatalogMetadata(doc, serializeXmlDocument(document).toByteArray(Charsets.UTF_8))
+    }
+
+    private fun parseXmpDocument(bytes: ByteArray): Document {
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = true
+        factory.isExpandEntityReferences = false
+        setXmlFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
+        setXmlFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
+        setXmlFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
+        return builder.parse(ByteArrayInputStream(bytes))
+    }
+
+    private fun setXmlFeature(
+        factory: DocumentBuilderFactory,
+        feature: String,
+        value: Boolean,
+    ) {
+        try {
+            factory.setFeature(feature, value)
+        } catch (error: Exception) {
+            Log.d(TAG, "XML-функция $feature недоступна: ${error.message}")
+        }
+    }
+
+    private fun applyXmpFieldUpdates(
+        document: Document,
+        fields: Map<String, String>,
+    ) {
+        val rdf = findOrCreateRdfElement(document)
+        val description = findOrCreateRdfDescription(document, rdf)
+        for ((name, rawValue) in fields) {
+            val property = METADATA_XMP_PROPERTIES[name] ?: continue
+            removeXmpProperty(document, property)
+            val value = rawValue.trim()
+            if (value.isNotEmpty()) {
+                description.appendChild(createXmpPropertyElement(document, property, value))
+            }
+        }
+    }
+
+    private fun findOrCreateRdfElement(document: Document): Element {
+        val existing = document.getElementsByTagNameNS(XMP_RDF_NS, "RDF")
+        if (existing.length > 0) return existing.item(0) as Element
+        val root = document.documentElement
+        val parent: Element
+        if (root == null) {
+            val xmpmeta = document.createElementNS(XMP_X_NS, "x:xmpmeta")
+            xmpmeta.setAttribute("xmlns:x", XMP_X_NS)
+            document.appendChild(xmpmeta)
+            parent = xmpmeta
+        } else {
+            parent = root
+        }
+        val rdf = document.createElementNS(XMP_RDF_NS, "rdf:RDF")
+        ensureNamespaceDeclaration(rdf, "rdf", XMP_RDF_NS)
+        parent.appendChild(rdf)
+        return rdf
+    }
+
+    private fun findOrCreateRdfDescription(
+        document: Document,
+        rdf: Element,
+    ): Element {
+        val existing = document.getElementsByTagNameNS(XMP_RDF_NS, "Description")
+        if (existing.length > 0) return existing.item(0) as Element
+        val description = document.createElementNS(XMP_RDF_NS, "rdf:Description")
+        ensureNamespaceDeclaration(description, "rdf", XMP_RDF_NS)
+        description.setAttributeNS(XMP_RDF_NS, "rdf:about", "")
+        rdf.appendChild(description)
+        return description
+    }
+
+    private fun removeXmpProperty(
+        document: Document,
+        property: XmpProperty,
+    ) {
+        val elements = document.getElementsByTagNameNS(property.namespaceUri, property.localName)
+        val elementsToRemove = ArrayList<Node>(elements.length)
+        for (index in 0 until elements.length) {
+            elements.item(index)?.let { elementsToRemove.add(it) }
+        }
+        for (node in elementsToRemove) {
+            node.parentNode?.removeChild(node)
+        }
+        val descriptions = document.getElementsByTagNameNS(XMP_RDF_NS, "Description")
+        val descriptionElements = ArrayList<Element>(descriptions.length)
+        for (index in 0 until descriptions.length) {
+            (descriptions.item(index) as? Element)?.let { descriptionElements.add(it) }
+        }
+        for (description in descriptionElements) {
+            val attributes = description.attributes
+            val attributesToRemove = ArrayList<Attr>()
+            for (index in 0 until attributes.length) {
+                val attribute = attributes.item(index) as? Attr ?: continue
+                if (attribute.namespaceURI == property.namespaceUri &&
+                    attribute.localName == property.localName
+                ) {
+                    attributesToRemove.add(attribute)
+                }
+            }
+            for (attribute in attributesToRemove) {
+                description.removeAttributeNode(attribute)
+            }
+        }
+    }
+
+    private fun createXmpPropertyElement(
+        document: Document,
+        property: XmpProperty,
+        value: String,
+    ): Element {
+        val element =
+            document.createElementNS(property.namespaceUri, "${property.prefix}:${property.localName}")
+        ensureNamespaceDeclaration(element, property.prefix, property.namespaceUri)
+        when (property.kind) {
+            XmpValueKind.TEXT -> element.appendChild(document.createTextNode(value))
+            XmpValueKind.ALT -> {
+                val alt = createRdfElement(document, "Alt")
+                val li = createRdfElement(document, "li")
+                li.setAttributeNS(XMP_XML_NS, "xml:lang", "x-default")
+                li.appendChild(document.createTextNode(value))
+                alt.appendChild(li)
+                element.appendChild(alt)
+            }
+            XmpValueKind.SEQ -> {
+                val seq = createRdfElement(document, "Seq")
+                val li = createRdfElement(document, "li")
+                li.appendChild(document.createTextNode(value))
+                seq.appendChild(li)
+                element.appendChild(seq)
+            }
+        }
+        return element
+    }
+
+    private fun createRdfElement(
+        document: Document,
+        localName: String,
+    ): Element {
+        val element = document.createElementNS(XMP_RDF_NS, "rdf:$localName")
+        ensureNamespaceDeclaration(element, "rdf", XMP_RDF_NS)
+        return element
+    }
+
+    private fun ensureNamespaceDeclaration(
+        element: Element,
+        prefix: String,
+        namespaceUri: String,
+    ) {
+        var current: Node? = element
+        while (current != null) {
+            if (current.nodeType == Node.ELEMENT_NODE) {
+                val currentElement = current as Element
+                val declared = currentElement.getAttribute("xmlns:$prefix")
+                if (declared == namespaceUri) return
+                if (declared.isNotEmpty()) break
+            }
+            current = current.parentNode
+        }
+        element.setAttribute("xmlns:$prefix", namespaceUri)
+    }
+
+    private fun serializeXmlDocument(document: Document): String {
+        val out = StringBuilder()
+        var child: Node? = document.firstChild
+        while (child != null) {
+            appendXmlNode(out, child)
+            child = child.nextSibling
+        }
+        return out.toString()
+    }
+
+    private fun appendXmlNode(
+        out: StringBuilder,
+        node: Node,
+    ) {
+        when (node.nodeType) {
+            Node.ELEMENT_NODE -> appendXmlElement(out, node as Element)
+            Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> out.append(xmlEscape(node.nodeValue ?: ""))
+            Node.PROCESSING_INSTRUCTION_NODE -> {
+                val instruction = node as ProcessingInstruction
+                out.append("<?").append(instruction.target)
+                val data = instruction.data
+                if (!data.isNullOrEmpty()) out.append(' ').append(data)
+                out.append("?>")
+            }
+            Node.COMMENT_NODE -> out.append("<!--").append(node.nodeValue ?: "").append("-->")
+            else -> Unit
+        }
+    }
+
+    private fun appendXmlElement(
+        out: StringBuilder,
+        element: Element,
+    ) {
+        out.append('<').append(element.tagName)
+        val attributes = element.attributes
+        for (index in 0 until attributes.length) {
+            val attribute = attributes.item(index) as? Attr ?: continue
+            out.append(' ').append(attribute.nodeName).append("=\"")
+            out.append(xmlEscape(attribute.value))
+            out.append('"')
+        }
+        if (!element.hasChildNodes()) {
+            out.append("/>")
+            return
+        }
+        out.append('>')
+        var child: Node? = element.firstChild
+        while (child != null) {
+            appendXmlNode(out, child)
+            child = child.nextSibling
+        }
+        out.append("</").append(element.tagName).append('>')
     }
 
     private fun removeAttachmentsOnly(doc: PDDocument) {
@@ -1834,18 +2137,11 @@ class PdfToolsController(
         val targetPath = args.str("target")
         val target = File(targetPath)
         ensureTargetNotSource(target, sourceFile)
-        val password = args.password()
         checkCancelFlag(cancel)
-        val doc = loadDocument(sourceFile, password)
-        try {
-            // PDFBox не выполняет линеаризацию (Fast Web View): сохраняем чистую копию.
-            doc.setAllSecurityToBeRemoved(true)
-            checkCancelFlag(cancel)
-            saveDocument(doc, target)
-        } finally {
-            doc.close()
-        }
-        return targetPath
+        throw UnsupportedPdfFeatureException(
+            "Линеаризация PDF (Fast Web View) не поддерживается на Android: " +
+                "PDFBox не выполняет линеаризацию. Используйте Windows-версию или qpdf.",
+        )
     }
 
     private fun repair(
@@ -2250,6 +2546,7 @@ class PdfToolsController(
             for (field in form.fieldTree) {
                 if (field !is PDNonTerminalField) fields.add(field)
             }
+            val radioFailures = mutableListOf<String>()
             for ((name, value) in values) {
                 checkCancelFlag(cancel)
                 val matched = matchFields(form, fields, name)
@@ -2263,8 +2560,15 @@ class PdfToolsController(
                         Log.w(TAG, "Поле формы «${field.fullyQualifiedName}» только для чтения — пропущено")
                         continue
                     }
-                    applyFieldValue(field, value, unicodeFontName)
+                    val failure = applyFieldValue(field, value, unicodeFontName)
+                    if (failure != null) radioFailures.add(failure)
                 }
+            }
+            if (radioFailures.isNotEmpty()) {
+                throw PdfEngineException(
+                    "Не удалось применить значения радиопереключателей PDF: " +
+                        radioFailures.joinToString("; "),
+                )
             }
             if (flatten) {
                 checkCancelFlag(cancel)
@@ -2309,7 +2613,7 @@ class PdfToolsController(
         field: PDField,
         value: String,
         unicodeFontName: String?,
-    ) {
+    ): String? {
         when (field) {
             is PDTextField -> {
                 if (unicodeFontName != null && needsUnicodeFont(value)) {
@@ -2352,13 +2656,7 @@ class PdfToolsController(
                     )
                 }
             }
-            is PDRadioButton -> {
-                try {
-                    field.setValue(value)
-                } catch (error: Exception) {
-                    Log.w(TAG, "Переключатель «${field.fullyQualifiedName}» не заполнен: ${error.message}")
-                }
-            }
+            is PDRadioButton -> return applyRadioValue(field, value)
             is PDChoice -> {
                 if (value.isNotEmpty()) {
                     try {
@@ -2377,6 +2675,98 @@ class PdfToolsController(
             }
             else -> Log.w(TAG, "Неподдерживаемый тип поля формы: ${field.javaClass.simpleName}")
         }
+        return null
+    }
+
+    private fun applyRadioValue(
+        field: PDRadioButton,
+        rawValue: String,
+    ): String? {
+        val fieldName = field.fullyQualifiedName?.takeIf { it.isNotBlank() } ?: field.partialName ?: "?"
+        val requested = rawValue.trim()
+        val exportValues = field.exportValues.orEmpty().filter { it.isNotBlank() }
+        val onValues = field.onValues.filter { it.isNotBlank() && !it.equals("Off", ignoreCase = true) }
+        val available = (if (exportValues.isNotEmpty()) exportValues else onValues).distinct()
+        val target = resolveRadioTarget(field, requested, exportValues, onValues)
+        if (target == null) {
+            val options =
+                if (available.isEmpty()) {
+                    "доступные значения не заданы"
+                } else {
+                    "доступно: ${available.joinToString(", ")}"
+                }
+            return "поле «$fieldName»: значение «$rawValue» не найдено ($options)"
+        }
+        try {
+            field.setValue(target)
+        } catch (error: Exception) {
+            return "поле «$fieldName»: не удалось установить значение «$rawValue» " +
+                "(${error.message ?: error.javaClass.simpleName})"
+        }
+        if (!isRadioTargetApplied(field, target)) {
+            return "поле «$fieldName»: значение «$rawValue» не применено"
+        }
+        return null
+    }
+
+    private fun resolveRadioTarget(
+        field: PDRadioButton,
+        requested: String,
+        exportValues: List<String>,
+        onValues: List<String>,
+    ): String? {
+        if (requested.isEmpty() || requested.equals("Off", ignoreCase = true)) return "Off"
+        exportValues.firstOrNull { it == requested }?.let { return it }
+        onValues.firstOrNull { it == requested }?.let { return it }
+        val ciExport = exportValues.filter { it.equals(requested, ignoreCase = true) }
+        if (ciExport.size == 1) return ciExport.single()
+        if (ciExport.size > 1) return null
+        val ciOn = onValues.filter { it.equals(requested, ignoreCase = true) }
+        if (ciOn.size == 1) return ciOn.single()
+        if (ciOn.size > 1) return null
+        if (exportValues.isNotEmpty()) {
+            val widgets = field.widgets
+            if (widgets.size == exportValues.size) {
+                val matchedIndexes = ArrayList<Int>()
+                for ((index, widget) in widgets.withIndex()) {
+                    if (widgetAppearanceStates(widget).any { it.equals(requested, ignoreCase = true) }) {
+                        matchedIndexes.add(index)
+                    }
+                }
+                if (matchedIndexes.size == 1) return exportValues[matchedIndexes.single()]
+            }
+        }
+        return null
+    }
+
+    private fun widgetAppearanceStates(widget: PDAnnotationWidget): List<String> =
+        runCatching {
+            widget.appearance
+                ?.normalAppearance
+                ?.subDictionary
+                ?.keys
+                ?.mapNotNull { name -> name.name?.takeIf { it.isNotBlank() && it != "Off" } }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+
+    private fun isRadioTargetApplied(
+        field: PDRadioButton,
+        target: String,
+    ): Boolean {
+        val value = runCatching { field.valueAsString }.getOrNull()?.trim().orEmpty()
+        if (target == "Off") return value == "Off" || value.isEmpty()
+        if (value == target) return true
+        val stored = field.cosObject.getNameAsString(COSName.V)?.trim().orEmpty()
+        if (stored == target) return true
+        val exportValues = field.exportValues.orEmpty()
+        if (exportValues.isNotEmpty() && stored.isNotEmpty()) {
+            val index = exportValues.indexOf(target)
+            if (index >= 0) {
+                val state = field.widgets.getOrNull(index)?.appearanceState?.name
+                if (state == stored && state != "Off") return true
+            }
+        }
+        return false
     }
 
     private fun needsUnicodeFont(value: String): Boolean = value.any { it.code > 0x7E }
@@ -3294,6 +3684,19 @@ private data class RedactionRegion(
     val right: Double,
     val bottom: Double,
     val fillArgb: Int,
+)
+
+private enum class XmpValueKind {
+    TEXT,
+    ALT,
+    SEQ,
+}
+
+private data class XmpProperty(
+    val prefix: String,
+    val namespaceUri: String,
+    val localName: String,
+    val kind: XmpValueKind,
 )
 
 private data class FormFieldEntry(

@@ -69,6 +69,53 @@ class _HugeGeometryPdfEngine extends FakePdfEngine {
   }
 }
 
+class _AndroidLikeFakePdfEngine extends FakePdfEngine
+    implements PdfEngineCapabilities {
+  @override
+  bool get redactionRasterizes => true;
+
+  @override
+  bool get supportsLinearize => false;
+}
+
+class _PartialFormFakePdfEngine extends FakePdfEngine
+    implements PdfFormFillReporter {
+  @override
+  Future<PdfFormFillResult> fillFormWithReport(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    final file = await fillForm(
+      source,
+      target,
+      values,
+      flatten: flatten,
+      password: password,
+      cancel: cancel,
+    );
+    return PdfFormFillResult(
+      file: file,
+      filledFields: const <String>['full_name'],
+      unfilledFields: const <String>['readonly_field', 'missing_field'],
+      radioFields: const <String>['radio_bad'],
+    );
+  }
+}
+
+class _NonEmbeddedFontsFakePdfEngine extends FakePdfEngine
+    implements PdfNonEmbeddedFontsReporter {
+  @override
+  Future<List<String>> nonEmbeddedFonts(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async => const <String>['Times-Roman'];
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final paths = SidecarPaths.locate();
@@ -166,11 +213,11 @@ void main() {
     'pdf.merge и pdf.split: диапазоны, шаг, закладки, белые листы, размер',
     () async {
       final a = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+        'test/fixtures/pdf/test-3page.pdf',
         name: 'a.pdf',
       );
       final b = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/multipage-6.pdf',
+        'test/fixtures/pdf/multipage-6.pdf',
         name: 'b.pdf',
       );
       final originalA = await a.readAsBytes();
@@ -240,7 +287,7 @@ void main() {
       // Разбиение по закладкам.
       final bookmarked = File(p.join(inputDir.path, 'bookmarks.pdf'));
       await copyFixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
+        'test/fixtures/pdf/mushroom-life.pdf',
         name: 'mushroom.pdf',
       );
       final script = File(p.join(sandbox.path, 'bookmarks.js'))
@@ -403,9 +450,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   );
 
   test('pdf.compress: пресет Screen и точный целевой вес', () async {
-    final scan = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/ocr-scanned.pdf',
-    );
+    final scan = await copyFixture('test/fixtures/pdf/ocr-scanned.pdf');
     final originalBytes = await scan.length();
     final screenJob = await runJob('pdf.compress', <String, Object?>{
       'source': scan.path,
@@ -436,9 +481,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.encrypt/pdf.decrypt: AES-256, права и ошибка неверного пароля',
     () async {
-      final source = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final encryptJob = await runJob('pdf.encrypt', <String, Object?>{
         'source': source.path,
         'userPassword': 'user-pass',
@@ -505,7 +548,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
 
   test('pdf.redact: автопоиск PII (ИНН/e-mail) и ручная область', () async {
     final base = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+      'test/fixtures/pdf/test-3page.pdf',
       name: 'base.pdf',
     );
     final overlayFile = File(p.join(sandbox.path, 'pii_overlay.pdf'));
@@ -514,11 +557,19 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
         pageSize: const PdfSize(419.53, 595.28),
         texts: const <PdfOverlayText>[
           PdfOverlayText(
-            text: 'ИНН 7707083893, почта user@example.com',
+            text: 'Договор: ИНН 7707083893, почта user@example.com (копия)',
             x: 36,
             y: 320,
             width: 360,
             height: 20,
+            fontSize: 11,
+          ),
+          PdfOverlayText(
+            text: 'Открытый текст без ПДн',
+            x: 36,
+            y: 270,
+            width: 300,
+            height: 18,
             fontSize: 11,
           ),
         ],
@@ -540,18 +591,24 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     expect(metrics['auto_pii'], isTrue);
     expect(metrics['pii_matches'], 6, reason: '2 совпадения × 3 страницы');
     expect((metrics['pii_counts'] as Map)['inn'], 3);
+    expect(metrics['redaction_rasterized'], isFalse);
+    // Консервативная редакция всей строки: ни одного фрагмента PII, включая
+    // соседние части строки в пропорциональном шрифте, не остаётся.
     for (var page = 0; page < 3; page++) {
       final pageText = await textOf(redacted, page: page);
       expect(pageText, isNot(contains('7707083893')));
+      expect(pageText, isNot(contains('7707')));
+      expect(pageText, isNot(contains('083893')));
       expect(pageText, isNot(contains('user@example.com')));
+      expect(pageText, isNot(contains('example.com')));
+      expect(pageText, isNot(contains('@example')));
+      expect(pageText, contains('Открытый текст без ПДн'));
       expect(pageText, contains('Page ${page + 1}'));
     }
     expect((await engine.info(redacted)).metadata, isEmpty);
 
     // Ручная область: заголовок mushroom-life.pdf.
-    final mushroom = await copyFixture(
-      'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-    );
+    final mushroom = await copyFixture('test/fixtures/pdf/mushroom-life.pdf');
     final structured = await engine.extractStructured(mushroom);
     final title = structured.pages.first.lines.firstWhere(
       (line) => line.text.contains('Lifecycle'),
@@ -585,9 +642,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   }, skip: skipReason);
 
   test('pdf.sanitizeMetadata, pdf.toPdfA и pdf.validatePdfA', () async {
-    final mushroom = await copyFixture(
-      'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-    );
+    final mushroom = await copyFixture('test/fixtures/pdf/mushroom-life.pdf');
     final cleanJob = await runJob('pdf.sanitizeMetadata', <String, Object?>{
       'source': mushroom.path,
       'outputDir': outputDir.path,
@@ -608,6 +663,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     expect(p.basename(pdfa.path), contains('_pdfa_2b'));
     expect(_metrics(pdfaJob)['structural_validation'], isTrue);
     expect(_metrics(pdfaJob)['certified'], isFalse);
+    expect(_metrics(pdfaJob)['structuralOnly'], isTrue);
     final pdfaText = latin1.decode(
       await pdfa.readAsBytes(),
       allowInvalid: true,
@@ -624,12 +680,15 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     expect(reportFile.existsSync(), isTrue);
     final reportText = await reportFile.readAsString();
     expect(reportText, contains('соответствует (структурно)'));
+    expect(reportText, contains('без сертификации ISO 19005'));
+    expect(reportText, contains('не заменяет сертификацию'));
     expect(_metrics(validateGood)['pdfa_valid'], isTrue);
     expect(_metrics(validateGood)['pdf_valid'], isTrue);
+    expect(_metrics(validateGood)['structuralOnly'], isTrue);
+    expect(_metrics(validateGood)['certified'], isFalse);
+    expect(_metrics(validateGood)['warnings'], isNotEmpty);
 
-    final plain = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-    );
+    final plain = await copyFixture('test/fixtures/pdf/test-3page.pdf');
     final validatePlain = await runJob('pdf.validatePdfA', <String, Object?>{
       'source': plain.path,
       'outputDir': outputDir.path,
@@ -652,9 +711,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.pagePlan: редактор страниц (поворот, пустой лист, обрезка, A4)',
     () async {
-      final source = await copyFixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/mushroom-life.pdf');
       final plan = <Map<String, Object?>>[
         encodePdfPagePlanItem(const PdfPagePlanItem.source(2, rotation: 90)),
         encodePdfPagePlanItem(
@@ -707,9 +764,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'водяной знак, нумерация, Бейтс и штамп ЭП (текст и факсимиле)',
     () async {
-      final source = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final watermarkJob = await runJob('pdf.watermark', <String, Object?>{
         'source': source.path,
         'text': 'КОПИЯ',
@@ -850,9 +905,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   );
 
   test('pdf.fillForm: поля, flatten, карточка реквизитов и переопределение значений', () async {
-    final form = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
-    );
+    final form = await copyFixture('test/fixtures/pdf/form-acroform.pdf');
     final card = await cards.saveCard(
       title: 'Договор — физлицо',
       kind: 'person',
@@ -869,12 +922,18 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
       'values': <String, String>{
         'notes': 'Примечание из задания',
         'reference': 'HACK',
+        'color_pick': 'Yes',
       },
       'outputDir': outputDir.path,
     });
     final filled = File(_outputs(job).single);
     expect(_metrics(job)['card_id'], card.id);
     expect(_metrics(job)['flatten'], isFalse);
+    // Read-only поле reference не считается заполненным и попадает в отчёт.
+    expect(_metrics(job)['fields_requested'], 6);
+    expect(_metrics(job)['fields_set'], 5);
+    expect(_metrics(job)['fields_unfilled'], <Object?>['reference']);
+    expect(_metrics(job)['radio_fields'], isEmpty);
     final fields = await engine.formFields(filled);
     expect(
       fields.firstWhere((field) => field.name == 'full_name').value,
@@ -888,7 +947,24 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
       fields.firstWhere((field) => field.name == 'reference').value,
       'LOCKED-123',
     );
+    final planField = fields.firstWhere((field) => field.name == 'color_pick');
+    expect(planField.type, 'radio');
+    expect(planField.value, 'Yes');
+    expect(planField.options, containsAll(<String>['Yes', 'No']));
     expect(await textOf(filled), contains('Пётр Сидоров'));
+
+    final badRadioJob = await runJob('pdf.fillForm', <String, Object?>{
+      'source': form.path,
+      'values': <String, String>{'color_pick': 'Purple', 'unknown': 'x'},
+      'flatten': false,
+      'outputDir': outputDir.path,
+    });
+    expect(_metrics(badRadioJob)['fields_set'], 0);
+    expect(
+      _metrics(badRadioJob)['fields_unfilled'],
+      containsAll(<Object?>['color_pick', 'unknown']),
+    );
+    expect(_metrics(badRadioJob)['radio_fields'], <Object?>['color_pick']);
 
     final flatJob = await runJob('pdf.fillForm', <String, Object?>{
       'source': form.path,
@@ -914,11 +990,11 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
 
   test('pdf.diff: текстовый отчёт и визуальные отличия страниц', () async {
     final a = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+      'test/fixtures/pdf/test-3page.pdf',
       name: 'before.pdf',
     );
     final bSource = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/multipage-6.pdf',
+      'test/fixtures/pdf/multipage-6.pdf',
       name: 'extra.pdf',
     );
     final b = File(p.join(inputDir.path, 'after.pdf'));
@@ -960,15 +1036,13 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.print: N-up, буклет и разделение разворотов',
     () async {
-      final source = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final nupJob = await runJob('pdf.print', <String, Object?>{
         'source': source.path,
         'layout': 'nUp',
         'perSheet': 4,
         'landscape': true,
-        'dpi': 48,
+        'dpi': 72,
         'outputDir': outputDir.path,
       }, timeout: const Duration(minutes: 2));
       final nup = File(_outputs(nupJob).single);
@@ -983,7 +1057,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
       final bookletJob = await runJob('pdf.print', <String, Object?>{
         'source': source.path,
         'layout': 'booklet',
-        'dpi': 48,
+        'dpi': 72,
         'outputDir': outputDir.path,
       }, timeout: const Duration(minutes: 2));
       final booklet = File(_outputs(bookletJob).single);
@@ -1011,6 +1085,23 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
         'layout': 'poster',
       }, expectDone: false);
       expect(bad.status, JobStatus.failed);
+
+      final lowDpi = await runJob('pdf.print', <String, Object?>{
+        'source': source.path,
+        'layout': 'nUp',
+        'dpi': 71,
+      }, expectDone: false);
+      expect(lowDpi.status, JobStatus.failed);
+      expect(lowDpi.error, contains('72…600'));
+
+      // Без явного dpi печатная раскладка использует 200 DPI (печатное качество).
+      final defaultDpiJob = await runJob('pdf.print', <String, Object?>{
+        'source': source.path,
+        'layout': 'nUp',
+        'perSheet': 4,
+        'outputDir': outputDir.path,
+      }, timeout: const Duration(minutes: 2));
+      expect(_metrics(defaultDpiJob)['dpi'], 200);
     },
     skip: skipReason,
     timeout: const Timeout(Duration(minutes: 3)),
@@ -1019,9 +1110,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'QR: генерация листов-разделителей и автоматическое разделение пачек',
     () async {
-      final source = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final sheetsJob = await runJob('pdf.qrSheets', <String, Object?>{
         'payloads': <String>['Договор 42', 'Акт сверки'],
         'title': 'Разделитель сканов',
@@ -1076,9 +1165,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.repair и pdf.linearize: восстановление XRef и fast web view',
     () async {
-      final original = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final original = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final text = latin1.decode(await original.readAsBytes());
       final index = text.lastIndexOf('startxref');
       final digitStart = text.indexOf('\n', index) + 1;
@@ -1168,9 +1255,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.metadata: чтение, изменение Info/XMP, stripAll и вложения',
     () async {
-      final mushroom = await copyFixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final mushroom = await copyFixture('test/fixtures/pdf/mushroom-life.pdf');
       final originalBytes = await mushroom.readAsBytes();
       final readJob = await runJob('pdf.metadata', <String, Object?>{
         'source': mushroom.path,
@@ -1241,7 +1326,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
       expect(emptyMeta.hasXmp, isFalse);
 
       final portfolio = await copyFixture(
-        'donors/Stirling-PDF/frontend/src/editor/core/tests/test-fixtures/viewer-portfolio-sample.pdf',
+        'test/fixtures/pdf/viewer-portfolio-sample.pdf',
         name: 'portfolio.pdf',
       );
       final removeAttJob = await runJob('pdf.metadata', <String, Object?>{
@@ -1273,9 +1358,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   test(
     'pdf.toImages: экспорт страниц в PNG/JPG, диапазоны, grayscale и ошибки',
     () async {
-      final source = await copyFixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final source = await copyFixture('test/fixtures/pdf/test-3page.pdf');
       final originalBytes = await source.readAsBytes();
       final jpgDir = Directory(p.join(outputDir.path, 'jpg'))
         ..createSync(recursive: true);
@@ -1339,9 +1422,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
   );
 
   test('pdf.flatten: объединение формы и удаление аннотаций', () async {
-    final form = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
-    );
+    final form = await copyFixture('test/fixtures/pdf/form-acroform.pdf');
     final filled = File(p.join(inputDir.path, 'filled_form.pdf'));
     await engine.fillForm(form, filled, const <String, String>{
       'full_name': 'Мария Иванова',
@@ -1363,7 +1444,7 @@ doc.save(${jsonEncode(bookmarked.path.replaceAll('\\', '/'))}, "garbage=deduplic
     expect(metrics['pages'], 2);
 
     final base = await copyFixture(
-      'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+      'test/fixtures/pdf/test-3page.pdf',
       name: 'ann_src.pdf',
     );
     final annotated = File(p.join(inputDir.path, 'annotated.pdf'));
@@ -1442,6 +1523,50 @@ doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplica
           fail('Задание $id не завершилось вовремя (${job?.status})');
         }
         await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    Future<Job> runWithEngine(
+      FakePdfEngine engine,
+      String kind,
+      Map<String, Object?> input,
+      String tag, {
+      bool expectDone = true,
+    }) async {
+      final dir = Directory(p.join(fakeSandbox.path, 'custom_$tag'))
+        ..createSync(recursive: true);
+      final db = AppDatabase.memory();
+      final queue = JobQueueService(
+        database: db,
+        tempFileManager: TempFileManager(Directory(p.join(dir.path, 'temp'))),
+        maxConcurrent: 1,
+      );
+      registerPdfJobHandlers(queue, engine);
+      try {
+        final id = await queue.enqueue(
+          JobRequest(
+            kind: kind,
+            input: input,
+            id: 'custom_${tag}_${fakeCounter++}',
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 30));
+        while (true) {
+          final job = await db.jobById(id);
+          if (job != null && JobStatus.finished.contains(job.status)) {
+            if (expectDone) {
+              expect(job.status, JobStatus.done, reason: job.error);
+            }
+            return job;
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('Задание $id не завершилось вовремя (${job?.status})');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      } finally {
+        queue.dispose();
+        await db.close();
       }
     }
 
@@ -1960,5 +2085,132 @@ doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplica
       expect(noop.status, JobStatus.failed);
       expect(noop.error, contains('Не выбрано действие'));
     });
+
+    test(
+      'Android-подобный движок: redaction_rasterized и отказ linearize',
+      () async {
+        final engine = _AndroidLikeFakePdfEngine();
+        final redactSource = File(p.join(fakeInput.path, 'android_redact.pdf'))
+          ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+        final redactDir = Directory(p.join(fakeOutput.path, 'android_redact'))
+          ..createSync(recursive: true);
+        final redactJob = await runWithEngine(
+          engine,
+          'pdf.redact',
+          <String, Object?>{
+            'source': redactSource.path,
+            'autoPii': true,
+            'outputDir': redactDir.path,
+          },
+          'android_redact',
+        );
+        expect(_metrics(redactJob)['redaction_rasterized'], isTrue);
+        expect(_metrics(redactJob)['regions_count'], 2);
+        expect(
+          engine.calls.any((call) => call['operation'] == 'redact'),
+          isTrue,
+        );
+
+        final linearSource = File(p.join(fakeInput.path, 'android_linear.pdf'))
+          ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+        final linearDir = Directory(p.join(fakeOutput.path, 'android_linear'))
+          ..createSync(recursive: true);
+        final linearJob = await runWithEngine(
+          engine,
+          'pdf.linearize',
+          <String, Object?>{
+            'source': linearSource.path,
+            'outputDir': linearDir.path,
+          },
+          'android_linear',
+          expectDone: false,
+        );
+        expect(linearJob.status, JobStatus.failed);
+        expect(linearJob.error, contains('не поддерживается на Android'));
+        expect(
+          engine.calls.where((call) => call['operation'] == 'linearize'),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'fillForm: отчёт о незаполненных полях не считается в fields_set',
+      () async {
+        final engine = _PartialFormFakePdfEngine();
+        final source = File(p.join(fakeInput.path, 'partial_form.pdf'))
+          ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+        final outDir = Directory(p.join(fakeOutput.path, 'partial_form'))
+          ..createSync(recursive: true);
+        final job = await runWithEngine(
+          engine,
+          'pdf.fillForm',
+          <String, Object?>{
+            'source': source.path,
+            'outputDir': outDir.path,
+            'values': <String, String>{
+              'full_name': 'Иван',
+              'readonly_field': 'нельзя',
+              'missing_field': 'нет',
+              'radio_bad': 'Purple',
+            },
+          },
+          'partial_form',
+        );
+        final metrics = _metrics(job);
+        expect(metrics['fields_requested'], 4);
+        expect(metrics['fields_set'], 1);
+        expect(metrics['fields_unfilled'], <Object?>[
+          'readonly_field',
+          'missing_field',
+        ]);
+        expect(metrics['radio_fields'], <Object?>['radio_bad']);
+        final fillCall = engine.calls.lastWhere(
+          (call) => call['operation'] == 'fillForm',
+        );
+        expect((fillCall['values'] as Map).length, 4);
+      },
+    );
+
+    test(
+      'pdf.toPdfA: structuralOnly и передача имён невстроенных шрифтов',
+      () async {
+        final source = File(p.join(fakeInput.path, 'pdfa_source.pdf'))
+          ..writeAsBytesSync(utf8.encode('%PDF-1.7 source'));
+        final okDir = Directory(p.join(fakeOutput.path, 'pdfa_ok'))
+          ..createSync(recursive: true);
+        final okJob = await runWithEngine(
+          FakePdfEngine(),
+          'pdf.toPdfA',
+          <String, Object?>{
+            'source': source.path,
+            'conformance': '2b',
+            'iccPath': 'assets/icc/sRGB2014.icc',
+            'outputDir': okDir.path,
+          },
+          'pdfa_ok',
+        );
+        expect(_metrics(okJob)['structural_validation'], isTrue);
+        expect(_metrics(okJob)['structuralOnly'], isTrue);
+        expect(_metrics(okJob)['certified'], isFalse);
+
+        final badDir = Directory(p.join(fakeOutput.path, 'pdfa_fonts'))
+          ..createSync(recursive: true);
+        final badJob = await runWithEngine(
+          _NonEmbeddedFontsFakePdfEngine(),
+          'pdf.toPdfA',
+          <String, Object?>{
+            'source': source.path,
+            'conformance': '2b',
+            'iccPath': 'assets/icc/sRGB2014.icc',
+            'outputDir': badDir.path,
+          },
+          'pdfa_fonts',
+          expectDone: false,
+        );
+        expect(badJob.status, JobStatus.failed);
+        expect(badJob.error, contains('Times-Roman'));
+      },
+    );
   });
 }

@@ -179,19 +179,96 @@ void main() {
     test(
       'sweepStale удаляет следы прошлых запусков при холодном старте',
       () async {
-        final w1 = await manager.createJob('old-1');
+        final firstRun = TempFileManager(manager.rootDir);
+        final w1 = await firstRun.createJob('old-1');
         await File(p.join(w1.workDir.path, 'a.tmp')).writeAsString('x');
-        final w2 = await manager.createJob('old-2');
+        final w2 = await firstRun.createJob('old-2');
         await File(p.join(w2.rootDir.path, 'stray.bin'))
             .writeAsBytes(<int>[9, 9]);
         expect(await w1.rootDir.exists(), isTrue);
 
-        final removed = await manager.sweepStale();
+        // Новый запуск приложения: активных заданий нет, все каталоги stale.
+        final restarted = TempFileManager(manager.rootDir);
+        final removed = await restarted.sweepStale();
         expect(removed, greaterThanOrEqualTo(2));
         final leftovers = await manager.rootDir.list().toList();
         expect(leftovers, isEmpty);
       },
     );
+
+    test(
+      'sweepStale не удаляет активные задания и защищённые каталоги',
+      () async {
+        final active = await manager.createJob('active-job');
+        await File(p.join(active.workDir.path, 'in-progress.tmp'))
+            .writeAsString('x');
+        final uploads = Directory(
+          p.join(manager.rootDir.path, 'api_uploads', 'upl_1'),
+        )..createSync(recursive: true);
+        await File(p.join(uploads.path, 'file.bin')).writeAsBytes(<int>[1, 2]);
+        final updates = Directory(p.join(manager.rootDir.path, 'updates'))
+          ..createSync(recursive: true);
+        await File(p.join(updates.path, 'omniforge-update.apk'))
+            .writeAsString('apk');
+        final stale = Directory(p.join(manager.rootDir.path, 'stale-job'))
+          ..createSync(recursive: true);
+        await File(p.join(stale.path, 'old.tmp')).writeAsString('old');
+
+        final removed = await manager.sweepStale();
+        expect(removed, 1);
+        expect(await active.rootDir.exists(), isTrue);
+        expect(
+          await File(p.join(active.workDir.path, 'in-progress.tmp')).exists(),
+          isTrue,
+        );
+        expect(await uploads.exists(), isTrue);
+        expect(await File(p.join(uploads.path, 'file.bin')).exists(), isTrue);
+        expect(await updates.exists(), isTrue);
+        expect(
+          await File(p.join(updates.path, 'omniforge-update.apk')).exists(),
+          isTrue,
+        );
+        expect(await stale.exists(), isFalse);
+      },
+    );
+
+    test('sweepStale поддерживает явные protectedNames и activeJobs', () async {
+      final custom = Directory(p.join(manager.rootDir.path, 'custom_keep'))
+        ..createSync(recursive: true);
+      await File(p.join(custom.path, 'keep.txt')).writeAsString('keep');
+      final extra = Directory(p.join(manager.rootDir.path, 'extra_protected'))
+        ..createSync(recursive: true);
+      await File(p.join(extra.path, 'x.txt')).writeAsString('x');
+      final externalActive = Directory(
+        p.join(manager.rootDir.path, 'external-active'),
+      )..createSync(recursive: true);
+      await File(p.join(externalActive.path, 'run.tmp')).writeAsString('run');
+      final stale = Directory(p.join(manager.rootDir.path, 'stale'))
+        ..createSync(recursive: true);
+      await File(p.join(stale.path, 'y.tmp')).writeAsString('y');
+
+      final removed = await manager.sweepStale(
+        activeJobs: const <String>{'external-active'},
+        protectedNames: const <String>{'custom_keep', 'extra_protected'},
+      );
+      expect(removed, 1);
+      expect(await custom.exists(), isTrue);
+      expect(await extra.exists(), isTrue);
+      expect(await externalActive.exists(), isTrue);
+      expect(await stale.exists(), isFalse);
+    });
+
+    test('wipeJob снимает защиту активного задания', () async {
+      final workspace = await manager.createJob('job-release');
+      expect(manager.activeJobIds, contains('job-release'));
+      await manager.wipeJob(workspace);
+      expect(manager.activeJobIds, isNot(contains('job-release')));
+      final manual = Directory(p.join(manager.rootDir.path, 'job-release'))
+        ..createSync(recursive: true);
+      await File(p.join(manual.path, 'stale.tmp')).writeAsString('stale');
+      expect(await manager.sweepStale(), greaterThanOrEqualTo(1));
+      expect(await manual.exists(), isFalse);
+    });
 
     test('createJob с тем же id пересоздаёт каталог (reuse=false) и экранирует опасные символы', () async {
       final first = await manager.createJob('job/../x');

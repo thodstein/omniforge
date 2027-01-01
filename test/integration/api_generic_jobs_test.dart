@@ -568,5 +568,215 @@ void main() {
         await env.dispose();
       }
     });
+
+    test(
+      'allowlist: customModel/customKeys OCR и встроенный граф pipeline.run',
+      () async {
+        final env = await _Env.start();
+        try {
+          final outside = p.join(Directory.current.path, 'pubspec.yaml');
+
+          final badModel = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'ocr.recognize',
+              'input': <String, Object?>{
+                'source': env.path('doc.docx'),
+                'customModel': outside,
+                'customKeys': env.path('doc.docx'),
+              },
+            },
+          );
+          expect(badModel.statusCode, 403, reason: badModel.text);
+          expect(badModel.json['error'], 'path_not_allowed');
+
+          final badKeys = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'ocr.recognize',
+              'input': <String, Object?>{
+                'source': env.path('doc.docx'),
+                'customModel': env.path('doc.docx'),
+                'customKeys': outside,
+              },
+            },
+          );
+          expect(badKeys.statusCode, 403, reason: badKeys.text);
+          expect(badKeys.json['error'], 'path_not_allowed');
+
+          await File(env.path('custom.onnx')).writeAsString('model');
+          await File(env.path('custom.txt')).writeAsString('keys');
+          final okModel = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'ocr.recognize',
+              'input': <String, Object?>{
+                'source': env.path('doc.docx'),
+                'customModel': env.path('custom.onnx'),
+                'customKeys': env.path('custom.txt'),
+              },
+            },
+          );
+          expect(okModel.statusCode, 202, reason: okModel.text);
+          await _waitFor(() => env.calls.isNotEmpty);
+          expect(
+            env.calls.last.input['customModel'],
+            env.absPath('custom.onnx'),
+          );
+          expect(env.calls.last.input['customKeys'], env.absPath('custom.txt'));
+
+          await File(env.path('tpl.docx')).writeAsString('tpl');
+          await File(env.path('rows.xlsx')).writeAsString('rows');
+          await File(env.path('i1.png')).writeAsString('1');
+          await File(env.path('i2.png')).writeAsString('2');
+
+          Map<String, Object?> mailMergeGraph({
+            required String template,
+            required String data,
+          }) => <String, Object?>{
+            'nodes': <Object?>[
+              <String, Object?>{
+                'id': 'in',
+                'type': 'input',
+                'operation': 'input.files',
+              },
+              <String, Object?>{
+                'id': 'mm',
+                'type': 'transform',
+                'operation': 'spreadsheet.mailMerge',
+                'params': <String, Object?>{'template': template, 'data': data},
+              },
+              <String, Object?>{
+                'id': 'out',
+                'type': 'output',
+                'operation': 'output.save',
+              },
+            ],
+            'edges': <Object?>[
+              <String, Object?>{'from': 'in', 'to': 'mm'},
+              <String, Object?>{'from': 'mm', 'to': 'out'},
+            ],
+          };
+
+          final badMailMerge = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'pipeline.run',
+              'input': <String, Object?>{
+                'inputs': <String>[env.path('doc.docx')],
+                'outputDir': env.path('out'),
+                'graph': mailMergeGraph(
+                  template: outside,
+                  data: env.path('rows.xlsx'),
+                ),
+              },
+            },
+          );
+          expect(badMailMerge.statusCode, 403, reason: badMailMerge.text);
+          expect(badMailMerge.json['error'], 'path_not_allowed');
+
+          final badStitch = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'pipeline.run',
+              'input': <String, Object?>{
+                'inputs': <String>[env.path('i1.png')],
+                'outputDir': env.path('out'),
+                'graph': <String, Object?>{
+                  'nodes': <Object?>[
+                    <String, Object?>{
+                      'id': 'in',
+                      'type': 'input',
+                      'operation': 'input.files',
+                    },
+                    <String, Object?>{
+                      'id': 'stitch',
+                      'type': 'transform',
+                      'operation': 'image.stitch',
+                      'params': <String, Object?>{
+                        'inputs': <String>[env.path('i1.png'), outside],
+                      },
+                    },
+                    <String, Object?>{
+                      'id': 'out',
+                      'type': 'output',
+                      'operation': 'output.save',
+                    },
+                  ],
+                  'edges': <Object?>[
+                    <String, Object?>{'from': 'in', 'to': 'stitch'},
+                    <String, Object?>{'from': 'stitch', 'to': 'out'},
+                  ],
+                },
+              },
+            },
+          );
+          expect(badStitch.statusCode, 403, reason: badStitch.text);
+          expect(badStitch.json['error'], 'path_not_allowed');
+
+          final callsBefore = env.calls.length;
+          final okGraph = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'pipeline.run',
+              'input': <String, Object?>{
+                'inputs': <String>[env.path('doc.docx')],
+                'outputDir': env.path('out'),
+                'graph': mailMergeGraph(
+                  template: env.path('tpl.docx'),
+                  data: env.path('rows.xlsx'),
+                ),
+              },
+            },
+          );
+          expect(okGraph.statusCode, 202, reason: okGraph.text);
+          await _waitFor(() => env.calls.length > callsBefore);
+          final graph = env.calls.last.input['graph']! as Map<String, Object?>;
+          final mmNode = (graph['nodes']! as List)
+              .cast<Map<String, Object?>>()[1];
+          final params = mmNode['params']! as Map<String, Object?>;
+          expect(params['template'], env.absPath('tpl.docx'));
+          expect(params['data'], env.absPath('rows.xlsx'));
+
+          final missingOutput = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'pipeline.run',
+              'input': <String, Object?>{
+                'inputs': <String>[env.path('doc.docx')],
+                'graph': mailMergeGraph(
+                  template: env.path('tpl.docx'),
+                  data: env.path('rows.xlsx'),
+                ),
+              },
+            },
+          );
+          expect(missingOutput.statusCode, 400, reason: missingOutput.text);
+
+          final badVariables = await env.sendJson(
+            'POST',
+            '/api/v1/jobs',
+            body: <String, Object?>{
+              'kind': 'pipeline.run',
+              'input': <String, Object?>{
+                'inputs': <String>[env.path('doc.docx')],
+                'outputDir': env.path('out'),
+                'variables': 'not-an-object',
+              },
+            },
+          );
+          expect(badVariables.statusCode, 400, reason: badVariables.text);
+        } finally {
+          await env.dispose();
+        }
+      },
+    );
   });
 }

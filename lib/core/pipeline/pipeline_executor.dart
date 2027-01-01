@@ -555,84 +555,223 @@ class _PipelineRun {
         } else {
           nodeProgress(1.0, stage: spec.title);
         }
-        for (var i = 0; i < incoming.length; i++) {
-          token.throwIfCancelled();
-          final file = incoming[i];
-          final jobKind = spec.jobKind ?? node.operation;
-          final jobInput = _jobInputFor(node, spec);
-          jobInput['source'] = file.path;
-          jobInput['outputDir'] = nodeDir.path;
-          if (spec.passInputsList) {
-            jobInput['inputs'] = <String>[file.path];
+
+        Future<List<_RunFile>> acceptOutcome(
+          JobOutcome outcome, {
+          required _RunFile baseFile,
+          required Map<String, Object?> jobInput,
+        }) async {
+          if (outcome.outputs.isEmpty) {
+            if (_allowsEmptyOutputs(node, spec, jobInput)) {
+              log(
+                'info',
+                'Узел «${node.id}» (${spec.title}): файлов результата нет '
+                    '(допустимо).',
+              );
+              return const <_RunFile>[];
+            }
+            throw EngineException(
+              'Операция «${spec.title}» не вернула файлов результата.',
+            );
           }
-          try {
-            final outcome = await queue.runInline(
-              jobKind,
-              jobInput,
-              cancel: token,
-              pipelineId: pipelineId,
-              onProgress: (fraction, {stage}) => nodeProgress(
-                (i + (fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0)) /
-                    incoming.length,
-                stage: stage == null
-                    ? '${spec.title}: ${p.basename(file.path)}'
-                    : '${spec.title}: $stage',
-              ),
-              onLog: log,
-            );
-            token.throwIfCancelled();
-            if (outcome.outputs.isEmpty) {
+          final producedFiles = <_RunFile>[];
+          final extractedUpdates = <String, Object?>{};
+          Map<String, Object?>? lastExtractedJson;
+          for (final rawOutput in outcome.outputs) {
+            final outputPath = p.normalize(rawOutput);
+            if (!await File(outputPath).exists()) {
               throw EngineException(
-                'Операция «${spec.title}» не вернула файлов результата.',
+                'Результат операции «${spec.title}» не найден: '
+                '${p.basename(outputPath)}',
               );
             }
-            final producedFiles = <_RunFile>[];
-            final extractedUpdates = <String, Object?>{};
-            Map<String, Object?>? lastExtractedJson;
-            for (final rawOutput in outcome.outputs) {
-              final outputPath = p.normalize(rawOutput);
-              if (!await File(outputPath).exists()) {
-                throw EngineException(
-                  'Результат операции «${spec.title}» не найден: '
-                  '${p.basename(outputPath)}',
-                );
-              }
-              final child = _RunFile(
-                path: outputPath,
-                inputPath: inputPath,
-                variables: file.variables,
-                extractedJson: file.extractedJson,
-              );
-              final sidecar = await _readSidecar(child);
-              if (sidecar != null) {
-                child.extractedJson = sidecar.json;
-                extractedUpdates.addAll(sidecar.variables);
-                lastExtractedJson = sidecar.json;
-              }
-              produced.add(child);
-              producedFiles.add(child);
-              if (!_isSidecarPath(outputPath)) {
-                intermediates.add(outputPath);
-              }
-            }
-            if (extractedUpdates.isNotEmpty) {
-              for (final child in producedFiles) {
-                child.variables.addAll(extractedUpdates);
-                child.extractedJson ??= lastExtractedJson;
-              }
-              inputVariables.addAll(extractedUpdates);
-            }
-            log(
-              'info',
-              'Узел «${node.id}» (${spec.title}): ${p.basename(file.path)} → '
-                  'файлов ${producedFiles.length}',
+            final child = _RunFile(
+              path: outputPath,
+              inputPath: inputPath,
+              variables: baseFile.variables,
+              extractedJson: baseFile.extractedJson,
             );
-          } on CancelledException {
-            rethrow;
-          } on _NodeFailure {
-            rethrow;
-          } on Object catch (error) {
-            throw _NodeFailure(node.id, _errorMessage(error), cause: error);
+            final sidecar = await _readSidecar(child);
+            if (sidecar != null) {
+              child.extractedJson = sidecar.json;
+              extractedUpdates.addAll(sidecar.variables);
+              lastExtractedJson = sidecar.json;
+            }
+            produced.add(child);
+            producedFiles.add(child);
+            if (!_isSidecarPath(outputPath)) {
+              intermediates.add(outputPath);
+            }
+          }
+          if (extractedUpdates.isNotEmpty) {
+            for (final child in producedFiles) {
+              child.variables.addAll(extractedUpdates);
+              child.extractedJson ??= lastExtractedJson;
+            }
+            inputVariables.addAll(extractedUpdates);
+          }
+          return producedFiles;
+        }
+
+        if (incoming.isNotEmpty) {
+          final jobKind = spec.jobKind ?? node.operation;
+          final derivedPdfMerge =
+              node.operation == 'pdf.merge' &&
+              _parsePathListParam(node.params['sources']).isEmpty;
+          final derivedPdfDiff =
+              node.operation == 'pdf.diff' &&
+              _parsePathListParam(node.params['sources']).isEmpty;
+          final derivedSpreadsheetDiff =
+              node.operation == 'spreadsheet.diff' &&
+              (_stringParam(node.params, 'left') == null ||
+                  _stringParam(node.params, 'right') == null);
+          final batchInvocation =
+              spec.passInputsList ||
+              derivedPdfMerge ||
+              derivedPdfDiff ||
+              derivedSpreadsheetDiff;
+
+          if (batchInvocation) {
+            final first = incoming.first;
+            final jobInput = _jobInputFor(node, spec);
+            jobInput['source'] = first.path;
+            jobInput['outputDir'] = nodeDir.path;
+            if (spec.passInputsList) {
+              final explicit = _parsePathListParam(node.params['inputs']);
+              jobInput['inputs'] = explicit.isNotEmpty
+                  ? explicit
+                  : <String>[for (final file in incoming) file.path];
+            }
+            if (node.operation == 'pdf.merge' || node.operation == 'pdf.diff') {
+              final sources = _parsePathListParam(jobInput['sources']);
+              jobInput['sources'] = sources.isNotEmpty
+                  ? sources
+                  : <String>[for (final file in incoming) file.path];
+            }
+            if (node.operation == 'spreadsheet.diff') {
+              var left = _stringParam(node.params, 'left');
+              var right = _stringParam(node.params, 'right');
+              if (left == null || right == null) {
+                final used = <String>{?left, ?right};
+                for (final file in incoming) {
+                  if (left == null && !used.contains(file.path)) {
+                    left = file.path;
+                    used.add(file.path);
+                    continue;
+                  }
+                  if (right == null && !used.contains(file.path)) {
+                    right = file.path;
+                    used.add(file.path);
+                    break;
+                  }
+                }
+              }
+              if (left != null) {
+                jobInput['left'] = left;
+              } else {
+                jobInput.remove('left');
+              }
+              if (right != null) {
+                jobInput['right'] = right;
+              } else {
+                jobInput.remove('right');
+              }
+            }
+            final mergedVariables = <String, Object?>{};
+            for (final file in incoming) {
+              mergedVariables.addAll(file.variables);
+            }
+            final baseFile = _RunFile(
+              path: first.path,
+              inputPath: inputPath,
+              variables: mergedVariables,
+              extractedJson: first.extractedJson,
+            );
+            try {
+              final outcome = await queue.runInline(
+                jobKind,
+                jobInput,
+                cancel: token,
+                pipelineId: pipelineId,
+                onProgress: (fraction, {stage}) => nodeProgress(
+                  fraction.isFinite ? fraction.clamp(0.0, 1.0).toDouble() : 0.0,
+                  stage: stage == null ? spec.title : '${spec.title}: $stage',
+                ),
+                onLog: log,
+              );
+              token.throwIfCancelled();
+              final producedFiles = await acceptOutcome(
+                outcome,
+                baseFile: baseFile,
+                jobInput: jobInput,
+              );
+              log(
+                'info',
+                'Узел «${node.id}» (${spec.title}): файлов '
+                    '${incoming.length} → результатов ${producedFiles.length}',
+              );
+            } on CancelledException {
+              rethrow;
+            } on _NodeFailure {
+              rethrow;
+            } on Object catch (error) {
+              throw _NodeFailure(node.id, _errorMessage(error), cause: error);
+            }
+          } else {
+            for (var i = 0; i < incoming.length; i++) {
+              token.throwIfCancelled();
+              final file = incoming[i];
+              final jobInput = _jobInputFor(node, spec);
+              jobInput['source'] = file.path;
+              jobInput['outputDir'] = nodeDir.path;
+              if (node.operation == 'pdf.merge' ||
+                  node.operation == 'pdf.diff') {
+                final sources = _parsePathListParam(jobInput['sources']);
+                if (sources.isNotEmpty) {
+                  jobInput['sources'] = sources;
+                }
+              }
+              if (node.operation == 'spreadsheet.diff') {
+                final left = _stringParam(node.params, 'left');
+                final right = _stringParam(node.params, 'right');
+                if (left != null) jobInput['left'] = left;
+                if (right != null) jobInput['right'] = right;
+              }
+              try {
+                final outcome = await queue.runInline(
+                  jobKind,
+                  jobInput,
+                  cancel: token,
+                  pipelineId: pipelineId,
+                  onProgress: (fraction, {stage}) => nodeProgress(
+                    (i + (fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0)) /
+                        incoming.length,
+                    stage: stage == null
+                        ? '${spec.title}: ${p.basename(file.path)}'
+                        : '${spec.title}: $stage',
+                  ),
+                  onLog: log,
+                );
+                token.throwIfCancelled();
+                final producedFiles = await acceptOutcome(
+                  outcome,
+                  baseFile: file,
+                  jobInput: jobInput,
+                );
+                log(
+                  'info',
+                  'Узел «${node.id}» (${spec.title}): '
+                      '${p.basename(file.path)} → файлов '
+                      '${producedFiles.length}',
+                );
+              } on CancelledException {
+                rethrow;
+              } on _NodeFailure {
+                rethrow;
+              } on Object catch (error) {
+                throw _NodeFailure(node.id, _errorMessage(error), cause: error);
+              }
+            }
           }
         }
         nodeOutputs[node.id] = produced;
@@ -706,6 +845,20 @@ class _PipelineRun {
       }
     }
     return input;
+  }
+
+  /// Допустим ли пустой список результатов для узла (например,
+  /// `pdf.metadata` с `readOnly: true` возвращает только метрики).
+  bool _allowsEmptyOutputs(
+    PipelineNode node,
+    PipelineOperationSpec spec,
+    Map<String, Object?> jobInput,
+  ) {
+    if (!spec.allowNoOutputs) return false;
+    if (node.operation == 'pdf.metadata') {
+      return _boolParam(jobInput, 'readOnly') ?? false;
+    }
+    return true;
   }
 
   List<_RunFile> _gatherIncoming(
@@ -1446,6 +1599,41 @@ bool _isValuePresent(Object? raw) {
   if (raw == null) return false;
   if (raw is String) return raw.trim().isNotEmpty;
   return true;
+}
+
+/// Разбирает список путей из параметра узла: JSON-массив, массив строк,
+/// многострочный текст (по одному пути в строке) или одиночный путь.
+List<String> _parsePathListParam(Object? raw) {
+  if (raw == null) return const <String>[];
+  if (raw is List) {
+    return raw
+        .map((item) => item == null ? '' : '$item'.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const <String>[];
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          return decoded
+              .map((item) => item == null ? '' : '$item'.trim())
+              .where((item) => item.isNotEmpty)
+              .toList(growable: false);
+        }
+      } on FormatException {
+        // Не JSON-массив — разбираем как многострочный список путей.
+      }
+    }
+    return trimmed
+        .split(RegExp(r'\r?\n'))
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+  return const <String>[];
 }
 
 String? _stringParam(Map<String, Object?> params, String key) {

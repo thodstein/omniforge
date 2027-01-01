@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -18,6 +19,7 @@ import '../../core/ocr/text_layout.dart';
 import '../../core/providers.dart';
 import '../../core/qr/qr_codec.dart';
 import '../../core/search/ocr_models.dart';
+import '../../core/storage/app_database.dart';
 import '../../engines/ocr/ocr_engine.dart';
 import '../../platform/windows_quick_capture.dart';
 import '../shell/shell_tab_provider.dart';
@@ -151,6 +153,10 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   bool _customPicking = false;
   bool _doAngle = false;
   bool _preprocess = false;
+  bool _forceOcr = false;
+  bool _skipPagesWithText = true;
+  bool _exportJsonl = false;
+  bool _txtPerFile = false;
   String _layout = OcrTextLayoutMode.autoId;
   bool _extractRequisites = true;
   bool _index = true;
@@ -172,6 +178,8 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   String _quickStatus = '';
   String _hotkeysStatus = '';
   StreamSubscription<String>? _hotkeySubscription;
+  StreamSubscription<Job>? _terminalSubscription;
+  JobQueueService? _terminalQueue;
 
   @override
   void initState() {
@@ -186,6 +194,9 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
   @override
   void dispose() {
     unawaited(_hotkeySubscription?.cancel());
+    unawaited(_terminalSubscription?.cancel());
+    _terminalSubscription = null;
+    _terminalQueue = null;
     _maxSideLenController.dispose();
     _dpiController.dispose();
     _searchController.dispose();
@@ -484,6 +495,58 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     }
   }
 
+  void _ensureTerminalListener(JobQueueService queue) {
+    if (identical(_terminalQueue, queue) && _terminalSubscription != null) {
+      return;
+    }
+    unawaited(_terminalSubscription?.cancel());
+    _terminalQueue = queue;
+    _terminalSubscription = queue.terminalJobs.listen(_handleTerminalJob);
+  }
+
+  void _handleTerminalJob(Job job) {
+    if (!mounted) return;
+    if (job.kind != 'ocr.searchablePdf' || job.status != JobStatus.done) {
+      return;
+    }
+    final raw = job.outputJson;
+    if (raw == null || raw.trim().isEmpty) return;
+    final Map<String, Object?> metrics;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final rawMetrics = decoded['metrics'];
+      if (rawMetrics is! Map) return;
+      metrics = rawMetrics.map((key, value) => MapEntry('$key', value));
+    } on Object catch (error) {
+      AppLogger.debug(
+        'ocr',
+        'Не удалось разобрать метрики Searchable PDF: $error',
+      );
+      return;
+    }
+    final mode = metrics['searchable_pdf_mode'];
+    if (mode is! String || mode.isEmpty) return;
+    final l10n = AppLocalizations.of(context);
+    final modeLabel = const <String>['copy', 'overlay', 'raster'].contains(mode)
+        ? l10n.tr('ocr.searchable.mode.$mode')
+        : mode;
+    final summary = l10n.tr(
+      'ocr.searchable.summary',
+      params: <String, String>{
+        'mode': modeLabel,
+        'preserved': '${metrics['preserved_pages'] ?? 0}',
+        'rasterized': '${metrics['rasterized_pages'] ?? 0}',
+      },
+    );
+    final fullyRasterized = metrics['searchablePdfRasterized'] == true;
+    _showSnack(
+      fullyRasterized
+          ? '$summary ${l10n.tr('ocr.searchable.rasterWarning')}'
+          : summary,
+    );
+  }
+
   Future<void> _submit() async {
     final l10n = AppLocalizations.of(context);
     if (_files.isEmpty) {
@@ -520,6 +583,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
     setState(() => _processing = true);
     try {
       final queue = await ref.read(jobQueueProvider.future);
+      _ensureTerminalListener(queue);
       var queued = 0;
       for (final path in _files) {
         final input = <String, Object?>{
@@ -534,6 +598,12 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
           'doAngle': _doAngle,
           'preprocess': _preprocess,
           'dpi': settings.dpi,
+          'forceOcr': _forceOcr,
+          'skipPagesWithText': _skipPagesWithText,
+          if (_mode == OcrToolMode.recognize) ...<String, Object?>{
+            'jsonl': _exportJsonl,
+            'txtPerFile': _txtPerFile,
+          },
           if (_mode.showsExtractRequisites)
             'extractRequisites': _extractRequisites,
           if (_mode.showsIndex) 'index': _index,
@@ -1601,7 +1671,59 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                   ? null
                   : (value) => setState(() => _preprocess = value),
             ),
-            if (_mode.jobKind != null)
+            if (_mode.jobKind != null) ...<Widget>[
+              SwitchListTile(
+                key: const ValueKey<String>('ocr-force-all-pages'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.tr('ocr.forceOcr')),
+                subtitle: Text(l10n.tr('ocr.forceOcrHint')),
+                value: _forceOcr,
+                onChanged: disabled
+                    ? null
+                    : (value) => setState(() => _forceOcr = value),
+              ),
+              SwitchListTile(
+                key: const ValueKey<String>('ocr-skip-text-pages'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.tr('ocr.skipPagesWithText')),
+                subtitle: Text(
+                  l10n.tr(
+                    _forceOcr
+                        ? 'ocr.skipPagesWithTextDisabledHint'
+                        : 'ocr.skipPagesWithTextHint',
+                  ),
+                ),
+                value: _skipPagesWithText,
+                onChanged: disabled || _forceOcr
+                    ? null
+                    : (value) => setState(() => _skipPagesWithText = value),
+              ),
+              if (_mode == OcrToolMode.recognize) ...<Widget>[
+                SwitchListTile(
+                  key: const ValueKey<String>('ocr-export-jsonl'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.tr('ocr.exportJsonl')),
+                  subtitle: Text(l10n.tr('ocr.exportJsonlHint')),
+                  value: _exportJsonl,
+                  onChanged: disabled
+                      ? null
+                      : (value) => setState(() => _exportJsonl = value),
+                ),
+                SwitchListTile(
+                  key: const ValueKey<String>('ocr-txt-per-page'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.tr('ocr.txtPerFile')),
+                  subtitle: Text(l10n.tr('ocr.txtPerFileHint')),
+                  value: _txtPerFile,
+                  onChanged: disabled
+                      ? null
+                      : (value) => setState(() => _txtPerFile = value),
+                ),
+              ],
               SwitchListTile(
                 key: const ValueKey<String>('ocr-export-docx'),
                 dense: true,
@@ -1612,6 +1734,7 @@ class _OcrToolsScreenState extends ConsumerState<OcrToolsScreen> {
                     ? null
                     : (value) => setState(() => _exportDocx = value),
               ),
+            ],
             if (_mode.showsExtractRequisites)
               SwitchListTile(
                 dense: true,

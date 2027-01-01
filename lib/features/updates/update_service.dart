@@ -199,46 +199,97 @@ class UpdateService {
         'В манифесте не указаны ссылки на файл обновления.',
       );
     }
+    _validateAssetIntegrity(asset);
+    final createdTempDir = downloadDir == null;
     final tempDir =
         downloadDir ??
         await Directory.systemTemp.createTemp('omniforge_update_');
-    if (!await tempDir.exists()) {
-      await tempDir.create(recursive: true);
-    }
-    if (asset.parts.isNotEmpty) {
-      return _downloadChunked(asset, tempDir, onProgress: onProgress);
-    }
-    final candidates = asset.candidateUrls(mirrorTemplates);
-    final errors = <String>[];
-    for (var index = 0; index < candidates.length; index++) {
-      final candidate = candidates[index];
-      final safeName = p.basename(
-        asset.fileName.isEmpty ? 'update.bin' : asset.fileName,
-      );
-      final target = File(p.join(tempDir.path, 'omni_${index}_$safeName'));
-      try {
-        final outcome = await _downloadFrom(
-          candidate,
-          asset,
-          target,
-          onProgress: onProgress,
+    try {
+      if (!await tempDir.exists()) {
+        await tempDir.create(recursive: true);
+      }
+      if (asset.parts.isNotEmpty) {
+        return await _downloadChunked(asset, tempDir, onProgress: onProgress);
+      }
+      final candidates = asset.candidateUrls(mirrorTemplates);
+      final errors = <String>[];
+      for (var index = 0; index < candidates.length; index++) {
+        final candidate = candidates[index];
+        final safeName = p.basename(
+          asset.fileName.isEmpty ? 'update.bin' : asset.fileName,
         );
-        // Установщик уже скопировал/сохранил файл — промежуточную загрузку удаляем.
-        await _deleteQuietly(target);
-        return outcome;
-      } on TimeoutException {
-        await _deleteQuietly(target);
-        errors.add('$candidate: таймаут');
-      } on Object catch (error) {
-        await _deleteQuietly(target);
-        final message = error is UpdateException ? error.message : '$error';
-        errors.add('$candidate: $message');
-        AppLogger.warn('updates', 'Зеркало недоступно ($candidate): $message');
+        final target = File(p.join(tempDir.path, 'omni_${index}_$safeName'));
+        try {
+          final outcome = await _downloadFrom(
+            candidate,
+            asset,
+            target,
+            onProgress: onProgress,
+          );
+          // Установщик уже скопировал/сохранил файл — промежуточную загрузку удаляем.
+          await _deleteQuietly(target);
+          return outcome;
+        } on TimeoutException {
+          await _deleteQuietly(target);
+          errors.add('$candidate: таймаут');
+        } on Object catch (error) {
+          await _deleteQuietly(target);
+          final message = error is UpdateException ? error.message : '$error';
+          errors.add('$candidate: $message');
+          AppLogger.warn(
+            'updates',
+            'Зеркало недоступно ($candidate): $message',
+          );
+        }
+      }
+      throw UpdateException(
+        'Не удалось скачать обновление ни с одного источника.\n${errors.join('\n')}',
+      );
+    } finally {
+      if (createdTempDir) {
+        try {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        } on Object catch (error) {
+          AppLogger.debug(
+            'updates',
+            'Не удалось удалить временный каталог обновления: $error',
+          );
+        }
       }
     }
-    throw UpdateException(
-      'Не удалось скачать обновление ни с одного источника.\n${errors.join('\n')}',
-    );
+  }
+
+  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+
+  String _requireSha256(String raw, String label) {
+    final normalized = raw.trim().toLowerCase();
+    if (!_sha256Pattern.hasMatch(normalized)) {
+      throw UpdateException('$label: некорректная контрольная сумма SHA-256.');
+    }
+    return normalized;
+  }
+
+  int _requirePositiveSize(int size, String label) {
+    if (size <= 0) {
+      throw UpdateException('$label: некорректный размер файла.');
+    }
+    return size;
+  }
+
+  void _validateAssetIntegrity(UpdateAsset asset) {
+    final label = 'Ассет «${asset.fileName}»';
+    _requirePositiveSize(asset.size, label);
+    _requireSha256(asset.sha256, label);
+    for (final part in asset.parts) {
+      final partLabel = 'Часть «${part.fileName}»';
+      if (part.fileName.trim().isEmpty) {
+        throw UpdateException('$partLabel: не указано имя файла.');
+      }
+      _requirePositiveSize(part.size, partLabel);
+      _requireSha256(part.sha256, partLabel);
+    }
   }
 
   /// Загрузка большого файла по частям из CDN-ветки `dist` с проверкой каждой
@@ -252,8 +303,17 @@ class UpdateService {
     final safeName = p.basename(
       asset.fileName.isEmpty ? 'update.bin' : asset.fileName,
     );
+    final expectedAssetSha = _requireSha256(
+      asset.sha256,
+      'Ассет «${asset.fileName}»',
+    );
+    final expectedAssetSize = _requirePositiveSize(
+      asset.size,
+      'Ассет «${asset.fileName}»',
+    );
     final assembled = File(p.join(tempDir.path, 'omni_${stamp}_$safeName'));
     final partFiles = <File>[];
+    final usedUrls = <String>[];
     final errors = <String>[];
     var doneBytes = 0;
     try {
@@ -289,6 +349,7 @@ class UpdateService {
               baseBytes: doneBytes,
               onProgress: onProgress,
             );
+            usedUrls.add(candidate);
             ok = true;
             break;
           } on TimeoutException {
@@ -324,22 +385,25 @@ class UpdateService {
         await sink.close();
       }
       final size = await assembled.length();
-      if (asset.size > 0 && size != asset.size) {
+      if (size != expectedAssetSize) {
         throw UpdateException(
-          'размер собранного файла $size не совпадает с ожидаемым ${asset.size}',
+          'размер собранного файла $size не совпадает с ожидаемым $expectedAssetSize',
         );
       }
       final actualSha = await _sha256OfFile(assembled);
-      if (asset.sha256.isNotEmpty && actualSha != asset.sha256) {
+      if (actualSha != expectedAssetSha) {
         throw const UpdateException(
           'контрольная сумма SHA-256 собранного файла не совпала',
         );
       }
       final install = await installer.install(asset, assembled);
+      final usedMirror =
+          usedUrls.isEmpty ||
+          usedUrls.any((url) => asset.url.isEmpty || url != asset.url);
       return DownloadOutcome(
         asset: asset,
         sourceUrl: 'cdn:${asset.parts.length} part(s)',
-        usedMirror: true,
+        usedMirror: usedMirror,
         install: install,
       );
     } finally {
@@ -356,12 +420,20 @@ class UpdateService {
     File target, {
     DownloadProgressCallback? onProgress,
   }) async {
+    final expectedSha = _requireSha256(
+      asset.sha256,
+      'Ассет «${asset.fileName}»',
+    );
+    final expectedSize = _requirePositiveSize(
+      asset.size,
+      'Ассет «${asset.fileName}»',
+    );
     await _fetchToFile(
       url,
       target,
-      expectedSize: asset.size,
-      expectedSha256: asset.sha256,
-      totalHint: asset.size,
+      expectedSize: expectedSize,
+      expectedSha256: expectedSha,
+      totalHint: expectedSize,
       baseBytes: 0,
       onProgress: onProgress,
     );
@@ -369,7 +441,7 @@ class UpdateService {
     return DownloadOutcome(
       asset: asset,
       sourceUrl: url,
-      usedMirror: asset.url.isNotEmpty && url != asset.url,
+      usedMirror: asset.url.isEmpty || url != asset.url,
       install: install,
     );
   }
@@ -384,6 +456,11 @@ class UpdateService {
     required int baseBytes,
     DownloadProgressCallback? onProgress,
   }) async {
+    final expectedSha = _requireSha256(expectedSha256, 'Загрузка обновления');
+    final expectedLength = _requirePositiveSize(
+      expectedSize,
+      'Загрузка обновления',
+    );
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme) {
       throw const UpdateException('некорректный URL');
@@ -398,9 +475,7 @@ class UpdateService {
     if (totalHint > 0) {
       expectedTotal = totalHint;
     } else {
-      expectedTotal =
-          baseBytes +
-          (expectedSize > 0 ? expectedSize : (streamed.contentLength ?? 0));
+      expectedTotal = baseBytes + expectedLength;
     }
     final collector = _DigestCollector();
     final hasher = sha256.startChunkedConversion(collector);
@@ -409,9 +484,9 @@ class UpdateService {
     try {
       await for (final chunk in streamed.stream.timeout(timeout)) {
         received += chunk.length;
-        if (expectedSize > 0 && received > expectedSize) {
+        if (received > expectedLength) {
           throw UpdateException(
-            'размер загрузки превышает ожидаемый $expectedSize байт',
+            'размер загрузки превышает ожидаемый $expectedLength байт',
           );
         }
         sink.add(chunk);
@@ -431,13 +506,13 @@ class UpdateService {
     if (received == 0) {
       throw const UpdateException('пустой ответ');
     }
-    if (expectedSize > 0 && received != expectedSize) {
+    if (received != expectedLength) {
       throw UpdateException(
-        'размер $received не совпадает с ожидаемым $expectedSize',
+        'размер $received не совпадает с ожидаемым $expectedLength',
       );
     }
     final actualSha = collector.value?.toString() ?? '';
-    if (expectedSha256.isNotEmpty && actualSha != expectedSha256) {
+    if (actualSha != expectedSha) {
       throw const UpdateException('контрольная сумма SHA-256 не совпала');
     }
   }

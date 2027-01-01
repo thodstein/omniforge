@@ -41,11 +41,48 @@ class JobWorkspace {
 /// переносятся в целевой каталог атомарно только после проверки SHA-256,
 /// а затем каталог задания затирается и удаляется.
 class TempFileManager {
-  TempFileManager(this.rootDir, {this.uuid = const Uuid()});
+  TempFileManager(
+    this.rootDir, {
+    this.uuid = const Uuid(),
+    Iterable<String> protectedNames = const <String>[],
+  }) : protectedNames = Set<String>.unmodifiable(<String>{
+         ...defaultProtectedNames,
+         ...protectedNames
+             .map((name) => name.trim())
+             .where((name) => name.isNotEmpty),
+       });
+
+  /// Имена подкаталогов [rootDir], которые всегда защищены от [sweepStale]:
+  /// загрузки локального API и скачанные обновления.
+  static const Set<String> defaultProtectedNames = <String>{
+    'api_uploads',
+    'updates',
+  };
 
   /// Корневой каталог временных файлов (`.omniforge/temp` в системном temp).
   final Directory rootDir;
   final Uuid uuid;
+
+  /// Защищённые подкаталоги [rootDir] (включая [defaultProtectedNames]).
+  final Set<String> protectedNames;
+
+  final Set<String> _activeJobIds = <String>{};
+
+  /// Идентификаторы заданий, созданных через [createJob] и ещё не снятых с
+  /// учёта [wipeJob] или [releaseActiveJob].
+  Set<String> get activeJobIds => Set<String>.unmodifiable(_activeJobIds);
+
+  /// Явно помечает каталог задания как активный (защищён от [sweepStale]).
+  void markActiveJob(String jobId) {
+    if (jobId.trim().isEmpty) return;
+    _activeJobIds.add(_sanitizeId(jobId));
+  }
+
+  /// Снимает защиту активного задания.
+  void releaseActiveJob(String jobId) {
+    if (jobId.trim().isEmpty) return;
+    _activeJobIds.remove(_sanitizeId(jobId));
+  }
 
   Future<JobWorkspace> createJob(String jobId, {bool reuse = false}) async {
     final safeId = _sanitizeId(jobId);
@@ -59,18 +96,39 @@ class TempFileManager {
     await workspace.inputDir.create(recursive: true);
     await workspace.workDir.create(recursive: true);
     await workspace.outputDir.create(recursive: true);
+    _activeJobIds.add(safeId);
     return workspace;
   }
 
   /// Удаляет все следы прошлых запусков (вызывается при холодном старте).
-  Future<int> sweepStale() async {
+  ///
+  /// Активные каталоги заданий (созданные через [createJob] и переданные в
+  /// [activeJobs]) и защищённые подкаталоги ([protectedNames],
+  /// [defaultProtectedNames] — `api_uploads`, `updates`) не затрагиваются
+  /// вместе со всем содержимым.
+  Future<int> sweepStale({
+    Iterable<String> activeJobs = const <String>[],
+    Iterable<String> protectedNames = const <String>[],
+  }) async {
     if (!await rootDir.exists()) {
       await rootDir.create(recursive: true);
       return 0;
     }
+    final protectedKeys = <String>{
+      for (final name in <String>[...this.protectedNames, ...protectedNames])
+        if (name.trim().isNotEmpty) _nameKey(name.trim()),
+    };
+    final activeKeys = <String>{
+      for (final id in <String>[..._activeJobIds, ...activeJobs])
+        if (id.trim().isNotEmpty) _nameKey(_sanitizeId(id.trim())),
+    };
     var removed = 0;
     await for (final entity in rootDir.list(followLinks: false)) {
       final name = p.basename(entity.path);
+      final key = _nameKey(name);
+      if (entity is Directory) {
+        if (protectedKeys.contains(key) || activeKeys.contains(key)) continue;
+      }
       try {
         if (entity is Directory) {
           await _shredAndDelete(entity);
@@ -176,8 +234,12 @@ class TempFileManager {
 
   /// Затирает и удаляет каталог задания (вызывать в `finally`).
   Future<void> wipeJob(JobWorkspace workspace) async {
-    if (await workspace.rootDir.exists()) {
-      await _shredAndDelete(workspace.rootDir);
+    try {
+      if (await workspace.rootDir.exists()) {
+        await _shredAndDelete(workspace.rootDir);
+      }
+    } finally {
+      _activeJobIds.remove(workspace.jobId);
     }
   }
 
@@ -234,6 +296,9 @@ class TempFileManager {
       AppLogger.debug('temp', 'Удаление ${entity.path}: $error');
     }
   }
+
+  String _nameKey(String name) =>
+      Platform.isWindows ? name.toLowerCase() : name;
 
   String _sanitizeId(String jobId) {
     final sanitized = jobId.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');

@@ -666,7 +666,7 @@ abstract final class OffloadTasks {
     required List<Uint8List> pagePngs,
     int perSheet = 4,
     bool landscape = false,
-    int dpi = 96,
+    int dpi = 200,
     int gap = 8,
     int margin = 14,
     bool borders = true,
@@ -691,7 +691,7 @@ abstract final class OffloadTasks {
   static Future<List<Uint8List>> printLayoutBooklet(
     CpuExecutor executor, {
     required List<Uint8List?> pagePngs,
-    int dpi = 96,
+    int dpi = 200,
     CancellationToken? cancel,
   }) async {
     final raw = await executor.run<Object?>(

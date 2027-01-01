@@ -74,103 +74,110 @@ void main() {
       );
     });
 
-    test(
-      'схема v2: FTS5 включён, таблицы, индексы и триггеры создаются',
-      () async {
-        final db = AppDatabase.memory(keyHex: _testKey);
-        addTearDown(db.close);
-        expect(db.schemaVersion, 2);
+    test('схема v3: FTS5 включён, таблицы (включая recent_files), индексы и триггеры создаются', () async {
+      final db = AppDatabase.memory(keyHex: _testKey);
+      addTearDown(db.close);
+      expect(db.schemaVersion, 3);
 
-        final ftsOption = await db
-            .customSelect(
-              "SELECT sqlite_compileoption_used('ENABLE_FTS5') AS enabled",
-            )
-            .getSingle();
-        expect(
-          ftsOption.read<int>('enabled'),
-          1,
-          reason: 'sqlite3 должен быть собран с FTS5 (ENABLE_FTS5)',
-        );
+      final ftsOption = await db
+          .customSelect(
+            "SELECT sqlite_compileoption_used('ENABLE_FTS5') AS enabled",
+          )
+          .getSingle();
+      expect(
+        ftsOption.read<int>('enabled'),
+        1,
+        reason: 'sqlite3 должен быть собран с FTS5 (ENABLE_FTS5)',
+      );
 
-        final objects = await _schemaObjects(db);
-        expect(
-          objects,
-          containsAll(<String>[
-            'table:ocr_documents',
-            'table:ocr_pages',
-            'table:ocr_blocks',
-            'table:ocr_entities',
-            'table:ocr_fts',
-            'index:idx_ocr_documents_sha256',
-            'index:idx_ocr_blocks_doc_page',
-            'index:idx_ocr_entities_doc_kind',
-            'trigger:ocr_documents_fts_ai',
-            'trigger:ocr_documents_fts_ad',
-            'trigger:ocr_documents_fts_au',
-          ]),
-        );
+      final objects = await _schemaObjects(db);
+      expect(
+        objects,
+        containsAll(<String>[
+          'table:ocr_documents',
+          'table:ocr_pages',
+          'table:ocr_blocks',
+          'table:ocr_entities',
+          'table:ocr_fts',
+          'table:recent_files',
+          'index:idx_ocr_documents_sha256',
+          'index:idx_ocr_blocks_doc_page',
+          'index:idx_ocr_entities_doc_kind',
+          'index:idx_recent_files_added_at',
+          'trigger:ocr_documents_fts_ai',
+          'trigger:ocr_documents_fts_ad',
+          'trigger:ocr_documents_fts_au',
+        ]),
+      );
 
-        expect(await _tableColumns(db, 'ocr_documents'), <String>{
-          'id',
-          'path',
-          'sha256',
-          'title',
-          'mime',
-          'engine',
-          'language',
-          'page_count',
-          'text',
-          'text_norm',
-          'confidence',
-          'created_at',
-          'updated_at',
-        });
-        expect(await _tableColumns(db, 'ocr_pages'), <String>{
-          'doc_id',
-          'page_no',
-          'width',
-          'height',
-          'text',
-          'text_norm',
-          'confidence',
-        });
-        expect(await _tableColumns(db, 'ocr_blocks'), <String>{
-          'id',
-          'doc_id',
-          'page_no',
-          'line_no',
-          'x0',
-          'y0',
-          'x1',
-          'y1',
-          'text',
-          'score',
-        });
-        expect(await _tableColumns(db, 'ocr_entities'), <String>{
-          'id',
-          'doc_id',
-          'page_no',
-          'kind',
-          'value',
-          'normalized',
-          'context',
-          'confidence',
-        });
+      expect(await _tableColumns(db, 'ocr_documents'), <String>{
+        'id',
+        'path',
+        'sha256',
+        'title',
+        'mime',
+        'engine',
+        'language',
+        'page_count',
+        'text',
+        'text_norm',
+        'confidence',
+        'created_at',
+        'updated_at',
+      });
+      expect(await _tableColumns(db, 'ocr_pages'), <String>{
+        'doc_id',
+        'page_no',
+        'width',
+        'height',
+        'text',
+        'text_norm',
+        'confidence',
+      });
+      expect(await _tableColumns(db, 'ocr_blocks'), <String>{
+        'id',
+        'doc_id',
+        'page_no',
+        'line_no',
+        'x0',
+        'y0',
+        'x1',
+        'y1',
+        'text',
+        'score',
+      });
+      expect(await _tableColumns(db, 'ocr_entities'), <String>{
+        'id',
+        'doc_id',
+        'page_no',
+        'kind',
+        'value',
+        'normalized',
+        'context',
+        'confidence',
+      });
+      expect(await _tableColumns(db, 'recent_files'), <String>{
+        'id',
+        'path',
+        'name',
+        'size_bytes',
+        'kind',
+        'added_at',
+      });
 
-        // FTS-индекс и триггеры работают сразу после onCreate.
-        final id = await db.upsertOcrDocument(
-          path: '/docs/memory.pdf',
-          text: 'Проверка FTS5 в памяти. Ёжик.',
-        );
-        final hits = await db.searchOcrDocuments('ежик');
-        expect(hits.single.id, id);
-        await db.customStatement(
-          "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
-        );
-      },
-    );
+      // FTS-индекс и триггеры работают сразу после onCreate.
+      final id = await db.upsertOcrDocument(
+        path: '/docs/memory.pdf',
+        text: 'Проверка FTS5 в памяти. Ёжик.',
+      );
+      final hits = await db.searchOcrDocuments('ежик');
+      expect(hits.single.id, id);
+      await db.customStatement(
+        "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
+      );
+    });
 
-    test('зашифрованный файл v2: OCR-текст скрыт, поиск и каскад работают после переоткрытия', () async {
+    test('зашифрованный файл v3: OCR-текст скрыт, поиск и каскад работают после переоткрытия', () async {
       final file = File(p.join(sandbox.path, 'ocr_encrypted.sqlite'));
       final db = await AppDatabase.openEncrypted(
         file: file,
@@ -212,7 +219,7 @@ void main() {
         background: false,
       );
       addTearDown(reopened.close);
-      expect(reopened.schemaVersion, 2);
+      expect(reopened.schemaVersion, 3);
       final hits = await reopened.searchOcrDocuments('секретный');
       expect(hits.single.id, id);
       expect(hits.single.path, '/docs/secret.pdf');
@@ -229,126 +236,184 @@ void main() {
       );
     });
 
-    test(
-      'миграция v1→v2: данные сохраняются, OCR-схема/FTS/триггеры создаются',
-      () async {
-        final file = File(p.join(sandbox.path, 'legacy_v1.sqlite'));
-        final v1 = _V1AppDatabase(
-          NativeDatabase(
-            file,
-            setup: (raw) => raw.execute(_keyPragma(_testKey)),
+    test('миграция v1→v3: данные сохраняются, OCR-схема/FTS/триггеры и recent_files создаются', () async {
+      final file = File(p.join(sandbox.path, 'legacy_v1.sqlite'));
+      final v1 = _V1AppDatabase(
+        NativeDatabase(file, setup: (raw) => raw.execute(_keyPragma(_testKey))),
+      );
+      await v1.setSetting('legacy.setting', 'сохранено в v1');
+      await v1.putCachedHash(
+        path: '/legacy/a.png',
+        size: 12,
+        mtimeMs: 34,
+        sha256: 'legacy-sha',
+        phash: '0000000000000000',
+      );
+      final v1Objects = await _schemaObjects(v1);
+      expect(v1Objects, isNot(contains('table:ocr_documents')));
+      expect(v1Objects, isNot(contains('table:ocr_fts')));
+      expect(v1Objects, contains('index:idx_jobs_status_priority'));
+      final versionRow = await v1
+          .customSelect('PRAGMA user_version')
+          .getSingle();
+      expect(versionRow.read<int>('user_version'), 1);
+      await v1.close();
+
+      final db = await AppDatabase.openEncrypted(
+        file: file,
+        keyHex: _testKey,
+        background: false,
+      );
+      addTearDown(db.close);
+      expect(db.schemaVersion, 3);
+      expect(await db.getSetting('legacy.setting'), 'сохранено в v1');
+      expect(
+        (await db.cachedHash('/legacy/a.png', size: 12, mtimeMs: 34))?.sha256,
+        'legacy-sha',
+      );
+
+      final migratedObjects = await _schemaObjects(db);
+      expect(
+        migratedObjects,
+        containsAll(<String>[
+          'table:ocr_documents',
+          'table:ocr_pages',
+          'table:ocr_blocks',
+          'table:ocr_entities',
+          'table:ocr_fts',
+          'table:recent_files',
+          'index:idx_jobs_status_priority',
+          'index:idx_jobs_created_at',
+          'index:idx_job_logs_job_id',
+          'index:idx_watch_folders_enabled',
+          'index:idx_ocr_documents_sha256',
+          'index:idx_ocr_blocks_doc_page',
+          'index:idx_ocr_entities_doc_kind',
+          'index:idx_recent_files_added_at',
+          'trigger:ocr_documents_fts_ai',
+          'trigger:ocr_documents_fts_ad',
+          'trigger:ocr_documents_fts_au',
+        ]),
+      );
+
+      // Мигрированная схема совпадает со свежей v3 (объекты и колонки).
+      final fresh = AppDatabase.memory(keyHex: _testKey);
+      addTearDown(fresh.close);
+      expect(migratedObjects, await _schemaObjects(fresh));
+      for (final table in <String>[
+        'ocr_documents',
+        'ocr_pages',
+        'ocr_blocks',
+        'ocr_entities',
+        'recent_files',
+      ]) {
+        expect(
+          await _tableColumns(db, table),
+          await _tableColumns(fresh, table),
+          reason: 'колонки $table после миграции',
+        );
+      }
+
+      // FTS, триггеры и каскад работают на мигрированной БД.
+      final id = await db.upsertOcrDocument(
+        path: '/docs/migrated.pdf',
+        text: 'Договор после миграции. Ёжик в тумане.',
+        title: 'Миграция',
+        pageCount: 1,
+        pages: const <OcrPageRecord>[
+          OcrPageRecord(
+            pageNo: 1,
+            width: 100,
+            height: 200,
+            text: 'Договор после миграции',
           ),
-        );
-        await v1.setSetting('legacy.setting', 'сохранено в v1');
-        await v1.putCachedHash(
-          path: '/legacy/a.png',
-          size: 12,
-          mtimeMs: 34,
-          sha256: 'legacy-sha',
-          phash: '0000000000000000',
-        );
-        final v1Objects = await _schemaObjects(v1);
-        expect(v1Objects, isNot(contains('table:ocr_documents')));
-        expect(v1Objects, isNot(contains('table:ocr_fts')));
-        expect(v1Objects, contains('index:idx_jobs_status_priority'));
-        final versionRow = await v1
-            .customSelect('PRAGMA user_version')
-            .getSingle();
-        expect(versionRow.read<int>('user_version'), 1);
-        await v1.close();
+        ],
+        entities: const <OcrEntityRecord>[
+          OcrEntityRecord(kind: 'contract', value: 'Договор'),
+        ],
+      );
+      final hits = await db.searchOcrDocuments('миграции');
+      expect(hits.single.id, id);
+      expect(hits.single.title, 'Миграция');
+      await db.customStatement(
+        "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
+      );
 
-        final db = await AppDatabase.openEncrypted(
-          file: file,
-          keyHex: _testKey,
-          background: false,
-        );
-        addTearDown(db.close);
-        expect(db.schemaVersion, 2);
-        expect(await db.getSetting('legacy.setting'), 'сохранено в v1');
-        expect(
-          (await db.cachedHash('/legacy/a.png', size: 12, mtimeMs: 34))?.sha256,
-          'legacy-sha',
-        );
+      await db.upsertOcrDocument(
+        path: '/docs/migrated.pdf',
+        text: 'Обновлённый текст после миграции.',
+      );
+      expect(await db.searchOcrDocuments('ежик'), isEmpty);
+      expect((await db.searchOcrDocuments('обновленный')).single.id, id);
+      await db.deleteOcrDocument(id);
+      expect(await db.searchOcrDocuments('миграции'), isEmpty);
+      expect(await db.select(db.ocrPages).get(), isEmpty);
+      expect(await db.select(db.ocrEntities).get(), isEmpty);
+      await db.customStatement(
+        "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
+      );
+    });
 
-        final migratedObjects = await _schemaObjects(db);
-        expect(
-          migratedObjects,
-          containsAll(<String>[
-            'table:ocr_documents',
-            'table:ocr_pages',
-            'table:ocr_blocks',
-            'table:ocr_entities',
-            'table:ocr_fts',
-            'index:idx_jobs_status_priority',
-            'index:idx_jobs_created_at',
-            'index:idx_job_logs_job_id',
-            'index:idx_watch_folders_enabled',
-            'index:idx_ocr_documents_sha256',
-            'index:idx_ocr_blocks_doc_page',
-            'index:idx_ocr_entities_doc_kind',
-            'trigger:ocr_documents_fts_ai',
-            'trigger:ocr_documents_fts_ad',
-            'trigger:ocr_documents_fts_au',
-          ]),
-        );
+    test('миграция v2→v3: recent_files создаётся без потери данных, схема совпадает со свежей v3', () async {
+      final file = File(p.join(sandbox.path, 'legacy_v2.sqlite'));
+      final created = await AppDatabase.openEncrypted(
+        file: file,
+        keyHex: _testKey,
+        background: false,
+      );
+      await created.setSetting('legacy.v2', 'данные v2');
+      await created.enqueueJob(
+        id: 'job-v2',
+        kind: 'ocr.recognize',
+        inputJson: '["a.pdf"]',
+      );
+      await created.upsertOcrDocument(
+        path: '/docs/v2.pdf',
+        text: 'Документ из версии 2. Ёжик.',
+      );
+      // Приводим файл к схеме v2: таблицы recent_files тогда ещё не было.
+      await created.customStatement(
+        'DROP INDEX IF EXISTS idx_recent_files_added_at',
+      );
+      await created.customStatement('DROP TABLE recent_files');
+      await created.customStatement('PRAGMA user_version = 2');
+      await created.close();
 
-        // Мигрированная схема совпадает со свежей v2 (объекты и колонки).
-        final fresh = AppDatabase.memory(keyHex: _testKey);
-        addTearDown(fresh.close);
-        expect(migratedObjects, await _schemaObjects(fresh));
-        for (final table in <String>[
-          'ocr_documents',
-          'ocr_pages',
-          'ocr_blocks',
-          'ocr_entities',
-        ]) {
-          expect(
-            await _tableColumns(db, table),
-            await _tableColumns(fresh, table),
-            reason: 'колонки $table после миграции',
-          );
-        }
+      final db = await AppDatabase.openEncrypted(
+        file: file,
+        keyHex: _testKey,
+        background: false,
+      );
+      addTearDown(db.close);
+      expect(db.schemaVersion, 3);
+      expect(await db.getSetting('legacy.v2'), 'данные v2');
+      expect((await db.jobById('job-v2'))!.kind, 'ocr.recognize');
+      expect((await db.searchOcrDocuments('ежик')).single.path, '/docs/v2.pdf');
 
-        // FTS, триггеры и каскад работают на мигрированной БД.
-        final id = await db.upsertOcrDocument(
-          path: '/docs/migrated.pdf',
-          text: 'Договор после миграции. Ёжик в тумане.',
-          title: 'Миграция',
-          pageCount: 1,
-          pages: const <OcrPageRecord>[
-            OcrPageRecord(
-              pageNo: 1,
-              width: 100,
-              height: 200,
-              text: 'Договор после миграции',
-            ),
-          ],
-          entities: const <OcrEntityRecord>[
-            OcrEntityRecord(kind: 'contract', value: 'Договор'),
-          ],
-        );
-        final hits = await db.searchOcrDocuments('миграции');
-        expect(hits.single.id, id);
-        expect(hits.single.title, 'Миграция');
-        await db.customStatement(
-          "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
-        );
+      final migratedObjects = await _schemaObjects(db);
+      expect(migratedObjects, contains('table:recent_files'));
+      expect(migratedObjects, contains('index:idx_recent_files_added_at'));
+      final fresh = AppDatabase.memory(keyHex: _testKey);
+      addTearDown(fresh.close);
+      expect(migratedObjects, await _schemaObjects(fresh));
+      expect(
+        await _tableColumns(db, 'recent_files'),
+        await _tableColumns(fresh, 'recent_files'),
+      );
 
-        await db.upsertOcrDocument(
-          path: '/docs/migrated.pdf',
-          text: 'Обновлённый текст после миграции.',
-        );
-        expect(await db.searchOcrDocuments('ежик'), isEmpty);
-        expect((await db.searchOcrDocuments('обновленный')).single.id, id);
-        await db.deleteOcrDocument(id);
-        expect(await db.searchOcrDocuments('миграции'), isEmpty);
-        expect(await db.select(db.ocrPages).get(), isEmpty);
-        expect(await db.select(db.ocrEntities).get(), isEmpty);
-        await db.customStatement(
-          "INSERT INTO ocr_fts(ocr_fts) VALUES('integrity-check')",
-        );
-      },
-    );
+      await db.recordRecentFile(
+        path: '/docs/v2.pdf',
+        name: 'v2.pdf',
+        sizeBytes: 42,
+        kind: 'dashboard.kind.pdf',
+      );
+      final recent = await db.recentFiles();
+      expect(recent.single.path, '/docs/v2.pdf');
+      expect(recent.single.name, 'v2.pdf');
+      expect(recent.single.sizeBytes, 42);
+      expect(recent.single.kind, 'dashboard.kind.pdf');
+      expect(recent.single.addedAt, greaterThan(0));
+    });
   });
 
   group('AppDatabase: данные', () {
@@ -374,6 +439,78 @@ void main() {
         'security.requirePinOnStart': 'true',
       });
     });
+
+    test(
+      'недавние файлы: запись, дедупликация, лимит 50, удаление и очистка',
+      () async {
+        final base = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+        await db.recordRecentFile(
+          path: '/a/one.pdf',
+          name: 'one.pdf',
+          sizeBytes: 10,
+          kind: 'dashboard.kind.pdf',
+          addedAt: base,
+        );
+        await db.recordRecentFile(
+          path: '/a/two.png',
+          name: 'two.png',
+          sizeBytes: 20,
+          kind: 'dashboard.kind.image',
+          addedAt: base.add(const Duration(seconds: 1)),
+        );
+        expect((await db.recentFiles()).map((file) => file.name), <String>[
+          'two.png',
+          'one.pdf',
+        ]);
+
+        // Повторная запись того же пути обновляет запись и поднимает её в
+        // начало списка без дубликата.
+        await db.recordRecentFile(
+          path: '/a/one.pdf',
+          name: 'one-renamed.pdf',
+          sizeBytes: 11,
+          kind: 'dashboard.kind.pdf',
+          addedAt: base.add(const Duration(seconds: 2)),
+        );
+        final afterDedupe = await db.recentFiles();
+        expect(afterDedupe.map((file) => file.path), <String>[
+          '/a/one.pdf',
+          '/a/two.png',
+        ]);
+        expect(afterDedupe.first.name, 'one-renamed.pdf');
+        expect(afterDedupe.first.sizeBytes, 11);
+
+        // Лимит истории: остаются 50 самых свежих записей.
+        for (var i = 0; i < 60; i++) {
+          await db.recordRecentFile(
+            path: '/bulk/f$i.txt',
+            name: 'f$i.txt',
+            addedAt: base.add(Duration(seconds: 10 + i)),
+          );
+        }
+        final limited = await db.recentFiles(limit: 100);
+        expect(limited, hasLength(50));
+        expect(limited.first.path, '/bulk/f59.txt');
+        expect(limited.last.path, '/bulk/f10.txt');
+        expect(await db.recentFiles(limit: 5), hasLength(5));
+        expect(await db.recentFiles(limit: 0), isEmpty);
+
+        // Удаление по пути и полная очистка.
+        expect(await db.removeRecentFile('/bulk/f59.txt'), 1);
+        expect(await db.removeRecentFile('/bulk/f59.txt'), 0);
+        expect((await db.recentFiles(limit: 1)).single.path, '/bulk/f58.txt');
+        expect(await db.clearRecentFiles(), 49);
+        expect(await db.recentFiles(), isEmpty);
+
+        // Пустой путь и пустое имя отклоняются/подставляются корректно.
+        await expectLater(
+          db.recordRecentFile(path: '   ', name: 'x'),
+          throwsArgumentError,
+        );
+        await db.recordRecentFile(path: r'C:\docs\report.pdf', name: '');
+        expect((await db.recentFiles()).single.name, 'report.pdf');
+      },
+    );
 
     test('жизненный цикл задания: очередь → выполнение → завершение', () async {
       final job = await db.enqueueJob(

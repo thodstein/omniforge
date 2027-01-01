@@ -59,9 +59,7 @@ void main() {
     test(
       'info, геометрия страниц, рендер PNG, текст и структура stext',
       () async {
-        final pdf = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-        );
+        final pdf = await fixture('test/fixtures/pdf/test-3page.pdf');
         final info = await engine.info(pdf);
         expect(info.pageCount, 3);
         expect(info.encrypted, isFalse);
@@ -104,14 +102,8 @@ void main() {
     test(
       'merge и extractPages: порядок, дубликаты, ошибки пустого входа',
       () async {
-        final a = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-          'a.pdf',
-        );
-        final b = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/multipage-6.pdf',
-          'b.pdf',
-        );
+        final a = await fixture('test/fixtures/pdf/test-3page.pdf', 'a.pdf');
+        final b = await fixture('test/fixtures/pdf/multipage-6.pdf', 'b.pdf');
         final merged = File(p.join(sandbox.path, 'merged.pdf'));
         await engine.merge(<File>[a, b], merged);
         expect((await engine.info(merged)).pageCount, 9);
@@ -144,9 +136,7 @@ void main() {
     );
 
     test('overlay: водяной знак и постраничные номера на всех страницах', () async {
-      final base = await fixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final base = await fixture('test/fixtures/pdf/test-3page.pdf');
       final sizes = const <PdfSize>[
         PdfSize(419.53, 595.28),
         PdfSize(419.53, 595.28),
@@ -237,9 +227,7 @@ void main() {
     test(
       'шифрование AES-256 с правами, расшифровка и неверный пароль',
       () async {
-        final clear = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-        );
+        final clear = await fixture('test/fixtures/pdf/test-3page.pdf');
         final encrypted = File(p.join(sandbox.path, 'encrypted.pdf'));
         await engine.encrypt(
           clear,
@@ -299,9 +287,7 @@ void main() {
     test(
       'repair восстанавливает XRef, но отклоняет не-PDF, не трогая исходник',
       () async {
-        final original = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-        );
+        final original = await fixture('test/fixtures/pdf/test-3page.pdf');
         final bytes = await original.readAsBytes();
         final textBytes = latin1.decode(bytes);
         final index = textBytes.lastIndexOf('startxref');
@@ -322,9 +308,7 @@ void main() {
         expect((await engine.info(repaired)).pageCount, 3);
         expect(await damaged.readAsBytes(), damagedBytes);
 
-        final garbage = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/hostile/garbage.pdf',
-        );
+        final garbage = await fixture('test/fixtures/pdf/garbage.pdf');
         final failed = File(p.join(sandbox.path, 'failed.pdf'));
         await expectLater(
           engine.repair(garbage, failed),
@@ -335,9 +319,7 @@ void main() {
     );
 
     test('сжатие пресетами Screen/Office/Print и до целевого веса', () async {
-      final scan = await fixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/ocr-scanned.pdf',
-      );
+      final scan = await fixture('test/fixtures/pdf/ocr-scanned.pdf');
       final originalBytes = await scan.length();
       final screen = File(p.join(sandbox.path, 'screen.pdf'));
       final screenResult = await engine.compress(
@@ -400,9 +382,7 @@ void main() {
     }, skip: available ? false : 'PDF-движки не установлены');
 
     test('applyPagePlan: перестановка/удаление, поворот, обрезка, A4, пустые листы', () async {
-      final source = await fixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await fixture('test/fixtures/pdf/mushroom-life.pdf');
       final originalInfo = await engine.info(source);
       expect(originalInfo.pageCount, 4);
       final originalPage0Text = await text(source, page: 2);
@@ -445,7 +425,7 @@ void main() {
 
       final autoTrimmed = File(p.join(sandbox.path, 'autotrim.pdf'));
       final page = await fixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+        'test/fixtures/pdf/test-3page.pdf',
         'autotrim_src.pdf',
       );
       final before = await engine.pageGeometries(page);
@@ -459,9 +439,7 @@ void main() {
     }, skip: available ? false : 'PDF-движки не установлены');
 
     test('redact: необратимо удаляет текст страницы, сохраняет остальные и метаданные чисты', () async {
-      final source = await fixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await fixture('test/fixtures/pdf/mushroom-life.pdf');
       final structured = await engine.extractStructured(source);
       final titleLine = structured.pages.first.lines.firstWhere(
         (line) => line.text.contains('Lifecycle'),
@@ -499,9 +477,7 @@ void main() {
     test(
       'redact на повёрнутой странице: координаты отображаемой страницы',
       () async {
-        final base = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-        );
+        final base = await fixture('test/fixtures/pdf/test-3page.pdf');
         final rotated = File(p.join(sandbox.path, 'rotated.pdf'));
         await engine.applyPagePlan(base, rotated, const <PdfPagePlanItem>[
           PdfPagePlanItem.source(0, rotation: 90),
@@ -534,9 +510,7 @@ void main() {
     );
 
     test('sanitizeMetadata, linearize, validate и оглавление', () async {
-      final source = await fixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await fixture('test/fixtures/pdf/mushroom-life.pdf');
       expect((await engine.info(source)).metadata, isNotEmpty);
       final clean = File(p.join(sandbox.path, 'clean.pdf'));
       await engine.sanitizeMetadata(source, clean);
@@ -590,9 +564,7 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
     }, skip: available ? false : 'PDF-движки не установлены');
 
     test('PDF/A: структурный экспорт с XMP и OutputIntent, отказ без встроенных шрифтов', () async {
-      final source = await fixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await fixture('test/fixtures/pdf/mushroom-life.pdf');
       final icc = File('assets/icc/sRGB2014.icc');
       final target = File(p.join(sandbox.path, 'pdfa.pdf'));
       await engine.convertToPdfA(
@@ -612,9 +584,9 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
         contains('Mushroom'),
       );
 
-      final noFonts = await fixture(
-        'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
-      );
+      final noFonts = await fixture('test/fixtures/pdf/test-3page.pdf');
+      expect(await engine.nonEmbeddedFonts(source), isEmpty);
+      expect(await engine.nonEmbeddedFonts(noFonts), contains('Helvetica'));
       await expectLater(
         engine.convertToPdfA(
           noFonts,
@@ -637,9 +609,7 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
     test(
       'AcroForm: чтение полей, заполнение кириллицей, flatten и read-only',
       () async {
-        final form = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
-        );
+        final form = await fixture('test/fixtures/pdf/form-acroform.pdf');
         final fields = await engine.formFields(form);
         final names = fields.map((field) => field.name).toSet();
         expect(
@@ -671,6 +641,11 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
           fields.firstWhere((field) => field.name == 'plan').type,
           'choice',
         );
+        final radioField = fields.firstWhere(
+          (field) => field.name == 'color_pick',
+        );
+        expect(radioField.type, 'radio');
+        expect(radioField.options, containsAll(<String>['Yes', 'No']));
 
         final filled = File(p.join(sandbox.path, 'filled.pdf'));
         await engine.fillForm(form, filled, const <String, String>{
@@ -699,6 +674,105 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
           'Pro',
         );
 
+        // Radio-группа: реальное переключение on-state через объекты виджетов,
+        // а не молчаливый пропуск.
+        final radioSelected = File(p.join(sandbox.path, 'radio_yes.pdf'));
+        final radioResult = await engine.fillFormWithReport(
+          form,
+          radioSelected,
+          const <String, String>{'color_pick': 'Yes'},
+          flatten: false,
+        );
+        expect(radioResult.filledFields, <String>['color_pick']);
+        expect(radioResult.unfilledFields, isEmpty);
+        expect(radioResult.radioFields, isEmpty);
+        expect(await engine.validate(radioSelected), isTrue);
+        expect(
+          (await engine.formFields(radioSelected))
+              .firstWhere((field) => field.name == 'color_pick')
+              .value,
+          'Yes',
+        );
+
+        final radioOther = File(p.join(sandbox.path, 'radio_no.pdf'));
+        final radioOtherResult = await engine.fillFormWithReport(
+          radioSelected,
+          radioOther,
+          const <String, String>{'color_pick': 'no'},
+          flatten: false,
+        );
+        expect(radioOtherResult.filledFields, <String>['color_pick']);
+        expect(
+          (await engine.formFields(radioOther))
+              .firstWhere((field) => field.name == 'color_pick')
+              .value,
+          'No',
+        );
+
+        final radioBad = File(p.join(sandbox.path, 'radio_bad.pdf'));
+        final radioBadResult = await engine.fillFormWithReport(
+          form,
+          radioBad,
+          const <String, String>{'color_pick': 'Purple'},
+          flatten: false,
+        );
+        expect(radioBadResult.filledFields, isEmpty);
+        expect(radioBadResult.unfilledFields, <String>['color_pick']);
+        expect(radioBadResult.radioFields, <String>['color_pick']);
+        expect(
+          (await engine.formFields(radioBad))
+              .firstWhere((field) => field.name == 'color_pick')
+              .value,
+          anyOf(isNull, 'Off'),
+        );
+
+        final partialResult = await engine.fillFormWithReport(
+          form,
+          File(p.join(sandbox.path, 'partial_form.pdf')),
+          const <String, String>{
+            'full_name': 'Пётр',
+            'reference': 'HACK',
+            'no_such_field': 'X',
+          },
+          flatten: false,
+        );
+        expect(partialResult.filledFields, <String>['full_name']);
+        expect(
+          partialResult.unfilledFields,
+          containsAll(<String>['reference', 'no_such_field']),
+        );
+
+        // Выбранный radio виден в отрендеренном/объединённом виде.
+        final radioFlatYes = File(p.join(sandbox.path, 'radio_flat_yes.pdf'));
+        await engine.fillForm(form, radioFlatYes, const <String, String>{
+          'color_pick': 'Yes',
+        }, flatten: true);
+        expect(await engine.formFields(radioFlatYes), isEmpty);
+        final radioFlatNone = File(p.join(sandbox.path, 'radio_flat_none.pdf'));
+        await engine.fillForm(
+          form,
+          radioFlatNone,
+          const <String, String>{},
+          flatten: true,
+        );
+        final pngYes = File(p.join(sandbox.path, 'radio_flat_yes.png'));
+        final pngNone = File(p.join(sandbox.path, 'radio_flat_none.png'));
+        await engine.renderPage(radioFlatYes, 0, pngYes, dpi: 72);
+        await engine.renderPage(radioFlatNone, 0, pngNone, dpi: 72);
+        final imageYes = img.decodePng(await pngYes.readAsBytes())!;
+        final imageNone = img.decodePng(await pngNone.readAsBytes())!;
+        expect(imageYes.width, imageNone.width);
+        expect(imageYes.height, imageNone.height);
+        var differingPixels = 0;
+        for (var y = 0; y < imageYes.height; y++) {
+          for (var x = 0; x < imageYes.width; x++) {
+            final a = imageYes.getPixel(x, y);
+            final b = imageNone.getPixel(x, y);
+            if (a.r != b.r || a.g != b.g || a.b != b.b) differingPixels++;
+          }
+        }
+        expect(differingPixels, greaterThan(0));
+
         final flat = File(p.join(sandbox.path, 'flat.pdf'));
         await engine.fillForm(form, flat, const <String, String>{
           'full_name': 'Мария Иванова',
@@ -722,9 +796,7 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
     });
 
     test('readMetadata/updateMetadata: Info и XMP, очистка полей, stripAll, вложения', () async {
-      final source = await fixture(
-        'donors/Stirling-PDF/app/core/src/test/resources/pdftexteditor/mushroom-life.pdf',
-      );
+      final source = await fixture('test/fixtures/pdf/mushroom-life.pdf');
       final before = await engine.readMetadata(source);
       expect(before.title, isNull);
       expect(before.author, isNull);
@@ -822,7 +894,7 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
       expect(strippedRaw, isNot(contains('xmpmeta')));
 
       final portfolio = await fixture(
-        'donors/Stirling-PDF/frontend/src/editor/core/tests/test-fixtures/viewer-portfolio-sample.pdf',
+        'test/fixtures/pdf/viewer-portfolio-sample.pdf',
         'portfolio.pdf',
       );
       Future<Map<String, Object?>> attachmentsOf(File file) async {
@@ -872,11 +944,131 @@ doc.save(${jsonEncode(withBookmarks.path.replaceAll('\\', '/'))}, "garbage=dedup
       );
     }, skip: available ? false : 'PDF-движки не установлены');
 
+    test('readMetadata/updateMetadata: XMP-only поля, сохранение pdfaid и неизвестных свойств', () async {
+      final base = await fixture(
+        'test/fixtures/pdf/test-3page.pdf',
+        'xmp_base.pdf',
+      );
+      const xmp =
+          '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+          '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+          '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+          '<rdf:Description rdf:about="" '
+          'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+          'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+          'xmlns:pdf="http://ns.adobe.com/pdf/1.3/" '
+          'xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" '
+          'xmlns:custom="https://example.test/ns">'
+          '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">'
+          'XMP заголовок</rdf:li></rdf:Alt></dc:title>'
+          '<dc:creator><rdf:Seq><rdf:li>Автор XMP</rdf:li></rdf:Seq>'
+          '</dc:creator>'
+          '<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'
+          'Описание XMP</rdf:li></rdf:Alt></dc:description>'
+          '<pdf:Keywords>ключ1, ключ2</pdf:Keywords>'
+          '<xmp:CreatorTool>XMP инструмент</xmp:CreatorTool>'
+          '<pdf:Producer>XMP продюсер</pdf:Producer>'
+          '<xmp:CreateDate>D:20260101000000Z</xmp:CreateDate>'
+          '<xmp:ModifyDate>D:20260102000000Z</xmp:ModifyDate>'
+          '<pdfaid:part>2</pdfaid:part>'
+          '<pdfaid:conformance>B</pdfaid:conformance>'
+          '<custom:Keep>неизвестное свойство</custom:Keep>'
+          '</rdf:Description></rdf:RDF></x:xmpmeta>'
+          '<?xpacket end="w"?>';
+      final xmpBytes = utf8.encode(xmp);
+      final writes = StringBuffer();
+      for (final byte in xmpBytes) {
+        writes.writeln('xmpBuf.writeByte(${byte & 0xFF});');
+      }
+      final scriptFile = File(p.join(sandbox.path, 'embed_xmp.js'));
+      await scriptFile.writeAsString('''
+var doc = new PDFDocument(${jsonEncode(base.absolute.path.replaceAll('\\', '/'))});
+var xmpBuf = new Buffer(null);
+$writes
+var meta = doc.addStream(xmpBuf, doc.newDictionary());
+meta.put("Type", doc.newName("Metadata"));
+meta.put("Subtype", doc.newName("XML"));
+doc.getTrailer().delete("Info");
+doc.getTrailer().get("Root").put("Metadata", meta);
+doc.save(${jsonEncode(p.join(sandbox.path, 'xmp_only.pdf').replaceAll('\\', '/'))}, "garbage=deduplicate,compress=yes");
+''');
+      final embed = await Process.run(
+        mutool,
+        <String>['run', scriptFile.path],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      expect(embed.exitCode, 0, reason: '${embed.stdout}\n${embed.stderr}');
+      final xmpOnly = File(p.join(sandbox.path, 'xmp_only.pdf'));
+
+      final meta = await engine.readMetadata(xmpOnly);
+      expect(meta.hasXmp, isTrue);
+      expect(meta.title, 'XMP заголовок');
+      expect(meta.author, 'Автор XMP');
+      expect(meta.subject, 'Описание XMP');
+      expect(meta.keywords, 'ключ1, ключ2');
+      expect(meta.creator, 'XMP инструмент');
+      expect(meta.producer, 'XMP продюсер');
+      expect(meta.creationDate, 'D:20260101000000Z');
+      expect(meta.modDate, 'D:20260102000000Z');
+      expect(meta.pdfaPart, 2);
+      expect(meta.pdfaConformance, 'b');
+      expect(meta.hasPdfaMarker, isTrue);
+      expect((await engine.info(xmpOnly)).metadata['title'], 'XMP заголовок');
+
+      final updated = File(p.join(sandbox.path, 'xmp_updated.pdf'));
+      await engine.updateMetadata(
+        xmpOnly,
+        updated,
+        update: const PdfMetadataUpdate(title: 'Обновлённый заголовок'),
+      );
+      expect(await engine.validate(updated), isTrue);
+      final updatedMeta = await engine.readMetadata(updated);
+      expect(updatedMeta.title, 'Обновлённый заголовок');
+      expect(updatedMeta.author, 'Автор XMP');
+      expect(updatedMeta.subject, 'Описание XMP');
+      expect(updatedMeta.keywords, 'ключ1, ключ2');
+      expect(updatedMeta.creator, 'XMP инструмент');
+      expect(updatedMeta.producer, 'XMP продюсер');
+      expect(updatedMeta.pdfaPart, 2);
+      expect(updatedMeta.pdfaConformance, 'b');
+      final rawUpdated = latin1.decode(
+        await updated.readAsBytes(),
+        allowInvalid: true,
+      );
+      expect(rawUpdated, contains('pdfaid:part'));
+      expect(rawUpdated, contains('pdfaid:conformance'));
+      expect(rawUpdated, contains('custom:Keep'));
+      expect(rawUpdated, contains('xmlns:custom'));
+      expect(rawUpdated, isNot(contains('неизвестное свойство')));
+
+      // stripAll полностью пересобирает XMP: pdfaid и неизвестные свойства уходят.
+      final stripped = File(p.join(sandbox.path, 'xmp_stripped.pdf'));
+      await engine.updateMetadata(
+        updated,
+        stripped,
+        update: const PdfMetadataUpdate(
+          stripAll: true,
+          title: 'Только заголовок',
+        ),
+      );
+      final strippedMeta = await engine.readMetadata(stripped);
+      expect(strippedMeta.title, 'Только заголовок');
+      expect(strippedMeta.pdfaPart, isNull);
+      expect(strippedMeta.pdfaConformance, isNull);
+      final rawStripped = latin1.decode(
+        await stripped.readAsBytes(),
+        allowInvalid: true,
+      );
+      expect(rawStripped, isNot(contains('pdfaid:part')));
+      expect(rawStripped, isNot(contains('custom:Keep')));
+    }, skip: available ? false : 'PDF-движки не установлены');
+
     test(
       'flatten: аннотации, формы, удаление аннотаций и сохранение виджетов',
       () async {
         final base = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/test-3page.pdf',
+          'test/fixtures/pdf/test-3page.pdf',
           'base.pdf',
         );
         final annotated = File(p.join(sandbox.path, 'annotated.pdf'));
@@ -950,9 +1142,7 @@ doc.save(${jsonEncode(annotated.path.replaceAll('\\', '/'))}, "garbage=deduplica
         expect(removedText, isNot(contains('Примечание FreeText')));
         expect(removedText, contains('Page 1'));
 
-        final form = await fixture(
-          'donors/SnapOtter/tests/fixtures/document/valid/form-acroform.pdf',
-        );
+        final form = await fixture('test/fixtures/pdf/form-acroform.pdf');
         final filled = File(p.join(sandbox.path, 'form_filled.pdf'));
         await engine.fillForm(form, filled, const <String, String>{
           'full_name': 'Мария Иванова',

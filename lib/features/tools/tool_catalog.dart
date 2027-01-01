@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/content/donor_content.dart';
 import '../archive_tools/archive_tools_screen.dart';
 import '../convert/document_tools_screen.dart';
 import '../image_tools/image_tools_screen.dart';
@@ -14,11 +15,16 @@ import '../utilities/qr_tool_screen.dart';
 import '../utilities/text_tools_screen.dart';
 
 /// Категория инструмента для хаба, поиска и командной палитры.
+///
+/// Порядок соответствует пользовательским задачам: работа с документами и
+/// сканами, PDF, изображениями, медиа, архивами, автоматизацией,
+/// безопасностью и быстрыми утилитами.
 enum ToolCategory {
   documents,
   pdf,
   images,
   media,
+  archives,
   automation,
   security,
   utilities;
@@ -179,7 +185,7 @@ abstract final class ToolCatalog {
       icon: Icons.folder_zip_outlined,
       titleKey: 'tools.archives.title',
       descriptionKey: 'tools.archives.desc',
-      category: ToolCategory.media,
+      category: ToolCategory.archives,
       keywords: <String>[
         'архивы',
         'zip',
@@ -232,7 +238,7 @@ abstract final class ToolCatalog {
       icon: Icons.document_scanner_outlined,
       titleKey: 'tools.scanner.title',
       descriptionKey: 'tools.scanner.desc',
-      category: ToolCategory.media,
+      category: ToolCategory.documents,
       keywords: <String>[
         'сканер',
         'камера',
@@ -304,6 +310,20 @@ abstract final class ToolCatalog {
       if (entry.id == id) return entry;
     }
     return null;
+  }
+
+  /// Уникальные инструменты подборки в порядке списка `toolIds`.
+  ///
+  /// Дубликаты и отсутствующие в каталоге идентификаторы отбрасываются, чтобы
+  /// счётчики подборок всегда совпадали с числом реально доступных карточек.
+  static List<ToolEntry> entriesForCollection(ToolCollection collection) {
+    final seen = <String>{};
+    return <ToolEntry>[
+      for (final id in collection.toolIds)
+        if (seen.add(id)) ...<ToolEntry>[
+          if (byId(id) case final ToolEntry entry) entry,
+        ],
+    ];
   }
 
   static Widget _buildImageTools(BuildContext context) =>

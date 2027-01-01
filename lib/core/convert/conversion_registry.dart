@@ -518,6 +518,20 @@ abstract final class ConversionRegistry {
       'ppm',
       'pgm',
       'pbm',
+      // Векторные и многослойные исходники ImageMagick, а также RAW-фото
+      // (на Windows читаются ImageMagick; на Android отсекаются проверкой
+      // supportedInputExtensions в convert.file).
+      'svg',
+      'psd',
+      'xcf',
+      'raw',
+      'cr2',
+      'cr3',
+      'nef',
+      'arw',
+      'dng',
+      'orf',
+      'rw2',
     ];
     const imageTargets = <String>[
       'jpg',

@@ -16,10 +16,16 @@ class PrintSheetSize {
 /// Раскладка страниц для печати: N-up, буклет и разрезка разворотов.
 ///
 /// Композиция выполняется растрово через пакет `image` из PNG-рендеров
-/// страниц (96–150 DPI), затем листы упаковываются в PDF движком/PdfOverlayBuilder.
+/// страниц (по умолчанию 200 DPI; допустимо 72–600 DPI — печатное качество),
+/// затем листы упаковываются в PDF движком/PdfOverlayBuilder.
 abstract final class PdfPrintLayout {
   static const double a4WidthPt = 595.28;
   static const double a4HeightPt = 841.89;
+
+  /// DPI рендера/листа по умолчанию (печатное качество вместо 96 DPI).
+  static const int defaultDpi = 200;
+  static const int minDpi = 72;
+  static const int maxDpi = 600;
 
   /// Сетка (колонки, строки) для N страниц на листе.
   static ({int columns, int rows}) gridFor(int perSheet) {
@@ -46,10 +52,10 @@ abstract final class PdfPrintLayout {
   /// Пиксельные размеры листа при данном DPI.
   static ({int width, int height}) sheetPixels({
     bool landscape = false,
-    int dpi = 96,
+    int dpi = defaultDpi,
   }) {
-    if (dpi < 36 || dpi > 300) {
-      throw ArgumentError.value(dpi, 'dpi', 'Допустимо 36…300 DPI');
+    if (dpi < minDpi || dpi > maxDpi) {
+      throw ArgumentError.value(dpi, 'dpi', 'Допустимо 72…600 DPI');
     }
     final widthPt = landscape ? a4HeightPt : a4WidthPt;
     final heightPt = landscape ? a4WidthPt : a4HeightPt;
@@ -66,7 +72,7 @@ abstract final class PdfPrintLayout {
     required List<Uint8List> pagePngs,
     int perSheet = 4,
     bool landscape = false,
-    int dpi = 96,
+    int dpi = defaultDpi,
     int gap = 8,
     int margin = 14,
     bool borders = true,
@@ -146,7 +152,7 @@ abstract final class PdfPrintLayout {
   static List<Uint8List> composeBooklet({
     required int pageCount,
     required Uint8List? Function(int index) pageByOrder,
-    int dpi = 96,
+    int dpi = defaultDpi,
   }) {
     if (pageCount <= 0) {
       throw ArgumentError.value(pageCount, 'pageCount', 'Нет страниц');

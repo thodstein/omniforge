@@ -106,6 +106,8 @@ abstract final class ApiJobFormMapper {
     'data_path': 'data',
     'left_path': 'left',
     'right_path': 'right',
+    'custom_model': 'customModel',
+    'custom_keys': 'customKeys',
   };
 
   /// Собирает тело запроса для эндпоинта [endpoint] из полей формы и файлов.

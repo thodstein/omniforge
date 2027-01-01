@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsRole;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
@@ -30,11 +32,14 @@ class WorkspaceHeader extends StatelessWidget {
     final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          title,
-          style: theme.textTheme.headlineSmall,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            style: theme.textTheme.headlineSmall,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
           const SizedBox(height: OmniSpace.xs),
@@ -123,19 +128,20 @@ class SurfacePanel extends StatelessWidget {
     switch (tone) {
       case SurfaceTone.raised:
         background = scheme.surfaceContainerLow;
-        border = scheme.outlineVariant;
+        // Контрастная граница карточки (≥ 3:1 к поверхности).
+        border = scheme.outline;
       case SurfaceTone.subtle:
         background = scheme.surfaceContainer;
-        border = scheme.outlineVariant;
+        border = scheme.outline;
       case SurfaceTone.accent:
         background = scheme.primaryContainer;
-        border = scheme.primary.withValues(alpha: 0.35);
+        border = scheme.primary;
       case SurfaceTone.warning:
         background = tokens.warningContainer;
-        border = tokens.warning.withValues(alpha: 0.4);
+        border = tokens.warning;
       case SurfaceTone.confirmed:
         background = tokens.confirmedContainer;
-        border = tokens.confirmed.withValues(alpha: 0.4);
+        border = tokens.confirmed;
     }
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(OmniSpace.radiusLg),
@@ -146,12 +152,20 @@ class SurfacePanel extends StatelessWidget {
       color: background,
       shape: shape,
       clipBehavior: Clip.antiAlias,
-      child: onTap == null ? content : InkWell(onTap: onTap, child: content),
+      child: onTap == null
+          ? content
+          : InkWell(
+              excludeFromSemantics: semanticLabel != null,
+              onTap: onTap,
+              child: content,
+            ),
     );
     if (semanticLabel != null) {
-      panel = Semantics(
+      panel = OmniSemantics(
         label: semanticLabel,
         button: onTap != null,
+        excludeSemantics: true,
+        onTap: onTap,
         child: panel,
       );
     }
@@ -203,29 +217,33 @@ class StatusPill extends StatelessWidget {
         foreground = scheme.onErrorContainer;
     }
     final textStyle = Theme.of(context).textTheme.labelSmall
-        ?.copyWith(color: foreground, fontWeight: FontWeight.w700);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (icon != null) ...<Widget>[
-            Icon(icon, size: 13, color: foreground),
-            const SizedBox(width: 4),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textStyle,
+        ?.copyWith(color: foreground, fontWeight: FontWeight.w600);
+    return OmniSemantics(
+      label: label,
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (icon != null) ...<Widget>[
+              Icon(icon, size: 13, color: foreground),
+              const SizedBox(width: 4),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textStyle,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -284,7 +302,11 @@ class IconTile extends StatelessWidget {
       child: Icon(icon, size: iconSize ?? size * 0.52, color: foreground),
     );
     if (semanticLabel == null) return tile;
-    return Semantics(label: semanticLabel, child: tile);
+    return OmniSemantics(
+      label: semanticLabel,
+      excludeSemantics: true,
+      child: tile,
+    );
   }
 }
 
@@ -520,12 +542,13 @@ class ActionTile extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
         side: BorderSide(
-          color: selected ? scheme.primary : scheme.outlineVariant,
+          color: selected ? scheme.primary : scheme.outline,
           width: selected ? 1.5 : 1,
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        excludeFromSemantics: true,
         onTap: onTap,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
@@ -583,8 +606,14 @@ class ActionTile extends StatelessWidget {
         ),
       ),
     );
-    if (semanticLabel == null) return surface;
-    return Semantics(label: semanticLabel, button: true, child: surface);
+    return OmniSemantics(
+      label: semanticLabel,
+      button: true,
+      selected: selected,
+      excludeSemantics: semanticLabel != null,
+      onTap: onTap,
+      child: surface,
+    );
   }
 }
 
@@ -652,21 +681,320 @@ class KeyboardHint extends StatelessWidget {
     final foreground = onDark ? Colors.white : scheme.onSurfaceVariant;
     final border = onDark
         ? Colors.white.withValues(alpha: 0.32)
-        : scheme.outlineVariant;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
-        border: Border.all(color: border),
-      ),
-      child: Text(
-        label,
-        style: theme.textTheme.labelSmall?.copyWith(
-          color: foreground,
-          fontWeight: FontWeight.w700,
+        : scheme.outline;
+    // Компактная подсказка клавиш: как и подписи NavigationBar, ограничиваем
+    // масштаб (до 1.3), чтобы клавиша не распирала строку при крупном тексте.
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
+          border: Border.all(color: border),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: foreground,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );
   }
+}
+
+/// Обёртка доступности для интерактивных элементов и состояний.
+///
+/// Явно задаёт роль, состояние выбора/переключения и действие нажатия,
+/// а при заданной текстовой метке исключает дублирующую семантику детей
+/// через [excludeSemantics].
+class OmniSemantics extends StatelessWidget {
+  const OmniSemantics({
+    super.key,
+    required this.child,
+    this.label,
+    this.hint,
+    this.button = false,
+    this.selected,
+    this.toggled,
+    this.enabled,
+    this.excludeSemantics = false,
+    this.onTap,
+    this.role,
+    this.container = true,
+  });
+
+  final Widget child;
+  final String? label;
+  final String? hint;
+  final bool button;
+  final bool? selected;
+  final bool? toggled;
+  final bool? enabled;
+  final bool excludeSemantics;
+  final VoidCallback? onTap;
+  final SemanticsRole? role;
+  final bool container;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: container,
+      label: label,
+      hint: hint,
+      button: button ? true : null,
+      selected: selected,
+      toggled: toggled,
+      enabled: enabled,
+      excludeSemantics: excludeSemantics,
+      onTap: onTap,
+      role: role,
+      child: child,
+    );
+  }
+}
+
+/// Поверхность с ховером, фокусным кольцом и семантикой выбора/переключения.
+///
+/// Используется для элементов списков и палитры команд: на десктопе
+/// подсвечивает ховер и фокус, на мобильном сохраняет тач-таргет ≥ 48 dp.
+class HoverSurface extends StatefulWidget {
+  const HoverSurface({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.selected = false,
+    this.enabled = true,
+    this.autofocus = false,
+    this.focusNode,
+    this.borderRadius,
+    this.padding = EdgeInsets.zero,
+    this.minHeight = 48,
+    this.semanticLabel,
+    this.semanticHint,
+    this.toggled,
+    this.selectedSemantics = true,
+    this.backgroundColor,
+    this.borderColor,
+    this.role,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool selected;
+  final bool enabled;
+  final bool autofocus;
+  final FocusNode? focusNode;
+  final BorderRadius? borderRadius;
+  final EdgeInsetsGeometry padding;
+  final double? minHeight;
+  final String? semanticLabel;
+  final String? semanticHint;
+  final bool? toggled;
+  final bool selectedSemantics;
+  final Color? backgroundColor;
+  final Color? borderColor;
+  final SemanticsRole? role;
+
+  @override
+  State<HoverSurface> createState() => _HoverSurfaceState();
+}
+
+class _HoverSurfaceState extends State<HoverSurface> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  void _setHovered(bool value) {
+    if (_hovered == value || !mounted) return;
+    setState(() => _hovered = value);
+  }
+
+  void _setFocused(bool value) {
+    if (_focused == value || !mounted) return;
+    setState(() => _focused = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius =
+        widget.borderRadius ?? BorderRadius.circular(OmniSpace.radiusMd);
+    final interactive =
+        widget.enabled && (widget.onTap != null || widget.onLongPress != null);
+    final baseFill =
+        widget.backgroundColor ??
+        (widget.selected
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerLow);
+    final Color fill = interactive && _hovered
+        ? Color.alphaBlend(scheme.onSurface.withValues(alpha: 0.04), baseFill)
+        : baseFill;
+    final Color border = !widget.enabled
+        ? scheme.outlineVariant
+        : _focused || widget.selected
+        ? scheme.primary
+        : widget.borderColor ?? scheme.outline;
+    final double borderWidth = _focused ? 2 : (widget.selected ? 1.5 : 1);
+    final shape = RoundedRectangleBorder(borderRadius: radius);
+    final content = ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: widget.minHeight == null ? 0 : widget.minHeight!,
+      ),
+      child: Padding(padding: widget.padding, child: widget.child),
+    );
+    return OmniSemantics(
+      label: widget.semanticLabel,
+      hint: widget.semanticHint,
+      button: widget.onTap != null || widget.onLongPress != null,
+      selected: widget.selectedSemantics ? widget.selected : null,
+      toggled: widget.toggled,
+      enabled: widget.enabled,
+      excludeSemantics: widget.semanticLabel != null,
+      onTap: interactive ? widget.onTap : null,
+      role: widget.role,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+        decoration: BoxDecoration(
+          color: fill,
+          borderRadius: radius,
+          border: Border.all(color: border, width: borderWidth),
+          boxShadow: _focused
+              ? <BoxShadow>[
+                  BoxShadow(
+                    color: scheme.primary.withValues(alpha: 0.35),
+                    blurRadius: 0,
+                    spreadRadius: 2,
+                  ),
+                ]
+              : null,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          clipBehavior: Clip.antiAlias,
+          shape: shape,
+          child: InkWell(
+            focusNode: widget.focusNode,
+            autofocus: widget.autofocus,
+            canRequestFocus: widget.enabled,
+            excludeFromSemantics: true,
+            borderRadius: radius,
+            onTap: interactive ? widget.onTap : null,
+            onLongPress: interactive ? widget.onLongPress : null,
+            onHover: interactive ? _setHovered : null,
+            onFocusChange: widget.enabled ? _setFocused : null,
+            mouseCursor: interactive
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            child: content,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Каркас страницы с единственным заголовком, действиями, SafeArea и
+/// ограничением ширины контента.
+///
+/// Заголовок строится через [WorkspaceHeader]; действия переносятся на узких
+/// экранах. [scrollable] включает вертикальную прокрутку содержимого,
+/// [padding] задаёт внешние отступы, [maxWidth] — максимальную ширину
+/// колонки контента.
+class OmniPageScaffold extends StatelessWidget {
+  const OmniPageScaffold({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.actions = const <Widget>[],
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(20, 20, 20, 0),
+    this.maxWidth = OmniSpace.contentMaxWidth,
+    this.scrollable = false,
+    this.scrollController,
+    this.bottomPadding = OmniSpace.xl,
+    this.backgroundColor,
+    this.safeArea = true,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> actions;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double maxWidth;
+  final bool scrollable;
+  final ScrollController? scrollController;
+  final double bottomPadding;
+  final Color? backgroundColor;
+  final bool safeArea;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget content;
+    if (scrollable) {
+      content = Expanded(
+        child: SingleChildScrollView(
+          controller: scrollController,
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          child: child,
+        ),
+      );
+    } else {
+      content = Expanded(
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          child: child,
+        ),
+      );
+    }
+    final layout = Padding(
+      padding: padding,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              WorkspaceHeader(
+                title: title,
+                subtitle: subtitle,
+                actions: actions,
+              ),
+              const SizedBox(height: OmniSpace.lg),
+              content,
+            ],
+          ),
+        ),
+      ),
+    );
+    return Scaffold(
+      backgroundColor: backgroundColor,
+      body: safeArea ? SafeArea(child: layout) : layout,
+    );
+  }
+}
+
+/// Синоним [OmniPageScaffold] для экранов рабочей области.
+class WorkspaceScaffold extends OmniPageScaffold {
+  const WorkspaceScaffold({
+    super.key,
+    required super.title,
+    super.subtitle,
+    super.actions,
+    required super.child,
+    super.padding,
+    super.maxWidth,
+    super.scrollable,
+    super.scrollController,
+    super.bottomPadding,
+    super.backgroundColor,
+    super.safeArea,
+  });
 }

@@ -8,7 +8,8 @@
 - **Документация:** [`SPEC.md`](SPEC.md) — полное ТЗ; [`INTEGRATION_API.md`](INTEGRATION_API.md) — REST/WS/CLI/Android
   IPC и контракт `.omniforge.json`; [`AGENT_PLAYBOOK.md`](AGENT_PLAYBOOK.md) — манифест движков, доноры и чек-листы
   этапов; [`ARCHITECTURE.md`](ARCHITECTURE.md) — архитектура; [`PROGRESS.md`](PROGRESS.md) — статус этапов;
-  [`AGENTS.md`](AGENTS.md) — правила для AI-агентов.
+  [`docs/09_DONORS.md`](docs/09_DONORS.md) — матрица использования локальных доноров; [`AGENTS.md`](AGENTS.md) —
+  правила для AI-агентов.
 
 ## Возможности (по этапам ТЗ)
 
@@ -20,7 +21,7 @@
 | 4    | ✅ Офлайн OCR: RapidOCR-json v1.1.0 (Windows) / ONNX Runtime Android, нормализатор омоглифов и CER-фикстуры, TXT/Markdown/таблицы XLSX+CSV, 8 режимов раскладки текста Umi-OCR (одна/несколько колонок, абзацы/строки/код), игнорируемые области (полосы и JSON-прямоугольники), Searchable PDF (невидимый слой), реквизиты `.omniforge.json`, FTS5-поиск, dHash-дубликаты, быстрый захват экрана/буфера Windows (сборки/тесты; smoke на Android и интерактивный захват — `BLOCKED`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 5    | ✅ Документы, медиа и архивы: реестр конвертаций (LibreOffice 26.8.4 Headless/Pandoc/DjVuLibre, книги EPUB/FB2/MOBI/AZW3/KF8→MD/TXT/PDF, качественная конвертация **в/из Markdown** (HTML/DOCX/PPTX/XLSX/CSV/TSV/JSON/YAML/XML/PDF/EPUB/FB2/EML/MSG → MD и MD → HTML/PDF/DOCX/PPTX/EPUB/FB2/XLSX/CSV/TSV), PDF→TXT/MD/HTML, **изображения→PDF** чистым Dart, **конвертер изображений** JPG/PNG/WebP/AVIF/TIFF/BMP/GIF/ICO/JXL/HEIC с качеством/размером/очисткой EXIF, расширенные медиа-контейнеры и опции FFmpeg — видеокодек/аудиокодек/CRF/пресет/масштаб/битрейт/копирование потоков/Fast Start/фрагмент), JSON↔YAML↔XML↔CSV↔TSV↔XLSX, кодировки CP1251/CP866/KOI8-R/ISO-8859-5, шаблонное переименование, EML/MSG→PDF/HTML/TXT/Markdown+вложения (вложенные письма и RTF-тело), VCF/ICS→таблицы, FFmpeg (перекодирование, H.264/H.265/H.266 VVC/AV1, stream-copy trim, EBU R128, 2-pass до веса, кадры/обложки), 7-Zip 26.06 (ZIP/7Z/TAR/GZ/BZ2/XZ, чтение RAR/ZSTD, AES-256, тома), whisper.cpp (авто-16 кГц WAV через FFmpeg, TXT/SRT/VTT/MD), XLSX/CSV/TSV Diff/Merge, Mail Merge DOCX |
 | 6    | ✅ Пайплайны (визуальный конструктор графа, 5 шаблонов, дублирование, защита несохранённых изменений, автогенерация id узлов, `pipeline.run`, новые операции PDF/изображений/OCR/медиа), статистика задач, горячие папки (debounce, `.omniforge.json`), перенос профиля `.omniforge-config.json` (транзакционный импорт, секреты исключены), контекстное меню Windows `HKCU` (топ-5 избранных) и трей, Android Foreground Service + плитка Quick Settings (OCR/Intent/FGS/ContentProvider проверены на эмуляторе; интерактив Windows-трея/меню — `BLOCKED`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 7    | ✅ Локальный REST + WebSocket API (loopback/LAN-токен, scoped-токены + QR, опциональный HTTPS с самоподписанным сертификатом, локальные webhooks с HMAC, allowlist каталогов, анти-обход путей, кэш `/health`, аудит с троттлингом), CLI `omniforge-cli` (`--json`, 13 команд, AOT exe), Android Custom Intents + deep links + read-only ContentProvider (`signature`), Instant LAN Drop (QR/TTL), Safe Preview, PDF-массовая экстракция, стресс-тесты (10 000 файлов; PDF 1200 стр.), Zero Telemetry аудит, **UI: командная палитра Ctrl+K и Ctrl+1…4, хаб инструментов с поиском/категориями/избранным/недавними, быстрые действия файлов на главной, улучшенный экран задач (поиск, фильтры, ETA, отмена/повтор, копирование путей/логов, подтверждение очистки)**, Windows ZIP + установщик Inno Setup, Android APK universal + `arm64-v8a`/`armeabi-v7a`/`x86_64` + AAB                                                                                                                                                                                                                    |
+| 7    | ✅ Локальный REST + WebSocket API (loopback/LAN-токен, scoped-токены + QR, опциональный HTTPS с самоподписанным сертификатом, локальные webhooks с HMAC, allowlist каталогов, анти-обход путей, кэш `/health`, аудит с троттлингом), CLI `omniforge-cli` (`--json`, 12 команд, AOT exe), Android Custom Intents + deep links + read-only ContentProvider (`signature`), Instant LAN Drop (QR/TTL), Safe Preview, PDF-массовая экстракция, стресс-тесты (10 000 файлов; PDF 1200 стр.), Zero Telemetry аудит, **UI: командная палитра Ctrl+K и Ctrl+1…4, хаб инструментов с поиском/категориями/избранным/недавними, быстрые действия файлов на главной, улучшенный экран задач (поиск, фильтры, ETA, отмена/повтор, копирование путей/логов, подтверждение очистки)**, Windows ZIP + установщик Inno Setup, Android APK universal + `arm64-v8a`/`armeabi-v7a`/`x86_64` + AAB                                                                                                                                                                                                                    |
 
 ### Документы, медиа и архивы (Этап 5)
 
@@ -131,8 +132,10 @@ mail-merge,verify-signature,merge,compress}`, `jobs/{id}`, `lan-drop/share`, `WS
   X.509 v3 сертификат RSA-2048 генерируется локально (без сети) с SAN `localhost`, `127.0.0.1`, `::1` и адресов
   локальных интерфейсов; хранится в KeyStore, показывается SHA-256 отпечаток, SAN, срок и PEM для копирования;
   сервер слушает `https://` (`HttpServer.bindSecure`), переключатель и перегенерация перезапускают API. Клиенты
-  используют доверие к PEM (CLI `--ca-cert`), для отладки — явный `--insecure`. LAN Drop остаётся одноразовым HTTP
-  в доверенной сети.
+  используют доверие к PEM (CLI `--ca-cert`), для отладки — явный `--insecure`. Instant LAN Drop при включённом
+  HTTPS использует тот же самоподписанный сертификат (`https://`-ссылки и QR); если HTTPS недоступен/сертификат
+  не загрузился, передача не стартует с понятной ошибкой (без молчаливого перехода на HTTP); без HTTPS — HTTP в
+  доверенной сети.
 - **Scoped-токены и QR** («Настройки → Локальный API → Токены с ограниченными правами»): основной токен — админ
   (`jobs:all`), дополнительные именованные токены получают только выбранные области (`read:presets`, `jobs:ocr`,
   `jobs:redact`, `jobs:all`), хранятся в KeyStore, отзываются мгновенно с перезапуском сервера; нехватка области →
@@ -204,7 +207,8 @@ sha256=<HMAC-SHA256>`; сбой доставки только логируетс
 «Настройки → Компоненты»: 9 нейтральных по названию пакетов (`archive`, `pdf`, `graphics`, `media`, `documents`,
 `markup`, `djvu`, `ocr`, `speech`) с кнопками **«Установить»** у каждого и **«Установить все»**. Установщик
 (`lib/core/deps/`) работает только с нашим репозиторием и его зеркалами (`github.com`, `raw.githubusercontent.com`,
-`raw.githack.com`, `cdn.jsdelivr.net`), проверяет размер и SHA-256 каждого архива `of-dep-<id>.zip`, безопасно
+`raw.githack.com`, `cdn.jsdelivr.net`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`),
+проверяет размер и SHA-256 каждого архива `of-dep-<id>.zip`, безопасно
 распаковывает только `engines/` и `models/` (отказ при path traversal/symlink/неподдерживаемом корне) и пишет
 маркер `.omni-deps/<id>.json`. Сеть используется только по явному нажатию кнопки. В UI и подсказках нет брендов
 сторонних движков — только нейтральные названия и роли компонентов (ru/en).
@@ -240,6 +244,48 @@ sha256=<HMAC-SHA256>`; сбой доставки только логируетс
 - **Локальный API:** потоковый `multipart/form-data` для всех job-эндпоинтов, универсальный `POST /api/v1/jobs`
   (JSON и multipart, allowlist job-kind и каталогов, лимиты 512 МиБ/файл и 1 ГиБ/запрос, очистка загрузок),
   WebSocket-алиасы `JOB_STARTED`/`PROGRESS_UPDATED`/`JOB_COMPLETED`/`JOB_FAILED`/`JOB_CANCELLED`.
+
+## Восьмой проход /max (2027-01-01): P0-исправления, донорские пресеты, редизайн рабочего пространства
+
+- **Безопасность и честность данных.** PII/кастомная редакция PDF расширена на всю строку (нет утечки при
+  пропорциональном шрифте); извлечение подписей PDF без окна ±8 КБ (hex любого размера, литеральные строки,
+  ObjStm); API-allowlist закрывает `customModel`/`customKeys` и path-параметры inline-графа `pipeline.run`;
+  `sweepStale` не трогает активные задания, `api_uploads` и `updates`; многофайловые операции пайплайна
+  (stitch/contactSheet/spreadsheet.merge/pdf.merge/diff) получают все входящие файлы (fan-in); `pdf.metadata`
+  `readOnly` работает в пайплайне; профиль валидирует графы через `PipelineValidator`; `DependencyInstaller` —
+  лимиты распаковки/zip-bomb, `tempDir`, запрет `.omni-deps`/скрытых путей, откат, проверка редиректов; обновления
+  требуют format 2, size>0 и SHA-256 (64 hex), чистят temp; Android PDF: честная ошибка линеаризации, compress
+  сохраняет метаданные/вложения, XMP-слияние с сохранением неизвестных свойств и `pdfaid`, заполнение radio
+  AcroForm; Android-изображения не уменьшаются молча (>4096 px), `convert/crop/rotate/strip/stitch` — полное
+  разрешение; `image.split`/`adjust` учитывают EXIF-ориентацию; `image.updateMetadata` валидирует JPEG;
+  AcroForm radio (Windows) заполняется с отчётом `fields_unfilled`; PDF/A — честный структурный анализ без
+  ложных срабатываний (не заявляет ISO-сертификацию); печатные раскладки — 200 DPI по умолчанию (72–600);
+  Searchable PDF: цифровые страницы не растрируются (copy/overlay, raster только при повороте/ошибке с
+  предупреждением); selective OCR по плотности текста + `forceOcr`/`skipPagesWithText`, экспорт JSONL и TXT по
+  страницам, вертикальные колонки; `media.trim` `durationSeconds` — длительность; H.266 проверяет наличие
+  `libvvenc` в FFmpeg; LAN Drop не деградирует молча HTTPS→HTTP; Android CONVERT Intent обрабатывает все пути и
+  `pdfa`; формат-каталог синхронизирован с RAW/XCF/SVG/PSD.
+- **Рефакторинг UI.** Зарегистрирован Roboto (400/700) как UI-шрифт (Montserrat — только крупные заголовки),
+  контраст AA и границы контролов подняты, `VisualDensity.adaptivePlatformDensity`, десктопная плотность;
+  `OmniPageScaffold`/`WorkspaceScaffold`/`HoverSurface`/`OmniSemantics`; командная палитра с клавиатурой
+  (стрелки/Home/End/PageUp/Down), действиями (разделы настроек, пауза очереди), недавними; глобальные
+  `Ctrl+K`/`Ctrl+1…4` в любом маршруте; бейдж активных заданий в rail/`NavigationBar`; SafeArea в каркасе.
+- **Рабочее пространство и задачи.** Дашборд стал рабочим столом: компактный заголовок, drop-зона, виртуализированная
+  очередь с выбором и контекстными операциями по типу файла, «Быстрые пресеты» с поиском/категориями/счётчиком
+  совпадений (79 пресетов FileConverter), «Недавние результаты» и «Недавние файлы» (Drift v3 `recent_files`),
+  встроенный предпросмотр файлов; «Задачи»: компактная статистика со сворачиванием, одна основная кнопка + overflow,
+  пакетный выбор/отмена/повтор/копирование путей, лист результата задания (превью изображений/текста/PDF/архива,
+  открыть/в папке/копировать/LAN Drop).
+- **Хаб, настройки, утилиты.** Категории инструментов по задачам (включая «Архивы и тома»), нормализованный поиск
+  (`ё→е`) с весами, компактные карточки с бейджем готовности компонента, 4 колонки на широких экранах; настройки —
+  master-detail с поиском и ленивой загрузкой, раздел «О программе» с атрибуцией доноров (`kDonorSources`);
+  «Компоненты» — прогресс только активного пакета, статус очереди, отмена установки, локализованные ошибки;
+  утилиты — единый заголовок без дублирующего AppBar; справочник форматов — диалог с изменяемой шириной на
+  десктопе, без кураторских «Источник: …» в рабочем UI.
+- **Новые возможности.** Обрезка и поворот изображений в UI (`image.crop`/`image.rotate` с процентами и
+  предпросмотром), OCR-переключатели (`forceOcr`, `skipPagesWithText`, JSONL, TXT-по-страницам, сводка режима
+  Searchable PDF), 79 пресетов FileConverter из локального донора, обновлённые документация и матрица доноров
+  (`docs/09_DONORS.md`).
 
 ## Сборка и релизы
 

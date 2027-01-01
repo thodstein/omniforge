@@ -2316,6 +2316,245 @@ void main() {
     });
   });
 
+  group('parseFfmpegEncoderList', () {
+    test('извлекает имена энкодеров и игнорирует заголовки/пояснения', () {
+      const output = '''
+Encoders:
+ V..... = Video
+ A..... = Audio
+ S..... = Subtitle
+ .F.... = Frame-level multithreading
+ ..S... = Slice-level multithreading
+ ...X.. = Codec is experimental
+ ....B. = Supports draw_horiz_band
+ .....D = Supports direct rendering method 1
+ ------
+ V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+ A....D aac                  AAC (Advanced Audio Coding)
+ V....D libvvenc             libvvenc H.266 / VVC (codec vvc)
+ V..... libsvtav1            SVT-AV1 encoder (codec av1)
+''';
+      final encoders = parseFfmpegEncoderList(output);
+      expect(
+        encoders,
+        containsAll(<String>['libx264', 'aac', 'libvvenc', 'libsvtav1']),
+      );
+      expect(encoders, hasLength(4));
+      expect(encoders, isNot(contains('=')));
+      expect(encoders, isNot(contains('Video')));
+    });
+
+    test('пустой вывод и вывод без libvvenc', () {
+      expect(parseFfmpegEncoderList(''), isEmpty);
+      const output = '''
+ V..... = Video
+ ------
+ V....D libx264              libx264 H.264 / AVC
+ A....D aac                  AAC
+''';
+      final encoders = parseFfmpegEncoderList(output);
+      expect(encoders, <String>{'libx264', 'aac'});
+      expect(encoders.contains(kH266CodecName), isFalse);
+    });
+  });
+
+  group('FfmpegMediaEngine: доступность libvvenc', () {
+    const probeJson =
+        '{"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2",'
+        '"duration":"1.000000"},"streams":['
+        '{"index":0,"codec_type":"video","codec_name":"h264",'
+        '"width":64,"height":64,"r_frame_rate":"10/1"},'
+        '{"index":1,"codec_type":"audio","codec_name":"aac",'
+        '"sample_rate":"44100","channels":1}]}';
+    const withVvenc = '''
+Encoders:
+ V..... = Video
+ ------
+ V....D libx264              libx264 H.264 / AVC
+ V....D libvvenc             libvvenc H.266 / VVC (codec vvc)
+ A....D aac                  AAC
+''';
+    const withoutVvenc = '''
+Encoders:
+ V..... = Video
+ ------
+ V....D libx264              libx264 H.264 / AVC
+ A....D aac                  AAC
+''';
+
+    Future<
+      ({
+        Directory sandbox,
+        SidecarPaths paths,
+        File source,
+        List<List<String>> encodeCalls,
+        _ScriptedFfmpegRunner Function(String encoders) makeRunner,
+      })
+    >
+    setup() async {
+      final sandbox = await Directory.systemTemp.createTemp('omniforge_vvenc_');
+      addTearDown(() async {
+        if (await sandbox.exists()) await sandbox.delete(recursive: true);
+      });
+      final enginesDir = Directory(p.join(sandbox.path, 'engines'));
+      await enginesDir.create(recursive: true);
+      for (final name in <String>['ffmpeg.exe', 'ffprobe.exe']) {
+        await File(p.join(enginesDir.path, name)).writeAsBytes(const <int>[0]);
+      }
+      final source = File(p.join(sandbox.path, 'input.mp4'));
+      await source.writeAsBytes(const <int>[1, 2, 3, 4]);
+      final encodeCalls = <List<String>>[];
+      _ScriptedFfmpegRunner makeRunner(String encoders) {
+        encodeCalls.clear();
+        return _ScriptedFfmpegRunner(
+          encodersOutput: encoders,
+          probeJson: probeJson,
+          onEncode: (request) async {
+            encodeCalls.add(List<String>.of(request.arguments));
+            final target = File(request.arguments.last);
+            await target.parent.create(recursive: true);
+            await target.writeAsBytes(const <int>[5, 6, 7], flush: true);
+            return const ProcessResult(
+              exitCode: 0,
+              stdout: '',
+              stderr: '',
+              duration: Duration(milliseconds: 1),
+            );
+          },
+        );
+      }
+
+      return (
+        sandbox: sandbox,
+        paths: SidecarPaths(enginesDir: enginesDir, modelsDir: sandbox),
+        source: source,
+        encodeCalls: encodeCalls,
+        makeRunner: makeRunner,
+      );
+    }
+
+    test(
+      'supportsEncoder читает список один раз и кэширует результат',
+      () async {
+        final s = await setup();
+        final runner = s.makeRunner(withVvenc);
+        final engine = FfmpegMediaEngine(paths: s.paths, runner: runner);
+
+        expect(await engine.supportsEncoder('libvvenc'), isTrue);
+        expect(await engine.supportsEncoder(kH266CodecName), isTrue);
+        expect(await engine.supportsEncoder('libx264'), isTrue);
+        expect(await engine.supportsEncoder('nonexistent'), isFalse);
+        expect(runner.encoderCalls, hasLength(1));
+        expect(await engine.supportsEncoder(''), isFalse);
+      },
+    );
+
+    test('probe сообщает libvvenc в details', () async {
+      final s = await setup();
+      final runner = s.makeRunner(withVvenc);
+      final engine = FfmpegMediaEngine(paths: s.paths, runner: runner);
+      final health = await engine.probe();
+      expect(health.available, isTrue);
+      expect(health.details['libvvenc'], isTrue);
+
+      final runnerNo = s.makeRunner(withoutVvenc);
+      final engineNo = FfmpegMediaEngine(paths: s.paths, runner: runnerNo);
+      final healthNo = await engineNo.probe();
+      expect(healthNo.available, isTrue);
+      expect(healthNo.details['libvvenc'], isFalse);
+    });
+
+    test(
+      'H.266 без libvvenc: понятная ошибка до probe и кодирования',
+      () async {
+        final s = await setup();
+        final runner = s.makeRunner(withoutVvenc);
+        final engine = FfmpegMediaEngine(paths: s.paths, runner: runner);
+        final target = File(p.join(s.sandbox.path, 'out.h266.mp4'));
+        await expectLater(
+          engine.convert(s.source, target),
+          throwsA(
+            isA<MediaFormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('H.266'), contains('libvvenc')),
+            ),
+          ),
+        );
+        expect(runner.encoderCalls, hasLength(1));
+        expect(runner.ffprobeCalls, isEmpty);
+        expect(s.encodeCalls, isEmpty);
+        expect(await target.exists(), isFalse);
+
+        await expectLater(
+          engine.trim(
+            s.source,
+            File(p.join(s.sandbox.path, 'trim.h266.mkv')),
+            start: Duration.zero,
+            end: const Duration(seconds: 1),
+            streamCopy: false,
+            videoCodec: 'h266',
+          ),
+          throwsA(
+            isA<MediaFormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('H.266'), contains('libvvenc')),
+            ),
+          ),
+        );
+        expect(runner.ffprobeCalls, isEmpty);
+        expect(s.encodeCalls, isEmpty);
+      },
+    );
+
+    test('H.266 при наличии libvvenc: кодирует с -qp/-pix_fmt', () async {
+      final s = await setup();
+      final runner = s.makeRunner(withVvenc);
+      final engine = FfmpegMediaEngine(paths: s.paths, runner: runner);
+      final target = File(p.join(s.sandbox.path, 'out.h266.mp4'));
+      final result = await engine.convert(
+        s.source,
+        target,
+        preset: 'faster',
+        crf: 30,
+        copyAudio: true,
+      );
+      expect(result.path, target.path);
+      expect(await target.exists(), isTrue);
+      expect(runner.encoderCalls, hasLength(1));
+      expect(runner.ffprobeCalls, isNotEmpty);
+      expect(s.encodeCalls, hasLength(1));
+      final args = s.encodeCalls.single;
+      expect(args, containsAllInOrder(<String>['-c:v', 'libvvenc']));
+      expect(args, containsAllInOrder(<String>['-pix_fmt', 'yuv420p10le']));
+      expect(args, containsAllInOrder(<String>['-preset', 'faster']));
+      expect(args, containsAllInOrder(<String>['-qp', '30']));
+      expect(args, isNot(contains('-crf')));
+
+      // Повторный конверт использует кэш списка энкодеров.
+      final second = File(p.join(s.sandbox.path, 'second.h266.mkv'));
+      await engine.convert(
+        s.source,
+        second,
+        videoCodec: 'h266',
+        copyAudio: true,
+      );
+      expect(runner.encoderCalls, hasLength(1));
+      expect(s.encodeCalls, hasLength(2));
+    });
+
+    test('обычный H.264 не запрашивает список энкодеров', () async {
+      final s = await setup();
+      final runner = s.makeRunner(withVvenc);
+      final engine = FfmpegMediaEngine(paths: s.paths, runner: runner);
+      final target = File(p.join(s.sandbox.path, 'out.mp4'));
+      await engine.convert(s.source, target, copyAudio: true);
+      expect(runner.encoderCalls, isEmpty);
+      expect(s.encodeCalls, hasLength(1));
+    });
+  });
+
   group('FfmpegMediaEngine.convertWithTuning (fake runner)', () {
     test('передаёт -r и -ar в FFmpeg и валидирует до запуска', () async {
       const probeJson =
@@ -2397,6 +2636,81 @@ List<int> _wavBytes({required int bytes}) {
   header[2] = 0x46; // F
   header[3] = 0x46; // F
   return <int>[...header, ...data];
+}
+
+class _ScriptedFfmpegRunner extends ProcessRunner {
+  _ScriptedFfmpegRunner({
+    required this.encodersOutput,
+    required this.probeJson,
+    required this.onEncode,
+  });
+
+  final String encodersOutput;
+  final String probeJson;
+  final Future<ProcessResult> Function(ProcessRequest request) onEncode;
+
+  final List<List<String>> encoderCalls = <List<String>>[];
+  final List<List<String>> ffprobeCalls = <List<String>>[];
+
+  @override
+  Future<ProcessResult> run(
+    ProcessRequest request, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final args = List<String>.of(request.arguments);
+    final executable = request.executable.toLowerCase();
+    if (executable.endsWith('ffprobe.exe') || args.contains('-print_format')) {
+      ffprobeCalls.add(args);
+      if (args.contains('-version')) {
+        return const ProcessResult(
+          exitCode: 0,
+          stdout: 'ffprobe version 7.1\n',
+          stderr: '',
+          duration: Duration(milliseconds: 1),
+        );
+      }
+      return ProcessResult(
+        exitCode: 0,
+        stdout: probeJson,
+        stderr: '',
+        duration: const Duration(milliseconds: 1),
+      );
+    }
+    if (args.contains('-encoders')) {
+      encoderCalls.add(args);
+      return ProcessResult(
+        exitCode: 0,
+        stdout: encodersOutput,
+        stderr: '',
+        duration: const Duration(milliseconds: 1),
+      );
+    }
+    if (args.contains('-version')) {
+      return const ProcessResult(
+        exitCode: 0,
+        stdout: 'ffmpeg version 7.1\n',
+        stderr: '',
+        duration: Duration(milliseconds: 1),
+      );
+    }
+    return onEncode(request);
+  }
+
+  @override
+  Future<ProcessExecution> start(
+    ProcessRequest request, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final result = await onEncode(request);
+    return ProcessExecution(
+      pid: 0,
+      progress: const Stream<double>.empty(),
+      result: Future<ProcessResult>.value(result),
+      cancel: () async {},
+    );
+  }
 }
 
 class _FakeFfmpegRunner extends ProcessRunner {

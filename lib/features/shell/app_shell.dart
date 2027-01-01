@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_version.dart';
+import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
+import '../../core/logging/app_logger.dart';
 import '../../core/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/omni_components.dart';
@@ -16,27 +20,394 @@ import 'shell_tab_provider.dart';
 
 export 'shell_tab_provider.dart';
 
+/// Раздел настроек, доступный из командной палитры.
+class _SettingsPaletteSection {
+  const _SettingsPaletteSection(
+    this.id,
+    this.icon,
+    this.titleKey,
+    this.keywords,
+  );
+
+  final String id;
+  final IconData icon;
+  final String titleKey;
+  final String keywords;
+}
+
+/// Соответствует списку разделов в `SettingsScreen` (порядок и id совпадают).
+const List<_SettingsPaletteSection> _settingsPaletteSections =
+    <_SettingsPaletteSection>[
+      _SettingsPaletteSection(
+        'appearance',
+        Icons.palette_outlined,
+        'settings.appearance.title',
+        'оформление тема язык theme language appearance',
+      ),
+      _SettingsPaletteSection(
+        'updates',
+        Icons.system_update_alt,
+        'updates.title',
+        'обновления updates версия version',
+      ),
+      _SettingsPaletteSection(
+        'engines',
+        Icons.extension_outlined,
+        'settings.deps.title',
+        'компоненты движки зависимости engines deps components',
+      ),
+      _SettingsPaletteSection(
+        'watch',
+        Icons.folder_special_outlined,
+        'settings.watch.title',
+        'горячие папки watch folders',
+      ),
+      _SettingsPaletteSection(
+        'integration',
+        Icons.integration_instructions_outlined,
+        'settings.integration.title',
+        'интеграция система integration',
+      ),
+      _SettingsPaletteSection(
+        'api',
+        Icons.api,
+        'settings.api.title',
+        'api локальный сервер',
+      ),
+      _SettingsPaletteSection(
+        'webhooks',
+        Icons.webhook,
+        'settings.webhooks.title',
+        'webhooks вебхуки',
+      ),
+      _SettingsPaletteSection(
+        'profile',
+        Icons.import_export,
+        'settings.profile.title',
+        'профиль перенос profile import export',
+      ),
+      _SettingsPaletteSection(
+        'security',
+        Icons.shield_outlined,
+        'security.title',
+        'безопасность pin биометрия security',
+      ),
+      _SettingsPaletteSection(
+        'data',
+        Icons.storage_outlined,
+        'settings.data.title',
+        'данные обслуживание очистка data storage',
+      ),
+      _SettingsPaletteSection(
+        'about',
+        Icons.info_outline,
+        'settings.data.about',
+        'о программе about версия доноры источники version donors',
+      ),
+    ];
+
 /// Адаптивный каркас приложения: фирменный `NavigationRail` шириной 232 px на
 /// широких экранах (расширенный от 1080 px, компактный от 760 px) и
 /// `NavigationBar` на узких.
-class AppShell extends ConsumerWidget {
-  const AppShell({super.key});
+///
+/// Горячие клавиши Ctrl+K и Ctrl+1..4 зарегистрированы как ранние обработчики
+/// `FocusManager`, поэтому работают в любом маршруте (включая вложенные
+/// страницы инструментов); командная палитра открывается в корневом
+/// навигаторе.
+class AppShell extends ConsumerStatefulWidget {
+  const AppShell({super.key, this.pages});
+
+  /// Страницы вкладок. По умолчанию — экраны приложения; переопределяется в
+  /// тестах адаптивного каркаса, чтобы проверять оболочку изолированно.
+  final List<Widget>? pages;
 
   static const double railBreakpoint = 760;
   static const double extendedRailBreakpoint = 1080;
   static const double extendedRailWidth = 232;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell> {
+  static const int _maxRecentPaletteActions = 5;
+
+  final List<PaletteAction> _recentPaletteActions = <PaletteAction>[];
+  JobQueueService? _queue;
+  bool _queueAttaching = false;
+  bool _paletteOpen = false;
+  String? _pendingSettingsSection;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_handleEarlyKeyEvent);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _attachQueueIfReady();
+    });
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyKeyEvent);
+    _queue?.removeListener(_onQueueChanged);
+    _queue = null;
+    super.dispose();
+  }
+
+  KeyEventResult _handleEarlyKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final tabIndex = _tabShortcutIndex(key);
+    if (_paletteOpen) {
+      if (key == LogicalKeyboardKey.keyK) {
+        Navigator.of(context, rootNavigator: true).pop();
+        return KeyEventResult.handled;
+      }
+      if (tabIndex != null) {
+        Navigator.of(context, rootNavigator: true).pop();
+        _selectTabFromShortcut(tabIndex);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.keyK) {
+      unawaited(_openPalette());
+      return KeyEventResult.handled;
+    }
+    if (tabIndex != null) {
+      _selectTabFromShortcut(tabIndex);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  int? _tabShortcutIndex(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.digit1 || key == LogicalKeyboardKey.numpad1) {
+      return 0;
+    }
+    if (key == LogicalKeyboardKey.digit2 || key == LogicalKeyboardKey.numpad2) {
+      return 1;
+    }
+    if (key == LogicalKeyboardKey.digit3 || key == LogicalKeyboardKey.numpad3) {
+      return 2;
+    }
+    if (key == LogicalKeyboardKey.digit4 || key == LogicalKeyboardKey.numpad4) {
+      return 3;
+    }
+    return null;
+  }
+
+  void _selectTab(int value) {
+    ref.read(selectedTabProvider.notifier).select(value);
+    if (value == 2) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _attachQueueIfReady();
+      });
+    }
+  }
+
+  /// Переключение вкладки горячей клавишей из любого маршрута: сначала
+  /// закрываются вложенные страницы, затем выбирается вкладка.
+  void _selectTabFromShortcut(int index) {
+    Navigator.of(
+      context,
+      rootNavigator: true,
+    ).popUntil((route) => route.isFirst);
+    _selectTab(index);
+  }
+
+  Future<void> _openPalette() async {
+    if (_paletteOpen || !mounted) return;
+    _paletteOpen = true;
+    _attachQueueIfReady();
+    try {
+      final selected = await showCommandPalette(
+        context,
+        ref,
+        actions: _buildPaletteActions(),
+        recent: List<PaletteAction>.unmodifiable(_recentPaletteActions),
+      );
+      if (selected != null && mounted) {
+        _rememberRecentAction(selected);
+      }
+    } finally {
+      _paletteOpen = false;
+    }
+  }
+
+  List<PaletteAction> _buildPaletteActions() {
+    final l10n = AppLocalizations.of(context);
+    final settingsSubtitle = l10n.tr('nav.settings');
+    final settingsKeywords = l10n.tr('commandPalette.nav.settings');
+    final actions = <PaletteAction>[
+      for (final section in _settingsPaletteSections)
+        PaletteAction(
+          id: 'settings-${section.id}',
+          title: l10n.tr(section.titleKey),
+          subtitle: settingsSubtitle,
+          icon: section.icon,
+          groupKey: 'settings.sections.title',
+          keywords: <String>[
+            l10n.tr(section.titleKey),
+            settingsSubtitle,
+            settingsKeywords,
+            section.keywords,
+          ].join(' '),
+          onTap: () => _openSettingsSection(section.id),
+        ),
+    ];
+    final queue = _queue;
+    if (queue != null) {
+      final paused = queue.isPaused;
+      actions.add(
+        PaletteAction(
+          id: 'queue-toggle-pause',
+          title: l10n.tr(paused ? 'jobs.resumeQueue' : 'jobs.pauseQueue'),
+          subtitle: l10n.tr('nav.jobs'),
+          icon: paused ? Icons.play_arrow : Icons.pause,
+          keywords: <String>[
+            l10n.tr('jobs.pauseQueue'),
+            l10n.tr('jobs.resumeQueue'),
+            l10n.tr('nav.jobs'),
+            'пауза очередь pause resume queue',
+          ].join(' '),
+          onTap: () => queue.togglePause(),
+        ),
+      );
+    }
+    return actions;
+  }
+
+  void _rememberRecentAction(PaletteAction action) {
+    if (!mounted) return;
+    final updated = <PaletteAction>[
+      action,
+      for (final item in _recentPaletteActions)
+        if (item.id != action.id) item,
+    ];
+    if (updated.length > _maxRecentPaletteActions) {
+      updated.removeRange(_maxRecentPaletteActions, updated.length);
+    }
+    setState(() {
+      _recentPaletteActions
+        ..clear()
+        ..addAll(updated);
+    });
+  }
+
+  /// Открывает раздел настроек из палитры: переходит на вкладку «Настройки»
+  /// и активирует навигационный элемент раздела (ключ `settings-nav-<id>`).
+  void _openSettingsSection(String sectionId) {
+    Navigator.of(
+      context,
+      rootNavigator: true,
+    ).popUntil((route) => route.isFirst);
+    ref.read(selectedTabProvider.notifier).select(3);
+    _pendingSettingsSection = sectionId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _applyPendingSettingsSection();
+    });
+  }
+
+  void _applyPendingSettingsSection() {
+    final sectionId = _pendingSettingsSection;
+    if (sectionId == null || !mounted) return;
+    _pendingSettingsSection = null;
+    final element = _findElementByKey(
+      context as Element,
+      ValueKey<String>('settings-nav-$sectionId'),
+    );
+    final widget = element?.widget;
+    if (widget is InkWell) {
+      widget.onTap?.call();
+    }
+  }
+
+  Element? _findElementByKey(Element root, Key key) {
+    if (root.widget.key == key) return root;
+    Element? match;
+    root.visitChildElements((child) {
+      if (match != null) return;
+      match = _findElementByKey(child, key);
+    });
+    return match;
+  }
+
+  void _attachQueueIfReady() {
+    if (!mounted || _queue != null || _queueAttaching) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    // Не создаём очередь из оболочки: подключаемся только если она уже
+    // инициализирована (после запуска заданий или открытия вкладки «Задачи»).
+    // ignore: deprecated_member_use
+    if (!container.exists(jobQueueProvider)) return;
+    _queueAttaching = true;
+    unawaited(
+      ref
+          .read(jobQueueProvider.future)
+          .then(
+            (queue) {
+              _queueAttaching = false;
+              if (!mounted) return;
+              setState(() => _queue = queue);
+              queue.addListener(_onQueueChanged);
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              _queueAttaching = false;
+              AppLogger.debug(
+                'shell',
+                'Очередь недоступна для индикатора: $error',
+              );
+            },
+          ),
+    );
+  }
+
+  void _onQueueChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  String _versionLabel(BuildContext context, AppVersion version) {
+    final semver = version.semver;
+    final build = version.build;
+    if (build > 0) {
+      return context.tr(
+        'shell.versionBuild',
+        params: <String, String>{'version': semver, 'build': '$build'},
+      );
+    }
+    return '${context.tr('common.version')} $semver';
+  }
+
+  Widget _destinationIcon(
+    IconData icon, {
+    required bool showJobsBadge,
+    required int activeJobs,
+  }) {
+    final child = Icon(icon);
+    if (!showJobsBadge || activeJobs <= 0) return child;
+    return Badge(label: Text('$activeJobs'), child: child);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = context;
     final index = ref.watch(selectedTabProvider);
     final version = ref.watch(currentVersionProvider);
-    final pages = const <Widget>[
-      DashboardScreen(),
-      ToolsHomeScreen(),
-      JobsScreen(),
-      SettingsScreen(),
-    ];
+    final activeJobs = _queue == null
+        ? 0
+        : _queue!.pendingCount + _queue!.runningCount;
+    final pages =
+        widget.pages ??
+        const <Widget>[
+          DashboardScreen(),
+          ToolsHomeScreen(),
+          JobsScreen(),
+          SettingsScreen(),
+        ];
     final destinations =
         <({IconData icon, IconData selectedIcon, String label})>[
           (
@@ -61,121 +432,103 @@ class AppShell extends ConsumerWidget {
           ),
         ];
 
-    void openPalette() {
-      final route = ModalRoute.of(context);
-      if (route != null && !route.isCurrent) return;
-      showCommandPalette(context, ref);
-    }
-
-    void selectTab(int value) {
-      final route = ModalRoute.of(context);
-      if (route != null && !route.isCurrent) return;
-      ref.read(selectedTabProvider.notifier).select(value);
-    }
-
-    final shortcuts = <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-          openPalette,
-      const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
-          selectTab(0),
-      const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
-          selectTab(1),
-      const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
-          selectTab(2),
-      const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
-          selectTab(3),
-    };
-
-    return CallbackShortcuts(
-      bindings: shortcuts,
-      child: Focus(
-        autofocus: true,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final useRail = width >= railBreakpoint;
-            final extended = width >= extendedRailBreakpoint;
-            final body = IndexedStack(index: index, children: pages);
-            if (useRail) {
-              final rail = NavigationRail(
-                extended: extended,
-                selectedIndex: index,
-                onDestinationSelected: selectTab,
-                labelType: extended
-                    ? NavigationRailLabelType.none
-                    : NavigationRailLabelType.all,
-                minExtendedWidth: extendedRailWidth,
-                leading: extended
-                    ? _ExtendedRailLeading(
-                        onPalette: openPalette,
-                        paletteKey: const ValueKey<String>(
-                          'command-palette-button',
-                        ),
-                      )
-                    : _CompactRailLeading(
-                        onPalette: openPalette,
-                        paletteKey: const ValueKey<String>(
-                          'command-palette-button',
-                        ),
+    Widget buildBody() {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final useRail = width >= AppShell.railBreakpoint;
+          final extended = width >= AppShell.extendedRailBreakpoint;
+          final body = IndexedStack(index: index, children: pages);
+          if (useRail) {
+            final rail = NavigationRail(
+              extended: extended,
+              selectedIndex: index,
+              onDestinationSelected: _selectTab,
+              labelType: extended
+                  ? NavigationRailLabelType.none
+                  : NavigationRailLabelType.all,
+              minExtendedWidth: AppShell.extendedRailWidth,
+              leading: extended
+                  ? _ExtendedRailLeading(
+                      onPalette: _openPalette,
+                      paletteKey: const ValueKey<String>(
+                        'command-palette-button',
                       ),
-                trailing: extended
-                    ? _RailFooter(versionText: _versionLabel(context, version))
-                    : _CompactRailFooter(
-                        versionText: _versionLabel(context, version),
+                    )
+                  : _CompactRailLeading(
+                      onPalette: _openPalette,
+                      paletteKey: const ValueKey<String>(
+                        'command-palette-button',
                       ),
-                destinations: <NavigationRailDestination>[
-                  for (final item in destinations)
-                    NavigationRailDestination(
-                      icon: Icon(item.icon),
-                      selectedIcon: Icon(item.selectedIcon),
-                      label: Text(item.label),
                     ),
-                ],
-              );
-              return Scaffold(
-                body: Row(
-                  children: <Widget>[
-                    if (extended)
-                      SizedBox(width: extendedRailWidth, child: rail)
-                    else
-                      rail,
-                    const VerticalDivider(width: 1),
-                    Expanded(child: body),
-                  ],
-                ),
-              );
-            }
+              trailing: extended
+                  ? _RailFooter(versionText: _versionLabel(context, version))
+                  : _CompactRailFooter(
+                      versionText: _versionLabel(context, version),
+                    ),
+              destinations: <NavigationRailDestination>[
+                for (var i = 0; i < destinations.length; i++)
+                  NavigationRailDestination(
+                    icon: _destinationIcon(
+                      destinations[i].icon,
+                      showJobsBadge: i == 2,
+                      activeJobs: activeJobs,
+                    ),
+                    selectedIcon: _destinationIcon(
+                      destinations[i].selectedIcon,
+                      showJobsBadge: i == 2,
+                      activeJobs: activeJobs,
+                    ),
+                    label: Text(destinations[i].label),
+                  ),
+              ],
+            );
             return Scaffold(
-              body: body,
-              bottomNavigationBar: NavigationBar(
-                selectedIndex: index,
-                onDestinationSelected: selectTab,
-                destinations: <NavigationDestination>[
-                  for (final item in destinations)
-                    NavigationDestination(
-                      icon: Icon(item.icon),
-                      selectedIcon: Icon(item.selectedIcon),
-                      label: item.label,
-                    ),
+              body: Row(
+                children: <Widget>[
+                  SafeArea(
+                    right: false,
+                    child: extended
+                        ? SizedBox(
+                            width: AppShell.extendedRailWidth,
+                            child: rail,
+                          )
+                        : rail,
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(child: SafeArea(left: false, child: body)),
                 ],
               ),
             );
-          },
-        ),
-      ),
-    );
-  }
-
-  String _versionLabel(BuildContext context, AppVersion version) {
-    final semver = version.semver;
-    final build = version.build;
-    if (build > 0) {
-      return context.tr(
-        'shell.versionBuild',
-        params: <String, String>{'version': semver, 'build': '$build'},
+          }
+          return Scaffold(
+            body: SafeArea(bottom: false, child: body),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: index,
+              onDestinationSelected: _selectTab,
+              destinations: <NavigationDestination>[
+                for (var i = 0; i < destinations.length; i++)
+                  NavigationDestination(
+                    icon: _destinationIcon(
+                      destinations[i].icon,
+                      showJobsBadge: i == 2,
+                      activeJobs: activeJobs,
+                    ),
+                    selectedIcon: _destinationIcon(
+                      destinations[i].selectedIcon,
+                      showJobsBadge: i == 2,
+                      activeJobs: activeJobs,
+                    ),
+                    label: destinations[i].label,
+                  ),
+              ],
+            ),
+          );
+        },
       );
     }
-    return '${context.tr('common.version')} $semver';
+
+    return Focus(autofocus: true, child: buildBody());
   }
 }
 
@@ -226,7 +579,7 @@ class _ExtendedRailLeading extends StatelessWidget {
                 color: scheme.surfaceContainer,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
-                  side: BorderSide(color: scheme.outlineVariant),
+                  side: BorderSide(color: scheme.outline),
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
@@ -251,7 +604,7 @@ class _ExtendedRailLeading extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.labelMedium?.copyWith(
                                 color: scheme.onSurface,
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),

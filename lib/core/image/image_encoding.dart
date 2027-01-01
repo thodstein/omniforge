@@ -103,6 +103,14 @@ void validateImageEncodeQuality(int? quality) {
 }
 
 /// Декодирует байты изображения через `package:image`.
+///
+/// EXIF-ориентация применяется к пикселям ([img.bakeOrientation]) до
+/// дальнейшей обработки: результат всегда «прямой», тег Orientation
+/// сбрасывается и не вызывает повторного поворота. Остальные EXIF-поля,
+/// прочитанные декодером, остаются прикреплёнными к [img.Image];
+/// кодировщики JPEG/WebP записывают их обратно (PNG/GIF/BMP/TIFF EXIF
+/// не переносят). Для форматов, где декодер уже применил ориентацию
+/// (JPEG), [img.bakeOrientation] — идемпотентный проход без поворота.
 img.Image decodeImageBytes(List<int> bytes) {
   if (bytes.isEmpty) {
     throw const EngineException('Файл изображения пуст.');
@@ -124,7 +132,20 @@ img.Image decodeImageBytes(List<int> bytes) {
       'не поддерживается.',
     );
   }
-  return decoded;
+  final orientation = decoded.hasExif
+      ? decoded.exif.imageIfd.orientation
+      : null;
+  if (orientation == null || orientation == 1) {
+    return decoded;
+  }
+  try {
+    return img.bakeOrientation(decoded);
+  } on Object catch (error) {
+    throw EngineException(
+      'Не удалось применить EXIF-ориентацию изображения: $error',
+      cause: error,
+    );
+  }
 }
 
 /// Кодирует изображение в указанный формат (`package:image`).

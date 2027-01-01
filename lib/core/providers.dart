@@ -259,7 +259,18 @@ final lanDropServiceProvider = Provider<LanDropService>((ref) {
           .read(keyStoreProvider)
           .read(ApiTlsKeys.certificateKey);
       final certificate = ApiTlsCertificate.fromStorageJson(raw);
-      if (certificate == null || certificate.isExpired) return null;
+      if (certificate == null) {
+        throw const LanDropTlsUnavailableException(
+          'HTTPS для LAN Drop включён, но сертификат не найден. '
+          'Обновите сертификат в настройках HTTPS или отключите HTTPS.',
+        );
+      }
+      if (certificate.isExpired) {
+        throw const LanDropTlsUnavailableException(
+          'HTTPS для LAN Drop включён, но срок действия сертификата истёк. '
+          'Обновите сертификат в настройках HTTPS или отключите HTTPS.',
+        );
+      }
       return certificate.toServerContext();
     },
   );

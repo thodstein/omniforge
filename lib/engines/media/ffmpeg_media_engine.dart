@@ -23,7 +23,11 @@ export 'media_engine.dart';
 /// чтение вывода, отмена деревом процессов, таймауты). Результаты пишутся
 /// через временный файл рядом с целью и атомарно подменяют её; passlog-файлы
 /// 2-pass удаляются в `finally`.
-class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
+class FfmpegMediaEngine
+    implements
+        MediaEngine,
+        MediaConvertTuningSupport,
+        MediaEncoderCapabilitySupport {
   FfmpegMediaEngine({
     required this.paths,
     this.runner = const ProcessRunner(),
@@ -35,6 +39,8 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
   final Duration timeout;
 
   static int _tempCounter = 0;
+
+  Future<Set<String>>? _encoderListFuture;
 
   String get ffmpegExecutable => paths.executablePath('ffmpeg.exe');
   String get ffprobeExecutable => paths.executablePath('ffprobe.exe');
@@ -103,6 +109,117 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
     return all.sublist(start).join(' | ');
   }
 
+  /* ----------------------------------------------------------- capabilities */
+
+  /// Проверяет наличие энкодера в установленной сборке FFmpeg.
+  ///
+  /// Список `ffmpeg -encoders` запрашивается один раз и кэшируется; при
+  /// ошибке/отмене кэш сбрасывается, чтобы следующий вызов повторил запрос.
+  @override
+  Future<bool> supportsEncoder(
+    String encoderName, {
+    CancellationToken? cancel,
+  }) async {
+    _ensureInstalled();
+    cancel?.throwIfCancelled();
+    final name = encoderName.trim();
+    if (name.isEmpty) return false;
+    final encoders = await _loadEncoders(cancel: cancel);
+    cancel?.throwIfCancelled();
+    return encoders.contains(name);
+  }
+
+  Future<Set<String>> _loadEncoders({CancellationToken? cancel}) async {
+    final cached = _encoderListFuture;
+    if (cached != null) return cached;
+    final future = _fetchEncoders(cancel: cancel);
+    _encoderListFuture = future;
+    try {
+      return await future;
+    } on Object {
+      if (identical(_encoderListFuture, future)) {
+        _encoderListFuture = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Set<String>> _fetchEncoders({CancellationToken? cancel}) async {
+    cancel?.throwIfCancelled();
+    final result = await runner.run(
+      ProcessRequest(
+        executable: ffmpegExecutable,
+        arguments: const <String>[
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-encoders',
+        ],
+        timeout: const Duration(seconds: 30),
+        maxOutputBytes: 2 * 1024 * 1024,
+      ),
+      cancel: cancel,
+    );
+    if (!result.success) {
+      final tail = _tail(
+        result.stderr.isNotEmpty ? result.stderr : result.stdout,
+      );
+      throw MediaFormatException(
+        'Не удалось получить список энкодеров FFmpeg '
+        '(код ${result.exitCode})${tail.isEmpty ? '' : ': $tail'}.',
+      );
+    }
+    return parseFfmpegEncoderList('${result.stdout}\n${result.stderr}');
+  }
+
+  Future<void> _ensureEncoderAvailable(
+    String encoderName, {
+    CancellationToken? cancel,
+  }) async {
+    final available = await supportsEncoder(encoderName, cancel: cancel);
+    if (available) return;
+    if (encoderName == kH266CodecName) {
+      throw const MediaFormatException(
+        'Кодирование H.266/VVC (libvvenc) недоступно: в установленной сборке '
+        'FFmpeg отсутствует энкодер libvvenc. Обновите FFmpeg '
+        '(scripts/fetch_engines.ps1) или выберите другой кодек/формат.',
+      );
+    }
+    throw MediaFormatException(
+      'Энкодер «$encoderName» недоступен в установленной сборке FFmpeg.',
+    );
+  }
+
+  /// До запуска кодирования проверяет наличие `libvvenc`, если цель или
+  /// явный видео-кодек требуют H.266/VVC. Ошибки параметров (конфликт кодека,
+  /// `copyVideo`) остаются за `buildConvertArgs`/`buildTrimReencodeArgs`.
+  Future<void> _ensureH266EncoderIfNeeded({
+    required MediaTargetSpec target,
+    String? videoCodec,
+    bool copyVideo = false,
+    CancellationToken? cancel,
+  }) async {
+    if (copyVideo || !target.isVideoContainer) return;
+    String? pseudoCodec;
+    if (target.pseudoCodec != null) {
+      pseudoCodec = normalizeVideoCodec(target.pseudoCodec!);
+    }
+    String? explicitCodec;
+    if (videoCodec != null) {
+      final raw = videoCodec.trim().toLowerCase();
+      if (raw == 'copy') return;
+      explicitCodec = normalizeVideoCodec(videoCodec);
+    }
+    if (pseudoCodec != null &&
+        explicitCodec != null &&
+        pseudoCodec != explicitCodec) {
+      return;
+    }
+    final effective = explicitCodec ?? pseudoCodec;
+    if (effective != kH266CodecName) return;
+    await _ensureEncoderAvailable(kH266CodecName, cancel: cancel);
+  }
+
   /* --------------------------------------------------------------- health */
 
   @override
@@ -152,6 +269,12 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
               .firstMatch('${ffprobe.stdout}\n${ffprobe.stderr}')
               ?.group(1) ??
           'unknown';
+      bool? hasVvenc;
+      try {
+        hasVvenc = await supportsEncoder(kH266CodecName);
+      } on Object catch (error) {
+        AppLogger.debug('media', 'Список энкодеров FFmpeg недоступен: $error');
+      }
       return EngineHealth(
         engineId: id,
         available: true,
@@ -163,6 +286,7 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
           'ffprobe': ffprobeVersion,
           'ffmpeg_path': ffmpegExecutable,
           'ffprobe_path': ffprobeExecutable,
+          'libvvenc': ?hasVvenc,
         },
       );
     } on AppException catch (error) {
@@ -382,6 +506,12 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
     await _ensureSource(source);
     _ensureDistinct(source, target);
     final spec = MediaTargetSpec.parse(target);
+    await _ensureH266EncoderIfNeeded(
+      target: spec,
+      videoCodec: videoCodec,
+      copyVideo: copyVideo,
+      cancel: cancel,
+    );
     final probe = await probeMedia(source, cancel: cancel);
     await _runToStaged(
       target: target,
@@ -478,6 +608,11 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
       throw const EngineException('Конец обрезки должен быть позже начала.');
     }
     final spec = MediaTargetSpec.parse(target);
+    await _ensureH266EncoderIfNeeded(
+      target: spec,
+      videoCodec: videoCodec,
+      cancel: cancel,
+    );
     final probe = await probeMedia(source, cancel: cancel);
     final total = probe.duration;
     if (total != null && start >= total) {
@@ -496,6 +631,8 @@ class FfmpegMediaEngine implements MediaEngine, MediaConvertTuningSupport {
         'Не задан конец обрезки, а длительность исходного файла неизвестна.',
       );
     }
+    // [end] — абсолютный конец фрагмента; FFmpeg получает длительность
+    // фрагмента `-t (end - start)`.
     final outDuration = effectiveEnd - start;
     if (outDuration <= Duration.zero) {
       throw const EngineException(

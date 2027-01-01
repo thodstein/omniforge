@@ -15,6 +15,8 @@ import '../../core/widgets/omni_components.dart';
 import '../shell/command_palette.dart';
 import 'format_catalog_sheet.dart';
 import 'tool_catalog.dart';
+import 'tool_readiness.dart';
+import 'tool_search.dart';
 
 /// Хаб локальных инструментов OmniForge: поиск, категории, подборки,
 /// избранное, недавние и карточки всех модулей.
@@ -32,6 +34,11 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
   static const String _favoritesKey = 'ui.favoriteTools';
   static const String _recentKey = 'ui.recentTools';
   static const int _maxRecent = 4;
+
+  /// Максимальная ширина сетки хаба на больших мониторах.
+  static const double _hubMaxWidth = 1520;
+  static const double _horizontalPadding = 20;
+  static const double _cardSpacing = OmniSpace.md;
 
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
@@ -147,6 +154,11 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
     });
   }
 
+  void _clearQuery() {
+    _searchController.clear();
+    setState(() => _query = '');
+  }
+
   void _resetFilters() {
     _searchController.clear();
     setState(() {
@@ -157,24 +169,26 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
   }
 
   List<ToolEntry> _filtered(ToolCollection? collection) {
-    final query = _query.trim().toLowerCase();
-    final allowedIds = collection?.toolIds.toSet();
-    return ToolCatalog.entries
-        .where((tool) {
-          if (allowedIds != null && !allowedIds.contains(tool.id)) return false;
-          if (_category != null && tool.category != _category) return false;
-          if (query.isEmpty) return true;
-          final title = context.tr(tool.titleKey).toLowerCase();
-          final description = context.tr(tool.descriptionKey).toLowerCase();
-          final haystack = <String>[
-            title,
-            description,
-            ...tool.keywords,
-          ].join(' ').toLowerCase();
-          final tokens = query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty);
-          return tokens.every(haystack.contains);
-        })
-        .toList(growable: false);
+    final allowedIds = collection == null
+        ? null
+        : ToolCatalog.entriesForCollection(collection)
+              .map((tool) => tool.id)
+              .toSet();
+    return filterToolEntries(
+      entries: ToolCatalog.entries,
+      query: _query,
+      category: _category,
+      allowedIds: allowedIds,
+      titleOf: (tool) => context.tr(tool.titleKey),
+      descriptionOf: (tool) => context.tr(tool.descriptionKey),
+    );
+  }
+
+  int _columnCount(double contentWidth) {
+    if (contentWidth >= 1200) return 4;
+    if (contentWidth >= 900) return 3;
+    if (contentWidth >= 620) return 2;
+    return 1;
   }
 
   @override
@@ -185,8 +199,8 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
     final lang = donorLanguage(locale?.languageCode ?? 'ru');
     final activeCollection = _activeCollection();
     final filtered = _filtered(activeCollection);
-    final showQuickSections =
-        _query.trim().isEmpty && _category == null && _collectionId == null;
+    final hasFilters =
+        _query.trim().isNotEmpty || _category != null || _collectionId != null;
     final favoriteTools = <ToolEntry>[
       for (final id in _favorites)
         if (ToolCatalog.byId(id) != null) ToolCatalog.byId(id)!,
@@ -196,27 +210,35 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
         if (!_favorites.contains(id) && ToolCatalog.byId(id) != null)
           ToolCatalog.byId(id)!,
     ];
-    final hasFilters =
-        _query.trim().isNotEmpty || _category != null || _collectionId != null;
+    final healths = ref.watch(engineHealthProvider).asData?.value;
+    final readinessByTool = healths == null
+        ? const <String, ToolReadiness>{}
+        : ToolReadinessResolver(
+            healths: healths,
+            isAndroid: Platform.isAndroid,
+          ).readinessForAll(ToolCatalog.entries);
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final usableWidth = math.min(width, OmniSpace.contentMaxWidth) - 40;
-        final columns = usableWidth >= 1080
-            ? 3
-            : usableWidth >= 680
-            ? 2
-            : 1;
-        const spacing = OmniSpace.md;
-        final tileWidth = (usableWidth - spacing * (columns - 1)) / columns;
+        final screenWidth = constraints.maxWidth;
+        final contentWidth = math.min(screenWidth, _hubMaxWidth);
+        final usableWidth = math.max(
+          0.0,
+          contentWidth - _horizontalPadding * 2,
+        );
+        final columns = _columnCount(contentWidth);
+        final tileWidth =
+            (usableWidth - _cardSpacing * (columns - 1)) / columns;
         return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+          padding: const EdgeInsets.fromLTRB(
+            _horizontalPadding,
+            20,
+            _horizontalPadding,
+            32,
+          ),
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: OmniSpace.contentMaxWidth,
-              ),
+              constraints: const BoxConstraints(maxWidth: _hubMaxWidth),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -248,11 +270,9 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                       suffixIcon: _query.isEmpty
                           ? null
                           : IconButton(
+                              key: const ValueKey<String>('tools-search-clear'),
                               tooltip: l10n.tr('common.clear'),
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() => _query = '');
-                              },
+                              onPressed: _clearQuery,
                               icon: const Icon(Icons.close),
                             ),
                       isDense: true,
@@ -292,98 +312,48 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: OmniSpace.lg),
-                  Text(
-                    l10n.tr('dashboard.collections.title'),
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: OmniSpace.sm),
-                  SizedBox(
-                    height: 138,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: kToolCollections.length,
-                      separatorBuilder: (_, _) =>
-                          const SizedBox(width: OmniSpace.md),
-                      itemBuilder: (context, index) {
-                        final collection = kToolCollections[index];
-                        return _CollectionFilterCard(
-                          collection: collection,
-                          lang: lang,
-                          selected: _collectionId == collection.id,
-                          onTap: () => _selectCollection(collection.id),
-                        );
-                      },
-                    ),
-                  ),
-                  if (activeCollection != null) ...<Widget>[
+                  if (hasFilters) ...<Widget>[
                     const SizedBox(height: OmniSpace.md),
-                    SurfacePanel(
-                      tone: SurfaceTone.accent,
-                      padding: const EdgeInsets.all(OmniSpace.md),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final info = Row(
-                            children: <Widget>[
-                              const IconTile(
-                                icon: Icons.filter_alt_outlined,
-                                size: 38,
+                    _ActiveFiltersBar(
+                      query: _query,
+                      category: _category,
+                      collection: activeCollection,
+                      lang: lang,
+                      onClearQuery: _clearQuery,
+                      onClearCategory: () => setState(() => _category = null),
+                      onClearCollection: () =>
+                          setState(() => _collectionId = null),
+                      onResetAll: _resetFilters,
+                    ),
+                  ] else ...<Widget>[
+                    const SizedBox(height: OmniSpace.lg),
+                    Text(
+                      l10n.tr('dashboard.collections.title'),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: OmniSpace.sm),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          for (final collection in kToolCollections)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                right: OmniSpace.md,
                               ),
-                              const SizedBox(width: OmniSpace.md),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      activeCollection.title(lang),
-                                      style: theme.textTheme.titleSmall,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      activeCollection.description(lang),
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ],
-                                ),
+                              child: _CollectionFilterCard(
+                                collection: collection,
+                                lang: lang,
+                                selected: _collectionId == collection.id,
+                                onTap: () => _selectCollection(collection.id),
                               ),
-                            ],
-                          );
-                          final reset = OutlinedButton(
-                            key: const ValueKey<String>(
-                              'tools-collection-reset',
                             ),
-                            onPressed: () =>
-                                setState(() => _collectionId = null),
-                            child: Text(l10n.tr('tools.collection.reset')),
-                          );
-                          if (constraints.maxWidth >= 560) {
-                            return Row(
-                              children: <Widget>[
-                                Expanded(child: info),
-                                const SizedBox(width: OmniSpace.sm),
-                                reset,
-                              ],
-                            );
-                          }
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              info,
-                              const SizedBox(height: OmniSpace.sm),
-                              reset,
-                            ],
-                          );
-                        },
+                        ],
                       ),
                     ),
                   ],
-                  if (showQuickSections &&
-                      favoriteTools.isNotEmpty) ...<Widget>[
+                  if (!hasFilters && favoriteTools.isNotEmpty) ...<Widget>[
                     const SizedBox(height: OmniSpace.lg),
                     Text(
                       l10n.tr('tools.favorites.title'),
@@ -407,7 +377,7 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                       ],
                     ),
                   ],
-                  if (showQuickSections && recentTools.isNotEmpty) ...<Widget>[
+                  if (!hasFilters && recentTools.isNotEmpty) ...<Widget>[
                     const SizedBox(height: OmniSpace.lg),
                     Text(
                       l10n.tr('tools.recent.title'),
@@ -431,19 +401,13 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                       ],
                     ),
                   ],
-                  if (showQuickSections) ...<Widget>[
-                    const SizedBox(height: OmniSpace.lg),
-                    Text(
-                      l10n.tr('tools.all.title'),
-                      style: theme.textTheme.titleMedium,
-                    ),
-                  ] else ...<Widget>[
-                    const SizedBox(height: OmniSpace.lg),
-                    Text(
-                      l10n.tr('tools.foundTools.title'),
-                      style: theme.textTheme.titleMedium,
-                    ),
-                  ],
+                  const SizedBox(height: OmniSpace.lg),
+                  Text(
+                    hasFilters
+                        ? l10n.tr('tools.foundTools.title')
+                        : l10n.tr('tools.all.title'),
+                    style: theme.textTheme.titleMedium,
+                  ),
                   const SizedBox(height: OmniSpace.md),
                   if (filtered.isEmpty)
                     Padding(
@@ -468,8 +432,8 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                     )
                   else
                     Wrap(
-                      spacing: spacing,
-                      runSpacing: spacing,
+                      spacing: _cardSpacing,
+                      runSpacing: _cardSpacing,
                       children: <Widget>[
                         for (final tool in filtered)
                           SizedBox(
@@ -477,6 +441,7 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
                             child: _ToolCard(
                               tool: tool,
                               favorite: _favorites.contains(tool.id),
+                              readiness: readinessByTool[tool.id],
                               onTap: () => _openTool(tool),
                               onFavorite: () => _toggleFavorite(tool),
                             ),
@@ -489,6 +454,85 @@ class _ToolsHomeScreenState extends ConsumerState<ToolsHomeScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _ActiveFiltersBar extends StatelessWidget {
+  const _ActiveFiltersBar({
+    required this.query,
+    required this.category,
+    required this.collection,
+    required this.lang,
+    required this.onClearQuery,
+    required this.onClearCategory,
+    required this.onClearCollection,
+    required this.onResetAll,
+  });
+
+  final String query;
+  final ToolCategory? category;
+  final ToolCollection? collection;
+  final String lang;
+  final VoidCallback onClearQuery;
+  final VoidCallback onClearCategory;
+  final VoidCallback onClearCollection;
+  final VoidCallback onResetAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context;
+    final trimmedQuery = query.trim();
+    final activeCollection = collection;
+    return Wrap(
+      key: const ValueKey<String>('tools-active-filters'),
+      spacing: OmniSpace.sm,
+      runSpacing: OmniSpace.sm,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (trimmedQuery.isNotEmpty)
+          InputChip(
+            key: const ValueKey<String>('tools-filter-query'),
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            label: Text(
+              l10n.tr(
+                'tools.filter.query',
+                params: <String, String>{'query': trimmedQuery},
+              ),
+            ),
+            deleteButtonTooltipMessage: l10n.tr('common.clear'),
+            onDeleted: onClearQuery,
+          ),
+        if (category != null)
+          InputChip(
+            key: const ValueKey<String>('tools-filter-category'),
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            label: Text(l10n.tr(category!.titleKey)),
+            deleteButtonTooltipMessage: l10n.tr('common.clear'),
+            onDeleted: onClearCategory,
+          ),
+        if (activeCollection != null)
+          InputChip(
+            key: const ValueKey<String>('tools-filter-collection'),
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            label: Text(activeCollection.title(lang)),
+            deleteButtonTooltipMessage: l10n.tr('common.clear'),
+            onDeleted: onClearCollection,
+          ),
+        if (activeCollection != null)
+          OutlinedButton.icon(
+            key: const ValueKey<String>('tools-collection-reset'),
+            onPressed: onClearCollection,
+            icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+            label: Text(l10n.tr('tools.collection.reset')),
+          ),
+        TextButton.icon(
+          key: const ValueKey<String>('tools-clear-filters'),
+          onPressed: onResetAll,
+          icon: const Icon(Icons.restart_alt, size: 18),
+          label: Text(l10n.tr('tools.resetFilters')),
+        ),
+      ],
     );
   }
 }
@@ -527,73 +571,62 @@ class _CollectionFilterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final count = collection.toolIds
-        .where((id) => ToolCatalog.byId(id) != null)
-        .length;
-    final background = selected
-        ? scheme.primaryContainer
-        : scheme.surfaceContainerLow;
+    final l10n = context;
+    final count = ToolCatalog.entriesForCollection(collection).length;
     final foreground = selected ? scheme.onPrimaryContainer : scheme.onSurface;
     return SizedBox(
-      width: 264,
-      child: Material(
-        color: background,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
-          side: BorderSide(
-            color: selected ? scheme.primary : scheme.outlineVariant,
-            width: selected ? 1.6 : 1,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: ValueKey<String>('tools-collection-${collection.id}'),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(OmniSpace.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      width: 280,
+      child: HoverSurface(
+        key: ValueKey<String>('tools-collection-${collection.id}'),
+        onTap: onTap,
+        selected: selected,
+        minHeight: 0,
+        padding: const EdgeInsets.all(OmniSpace.md),
+        borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+        backgroundColor: selected
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerLow,
+        borderColor: selected ? scheme.primary : scheme.outline,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
               children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(_icon, size: 18, color: foreground),
-                    const SizedBox(width: OmniSpace.sm),
-                    Expanded(
-                      child: Text(
-                        collection.title(lang),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: foreground,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: OmniSpace.xs),
+                Icon(_icon, size: 18, color: foreground),
+                const SizedBox(width: OmniSpace.sm),
                 Expanded(
                   child: Text(
-                    collection.description(lang),
-                    maxLines: 3,
+                    collection.title(lang),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: selected
-                          ? scheme.onPrimaryContainer
-                          : scheme.onSurfaceVariant,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: foreground,
                     ),
                   ),
-                ),
-                const SizedBox(height: OmniSpace.xs),
-                StatusPill(
-                  label: context.tr(
-                    'tools.collection.count',
-                    params: <String, String>{'count': '$count'},
-                  ),
-                  tone: selected ? PillTone.primary : PillTone.neutral,
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: OmniSpace.xs),
+            Text(
+              collection.description(lang),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: selected
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: OmniSpace.sm),
+            StatusPill(
+              label: l10n.tr(
+                'tools.collection.count',
+                params: <String, String>{'count': '$count'},
+              ),
+              tone: selected ? PillTone.primary : PillTone.neutral,
+            ),
+          ],
         ),
       ),
     );
@@ -604,12 +637,14 @@ class _ToolCard extends StatelessWidget {
   const _ToolCard({
     required this.tool,
     required this.favorite,
+    required this.readiness,
     required this.onTap,
     required this.onFavorite,
   });
 
   final ToolEntry tool;
   final bool favorite;
+  final ToolReadiness? readiness;
   final VoidCallback onTap;
   final VoidCallback onFavorite;
 
@@ -619,99 +654,107 @@ class _ToolCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final l10n = context;
     final androidOnly = tool.id == 'scanner' && !Platform.isAndroid;
-    return Material(
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(OmniSpace.radiusLg),
-        side: BorderSide(color: scheme.outlineVariant),
+    final showReadiness = readiness != null && !androidOnly;
+    return HoverSurface(
+      key: ValueKey<String>('tool-card-${tool.id}'),
+      onTap: onTap,
+      padding: const EdgeInsets.fromLTRB(
+        OmniSpace.md,
+        OmniSpace.sm,
+        OmniSpace.xs,
+        OmniSpace.md,
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: ValueKey<String>('tool-card-${tool.id}'),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
-          child: Row(
+      borderRadius: BorderRadius.circular(OmniSpace.radiusLg),
+      backgroundColor: scheme.surfaceContainerLow,
+      borderColor: scheme.outline,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              IconTile(icon: tool.icon, size: 46),
-              const SizedBox(width: OmniSpace.md),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: IconTile(icon: tool.icon, size: 34),
+              ),
+              const SizedBox(width: OmniSpace.sm),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              l10n.tr(tool.titleKey),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          key: ValueKey<String>('tool-favorite-${tool.id}'),
-                          tooltip: l10n.tr(
-                            favorite
-                                ? 'tools.favorite.remove'
-                                : 'tools.favorite.add',
-                          ),
-                          onPressed: onFavorite,
-                          icon: Icon(
-                            favorite ? Icons.star : Icons.star_border,
-                            color: favorite
-                                ? scheme.tertiary
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (androidOnly) ...<Widget>[
-                      const SizedBox(height: 2),
-                      StatusPill(
-                        label: l10n.tr('tools.androidOnly'),
-                        icon: Icons.android_outlined,
-                        tone: PillTone.signal,
-                      ),
-                    ],
-                    const SizedBox(height: OmniSpace.xs),
-                    Text(
-                      l10n.tr(tool.descriptionKey),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: OmniSpace.sm),
-                    Row(
-                      children: <Widget>[
-                        Text(
-                          l10n.tr('tools.open'),
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: scheme.primary,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.arrow_forward,
-                          size: 16,
-                          color: scheme.primary,
-                        ),
-                      ],
-                    ),
-                  ],
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    l10n.tr(tool.titleKey),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: ValueKey<String>('tool-favorite-${tool.id}'),
+                tooltip: l10n.tr(
+                  favorite ? 'tools.favorite.remove' : 'tools.favorite.add',
+                ),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: onFavorite,
+                icon: Icon(
+                  favorite ? Icons.star : Icons.star_border,
+                  color: favorite ? scheme.tertiary : scheme.onSurfaceVariant,
                 ),
               ),
             ],
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.only(right: OmniSpace.sm),
+            child: Text(
+              l10n.tr(tool.descriptionKey),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (androidOnly || showReadiness) ...<Widget>[
+            const SizedBox(height: OmniSpace.sm),
+            Wrap(
+              spacing: OmniSpace.xs,
+              runSpacing: OmniSpace.xs,
+              children: <Widget>[
+                if (androidOnly)
+                  StatusPill(
+                    label: l10n.tr('tools.androidOnly'),
+                    icon: Icons.android_outlined,
+                    tone: PillTone.signal,
+                  ),
+                if (showReadiness)
+                  _ReadinessPill(tool: tool, readiness: readiness!),
+              ],
+            ),
+          ],
+        ],
       ),
+    );
+  }
+}
+
+class _ReadinessPill extends StatelessWidget {
+  const _ReadinessPill({required this.tool, required this.readiness});
+
+  final ToolEntry tool;
+  final ToolReadiness readiness;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context;
+    final ready = readiness == ToolReadiness.ready;
+    return StatusPill(
+      key: ValueKey<String>('tool-readiness-${tool.id}'),
+      label: l10n.tr(
+        ready ? 'tools.readiness.ready' : 'tools.readiness.missing',
+      ),
+      icon: ready ? Icons.check_circle_outline : Icons.extension_outlined,
+      tone: ready ? PillTone.confirmed : PillTone.warning,
     );
   }
 }

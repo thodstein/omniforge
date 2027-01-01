@@ -1505,3 +1505,92 @@ aiff/wma/amr`) и AMR-ветка FFmpeg (mono 8 кГц, `libopencore_amrnb`, 5�
   LibreOfficePortable. Списочные/объектные параметры `PipelineCatalog` — multiline-строки (конструктор без
   JSON-типов), `passInputsList` передаёт файлы по одному. Android runtime и интерактивный Windows-трей/Explorer —
   `BLOCKED`; ручной визуальный аудит UI не выполнялся (widget-тесты + release-сборка).
+
+### 14.15. Восьмой проход /max (2027-01-01): P0-исправления, донорские пресеты, редизайн рабочего пространства
+
+- **Безопасность и корректность.**
+  - `lib/core/pdf/pdf_redaction_planner.dart`: PII и custom-regex редактируют всю строку (bbox строки + padding),
+    а не расчётную ширину символа — исключена утечка при пропорциональном шрифте.
+  - `lib/core/pdf/pdf_signature_extractor.dart`: полный потоковый скан PDF-объектов без окна ±8 КБ, hex любой длины,
+    литеральные строки с экранированием, несколько подписей, разворот `ObjStm` (FlateDecode), резолв `/V`.
+  - `lib/core/pdf/pdfa_validator.dart`: структурный разбор каталога/XMP/OutputIntent (без ложных срабатываний по
+    строкам контент-потоков), отчёт `structuralOnly/certified:false/warnings`, проверка невстроенных шрифтов;
+    `pdf.toPdfA` передаёт `nonEmbeddedFonts`. PDF/A остаётся структурным (не сертификацией ISO/veraPDF).
+  - `lib/engines/pdf/windows_pdf_engine.dart`: radio AcroForm через `/AP/N` on-state + `/AS` + `/V`,
+    `fillFormWithReport` (`filledFields/unfilledFields/radioFields`, `fields_unfilled` в metrics), чтение XMP и
+    слияние при записи с сохранением неизвестных свойств и `pdfaid:*`, `nonEmbeddedFonts`.
+  - Android (`PdfToolsController.kt`): `linearize` — честная ошибка `UNSUPPORTED` (PDFBox не линеаризует),
+    `compressOnce` больше не удаляет Info/XMP/вложения, radio заполняются по export value с ошибкой при
+    невозможности, `updateMetadata` сливает XMP DOM с сохранением `pdfaid`; `NativeImageProcessor.kt` — без
+    молчаливого даунсэмплинга >4096 px (`maxLongSide=0`, `targetWidth/targetHeight` для resize, OOM → понятная
+    ошибка, `ImageDecodeMath` под JVM-тестами).
+  - Пайплайны/API: `pipeline_executor.dart` — fan-in для `passInputsList` (все входящие файлы узла), явный
+    `inputs` приоритетнее, `pdf.merge/diff`/`spreadsheet.diff` берут входящие при пустых статических путях,
+    `allowNoOutputs` для `pdf.metadata readOnly`; `pipeline_catalog.dart` — валидаторы минимума входов,
+    `ocr.*` опции `forceOcr`/`skipPagesWithText`/`jsonl`/`txtPerFile`, `pdf.print` 200 DPI (72–600), `media.trim`
+    duration-семантика; `local_api_server.dart` — allowlist для `customModel`/`customKeys` и рекурсивная проверка
+    path-ключей inline-графа `pipeline.run`, `outputDir`/`variables`, троттлинг `invalid_path`, лимит `offset`
+    ≤ 10000, явная ошибка `target_size_kb` + PDF/A, сообщение о 5 пресетах; `temp_file_manager.dart` — защита
+    активных заданий и `api_uploads`/`updates`; `profile_codec.dart` — валидация импортируемых графов
+    `PipelineValidator` и JSON-объектности `params_json`.
+  - Зависимости/обновления: `dependency_installer.dart`/`dependency_manifest.dart` — staging в `tempDir`, лимиты
+    распакованных байт/файлов, запрет `.omni-deps`/скрытых/небезопасных путей, транзакционный перенос с откатом,
+    ручные редиректы с проверкой хоста, лимиты манифеста, исправленные `readRecords`/`isPackageInstalled`;
+    `update_manifest.dart`/`update_service.dart` — строгий `format=2`, обязательные `size>0` и SHA-256 (64 hex)
+    для ассетов/частей, удаление temp, фактический `usedMirror`.
+  - Изображения/медиа/интеграции: `image_encoding.dart` — `bakeOrientation` для split/adjust/convert (EXIF
+    Orientation 6/8), `image_jobs.dart` — проверка `canEncode` и JPEG-only для `updateMetadata`,
+    `conversion_registry.dart` — RAW/XCF/SVG/PSD входы и синхронизация с `format_catalog.dart`;
+    `convert_media_jobs.dart` — `durationSeconds` как длительность; `ffmpeg_media_engine.dart` — probe
+    `libvvenc`/`ffmpeg -encoders`, отказ H.266 без энкодера; `app_bootstrap.dart` — CONVERT Intent все пути +
+    `pdfa`→`pdf.toPdfA`; `lan_drop_service.dart` + `providers.dart` — при включённом HTTPS нет молчаливого
+    отката на HTTP (`LanDropTlsUnavailableException`).
+  - OCR (`ocr_jobs.dart`, `text_layout.dart`, `searchable_pdf_builder.dart`): порог «текстовой» страницы по
+    плотности (≥20 символов, ≥2 строки, ≥3 строк или покрытие bbox ≥0.5%), `forceOcr`/`skipPagesWithText`
+    (+алиас `skipTextPages`), Searchable PDF: `copy` для цифровых, `overlay` невидимого слоя для смешанных
+    (без растеризации оригинала), `raster` только фолбэк с `searchablePdfRasterized`/`rasterized_pages`/
+    `preserved_pages`; JSONL и TXT-по-страницам; вертикальные колонки (RTL) в `reflow`/`single_para`;
+    `ocr.tables` метрики `table_heuristic/table_engine: heuristic` (SLANet не подключён — честно).
+- **Доноры.** В `assets/donor/fileconverter/Settings.default.xml` скопированы все 76 пресетов FileConverter + 3
+  образца `PresetSamples/` (79 записей), `fileconverter_presets.dart` разбирает `OutputFileNameTemplate` (рендер
+  примера по токенам `PathHelpers.cs`), `InputPostConversionAction`, `FFMPEGCustomCommand` с кавычками,
+  `Settings` (Bitrate/Encoding/VideoScale/ImageQuality и др.), маппит в ключи `convert.file` (video/audio/gif/
+  images/pdf). Матрица доноров и правила — `docs/09_DONORS.md`; исправлены `kDonorSources` (Stirling MIT core,
+  OneBox `wangzhishou/OneBox`, SnapOtter dual, Thumbwright GPL-3.0-or-later); атрибуция показывается в
+  «Настройки → О программе», из рабочего UI удалены «Источник: …».
+- **UI.** Темы: Roboto зарегистрирован как UI-семейство (400/700) в `pubspec.yaml`, Montserrat — только крупные
+  заголовки; контраст `confirmed`/`warning` ≥4.5:1, рамки контролов `outline`, `VisualDensity.adaptivePlatformDensity`;
+  `omni_components.dart`: `OmniPageScaffold`, `WorkspaceScaffold`, `HoverSurface`, `OmniSemantics`; палитра —
+  полная клавиатурная навигация (Arrow/Home/End/PageUp/Down), действия разделов настроек и паузы очереди,
+  недавние, root navigator; `app_shell.dart` — глобальные `Ctrl+K`/`Ctrl+1…4` через ранний обработчик,
+  SafeArea, бейдж активных задач в rail/`NavigationBar`.
+  - Дашборд: компактный hero, drop-зона (крупная/компактная), виртуализированная очередь (`ListView` до 5000+
+    строк) с выбором и контекстными операциями (`queue_actions.dart`: изображения/PDF/OCR/медиа/архивы/документы/
+    конвейер/просмотр), встроенный предпросмотр (`file_preview_dialog.dart`), 79 пресетов с поиском/категориями/
+    счётчиком совпадений/прогрессом, «Недавние результаты» и «Недавние файлы» (Drift v3 `recent_files`, миграция
+    2→3), компактный вторичный блок.
+  - Задачи: статистика скрыта при 0 и сворачивается (2–4 KPI + раскрытие 12 плиток), одна основная кнопка +
+    overflow-меню, пакетный выбор/отмена/повтор/копирование путей, `job_result_sheet.dart` (превью текста/изображения/
+    PDF/архива, открыть/в папке/копировать/LAN Drop), `job_output_actions.dart`.
+  - Хаб: `ToolCategory.archives`, раскладка категорий по задачам, `tool_search.dart` (нормализация `ё→е`, веса),
+    `tool_readiness.dart` (бейджи готовности по компонентам/движкам), компактные карточки, 4 колонки ≥1200 px;
+    `format_catalog_sheet.dart` — адаптивный диалог с изменяемой шириной на десктопе, без donor-атрибуции.
+  - Настройки: master-detail (`settings-nav-<id>`, ленивая сборка выбранного раздела, поиск, мобильный picker),
+    «О программе» (`about_section.dart`, `kDonorSources`), `EnginesSection` — прогресс только активного пакета,
+    «В очереди», отмена (`CancellationToken`), `describeDependencyInstallError`; утилиты — единый `OmniPageScaffold`
+    без дублирующего AppBar, общие `SurfacePanel`/`EmptyHint`.
+  - Возможности: обрезка (проценты X/Y/ширина/высота, валидация, предпросмотр, пересчёт в пиксели через
+    `ImageEngine.identify`) и поворот (90/180/270 + свой угол) изображений в UI; OCR-переключатели
+    `forceOcr`/`skipPagesWithText`/`jsonl`/`txtPerFile` и сводка режима Searchable PDF.
+- **Проверки восьмого прохода.** `dart format lib test` — 0 изменений; `flutter analyze --no-pub` — 0 issues;
+  `flutter test --no-pub --no-test-assets -j 1`: core+security **818**, engines **293**, features **251**,
+  integration **142**, platform **96**, widget **165**; стресс 2/2 (`OMNIFORGE_STRESS=1`); Kotlin
+  `:app:compileReleaseKotlin :app:testDebugUnitTest` — `BUILD SUCCESSFUL`, 25 PDF-тестов + 3 `ImageDecodeMath`
+  (всего 21 testsuite, 0 failures); `of-guard all` — 6/6. `flutter build windows --release` и CI — см. PROGRESS.
+- **Ограничения восьмого прохода.** Не перенесены все фичи доноров (см. «Что ещё не перенесено» в
+  `docs/09_DONORS.md`): в частности, криптоподпись PAdES/timestamp, PDF→Word/Excel/EPUB, OCR штрихкодов и книг,
+  COM-миниатюры Проводника, 30 шаблонов SnapOtter, text-studio/file-viewer OneBox. Android runtime/эмулятор не
+  запускался (JVM-тесты + Dart-моки); ручной визуальный аудит Windows/Android не выполнялся (widget-тесты, golden
+  не добавлялись). `pdf/A` — структурная проверка без сертификации; Android-редакция PDF остаётся растровой
+  (200 DPI JPEG, помечается `redaction_rasterized`); H.266 зависит от сборки FFmpeg (`libvvenc`); SLANet не
+  подключён (таблицы — эвристика); `PipelineCatalog` по-прежнему описывает списочные параметры multiline-строками.

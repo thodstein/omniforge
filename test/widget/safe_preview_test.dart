@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:omniforge/core/providers.dart';
 import 'package:omniforge/core/storage/app_paths.dart';
+import 'package:omniforge/engines/base_engine.dart';
 import 'package:omniforge/features/preview/safe_preview_screen.dart';
 import 'package:omniforge/features/tools/tools_home_screen.dart';
 import 'package:path/path.dart' as p;
@@ -117,6 +118,9 @@ class _PreviewHarness {
       overrides: [
         appPathsProvider.overrideWithValue(paths),
         pdfEngineProvider.overrideWithValue(pdfEngine),
+        engineHealthProvider.overrideWith(
+          (ref) async => const <EngineHealth>[],
+        ),
       ],
       child: MaterialApp(theme: ThemeData(useMaterial3: true), home: child),
     );

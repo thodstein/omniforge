@@ -258,6 +258,22 @@ class OcrBlocks extends Table {
   RealColumn get score => real().withDefault(const Constant(0.0))();
 }
 
+/// Недавние входные файлы рабочей области (последние ~50, дедупликация по пути).
+@DataClassName('RecentFile')
+class RecentFileEntries extends Table {
+  @override
+  String get tableName => 'recent_files';
+
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get path => text().unique()();
+  TextColumn get name => text()();
+  IntColumn get sizeBytes => integer().withDefault(const Constant(0))();
+
+  /// Ключ вида файла (`dashboard.kind.pdf`, `dashboard.kind.image`, ...).
+  TextColumn get kind => text()();
+  IntColumn get addedAt => integer()();
+}
+
 /// Извлечённые реквизиты документа.
 @DataClassName('OcrEntityRow')
 class OcrEntities extends Table {
@@ -290,6 +306,7 @@ class OcrEntities extends Table {
     OcrPages,
     OcrBlocks,
     OcrEntities,
+    RecentFileEntries,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -299,9 +316,10 @@ class AppDatabase extends _$AppDatabase {
   int _hashWrites = 0;
   int _auditWrites = 0;
 
-  /// Версия схемы: 2 — добавлены таблицы OCR и внешний FTS5-индекс `ocr_fts`.
+  /// Версия схемы: 2 — таблицы OCR и внешний FTS5-индекс `ocr_fts`;
+  /// 3 — таблица `recent_files` (недавние входные файлы рабочей области).
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -313,6 +331,7 @@ class AppDatabase extends _$AppDatabase {
       await m.createAll();
       await _createV1Indexes();
       await _createOcrIndexesAndFts();
+      await _createRecentFileIndexes();
     },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
@@ -322,8 +341,20 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(ocrEntities);
         await _createOcrIndexesAndFts();
       }
+      if (from < 3) {
+        await m.createTable(recentFileEntries);
+        await _createRecentFileIndexes();
+      }
     },
   );
+
+  /// Индекс недавних файлов по времени добавления (идемпотентно).
+  Future<void> _createRecentFileIndexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_recent_files_added_at '
+      'ON recent_files (added_at)',
+    );
+  }
 
   Future<void> _createV1Indexes() async {
     await customStatement(
@@ -1210,6 +1241,94 @@ END
           );
         })
         .toList(growable: false);
+  }
+
+  /* --------------------------------------------------------- недавние файлы */
+
+  /// Записывает входной файл в «недавние» (дедупликация по [path]).
+  ///
+  /// Повторная запись того же пути обновляет имя/размер/вид и `added_at`,
+  /// поднимая запись в начало списка. История ограничена [maxEntries]
+  /// последними записями (по умолчанию 50) — более старые удаляются.
+  Future<void> recordRecentFile({
+    required String path,
+    required String name,
+    int sizeBytes = 0,
+    String kind = 'dashboard.kind.other',
+    DateTime? addedAt,
+    int maxEntries = 50,
+  }) async {
+    final trimmedPath = path.trim();
+    if (trimmedPath.isEmpty) {
+      throw ArgumentError.value(
+        path,
+        'path',
+        'Путь недавнего файла не может быть пустым',
+      );
+    }
+    final trimmedName = name.trim();
+    final effectiveName = trimmedName.isEmpty
+        ? _pathBasename(trimmedPath)
+        : trimmedName;
+    final trimmedKind = kind.trim();
+    final effectiveKind = trimmedKind.isEmpty
+        ? 'dashboard.kind.other'
+        : trimmedKind;
+    final safeSize = sizeBytes < 0 ? 0 : sizeBytes;
+    final limit = maxEntries < 1 ? 1 : maxEntries;
+    final timestamp = (addedAt ?? DateTime.now()).millisecondsSinceEpoch;
+    await transaction(() async {
+      await (delete(
+        recentFileEntries,
+      )..where((t) => t.path.equals(trimmedPath))).go();
+      await into(recentFileEntries).insert(
+        RecentFileEntriesCompanion.insert(
+          path: trimmedPath,
+          name: effectiveName,
+          sizeBytes: Value<int>(safeSize),
+          kind: effectiveKind,
+          addedAt: timestamp,
+        ),
+      );
+      await customStatement(
+        'DELETE FROM recent_files WHERE id NOT IN '
+        '(SELECT id FROM recent_files '
+        'ORDER BY added_at DESC, id DESC LIMIT ?)',
+        <Object?>[limit],
+      );
+    });
+  }
+
+  /// Последние входные файлы (сначала недавно добавленные), не более [limit].
+  Future<List<RecentFile>> recentFiles({int limit = 20}) {
+    if (limit <= 0) {
+      return Future<List<RecentFile>>.value(const <RecentFile>[]);
+    }
+    return (select(recentFileEntries)
+          ..orderBy(<OrderClauseGenerator<$RecentFileEntriesTable>>[
+            (t) => OrderingTerm.desc(t.addedAt),
+            (t) => OrderingTerm.desc(t.id),
+          ])
+          ..limit(limit))
+        .get();
+  }
+
+  /// Удаляет файл [path] из недавних; возвращает число удалённых записей.
+  Future<int> removeRecentFile(String path) {
+    return (delete(
+      recentFileEntries,
+    )..where((t) => t.path.equals(path.trim()))).go();
+  }
+
+  /// Полностью очищает список недавних файлов.
+  Future<int> clearRecentFiles() => delete(recentFileEntries).go();
+
+  static String _pathBasename(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final slash = normalized.lastIndexOf('/');
+    if (slash < 0) return normalized;
+    final tail = normalized.substring(slash + 1);
+    return tail.isEmpty ? normalized : tail;
   }
 
   /// Возвращает реквизиты документа [docId] (опционально только типа [kind]).

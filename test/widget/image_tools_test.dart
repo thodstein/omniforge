@@ -680,7 +680,7 @@ void main() {
         find.text('Сканер документов доступен в версии для Android'),
         findsOneWidget,
       );
-      expect(find.textContaining('CameraX'), findsOneWidget);
+      expect(find.textContaining('функции сканера'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 50));
     });

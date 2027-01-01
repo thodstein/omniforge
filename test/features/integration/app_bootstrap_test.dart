@@ -408,6 +408,118 @@ void main() {
       );
     });
 
+    test(
+      'convert: все пути пакетом и PDF/A только для PDF-источников',
+      () async {
+        final outDir = Directory(p.join(sandbox.path, 'conv_many_out'));
+        final ids = await dispatchExternalIntent(
+          intent: ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: const <String>['/docs/a.docx', '/docs/b.txt'],
+            targetFormat: 'pdf',
+            outputDir: outDir.path,
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        );
+        expect(ids, <String>['job-1', 'job-2']);
+        expect(queue.jobs, hasLength(2));
+        expect(queue.jobs[0].kind, 'convert.file');
+        expect(queue.jobs[0].input['source'], '/docs/a.docx');
+        expect(queue.jobs[0].input['targetFormat'], 'pdf');
+        expect(queue.jobs[0].input['outputDir'], outDir.path);
+        expect(queue.jobs[1].kind, 'convert.file');
+        expect(queue.jobs[1].input['source'], '/docs/b.txt');
+        expect(queue.jobs[1].input['targetFormat'], 'pdf');
+        expect(queue.jobs[1].input['outputDir'], outDir.path);
+
+        queue.jobs.clear();
+        final pdfaIds = await dispatchExternalIntent(
+          intent: const ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: <String>['/docs/a.pdf', '/docs/b.PDF'],
+            targetFormat: 'pdf/a-2b',
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        );
+        expect(pdfaIds, <String>['job-1', 'job-2']);
+        expect(queue.jobs, hasLength(2));
+        for (var i = 0; i < 2; i++) {
+          final job = queue.jobs[i];
+          expect(job.kind, 'pdf.toPdfA');
+          expect(job.input['source'], i == 0 ? '/docs/a.pdf' : '/docs/b.PDF');
+          expect(job.input['conformance'], '2b');
+          expect(job.input.containsKey('targetFormat'), isFalse);
+          expect(job.input.containsKey('outputDir'), isFalse);
+        }
+
+        queue.jobs.clear();
+        final defaultPdfaIds = await dispatchExternalIntent(
+          intent: ExternalIntent(
+            type: ExternalIntentType.convert,
+            paths: const <String>['/docs/only.pdf'],
+            targetFormat: '.pdfa-3b',
+            outputDir: outDir.path,
+          ),
+          database: db,
+          queue: queue,
+          defaultOutputDir: sandbox,
+        );
+        expect(defaultPdfaIds, <String>['job-1']);
+        final defaultJob = queue.jobs.single;
+        expect(defaultJob.kind, 'pdf.toPdfA');
+        expect(defaultJob.input['source'], '/docs/only.pdf');
+        expect(defaultJob.input['conformance'], '3b');
+        expect(defaultJob.input['outputDir'], outDir.path);
+
+        queue.jobs.clear();
+        await expectLater(
+          dispatchExternalIntent(
+            intent: const ExternalIntent(
+              type: ExternalIntentType.convert,
+              paths: <String>['/docs/a.pdf', '/docs/notes.txt'],
+              targetFormat: 'pdfa',
+            ),
+            database: db,
+            queue: queue,
+            defaultOutputDir: sandbox,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('только для PDF'),
+            ),
+          ),
+        );
+        expect(queue.jobs, isEmpty);
+
+        await expectLater(
+          dispatchExternalIntent(
+            intent: const ExternalIntent(
+              type: ExternalIntentType.convert,
+              paths: <String>['/docs/a.pdf'],
+              targetFormat: 'pdfa-4b',
+            ),
+            database: db,
+            queue: queue,
+            defaultOutputDir: sandbox,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('PDF/A'),
+            ),
+          ),
+        );
+        expect(queue.jobs, isEmpty);
+      },
+    );
+
     test('ocr: языки, виды заданий и пакетная постановка', () async {
       Future<String> single({
         List<String> languages = const <String>[],

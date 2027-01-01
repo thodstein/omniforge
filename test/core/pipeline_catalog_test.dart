@@ -413,8 +413,12 @@ void main() {
       final merge = PipelineCatalog.operationById('pdf.merge')!;
       expect(merge.jobKind, 'pdf.merge');
       expect(merge.multiOutput, isFalse);
-      expect(merge.paramByKey('sources')!.required, isTrue);
-      expect(merge.validator!(const <String, Object?>{}), isNotNull);
+      expect(merge.paramByKey('sources')!.required, isFalse);
+      expect(
+        merge.validator!(const <String, Object?>{}),
+        isNull,
+        reason: 'без sources используются входящие файлы узла',
+      );
       expect(
         merge.validator!(const <String, Object?>{'sources': 'a.pdf'}),
         isNotNull,
@@ -422,6 +426,18 @@ void main() {
       expect(
         merge.validator!(const <String, Object?>{'sources': 'a.pdf\nb.pdf'}),
         isNull,
+      );
+
+      final metadata = PipelineCatalog.operationById('pdf.metadata')!;
+      expect(metadata.allowNoOutputs, isTrue);
+      expect(
+        PipelineCatalog.operationById('convert.file')!.allowNoOutputs,
+        isFalse,
+      );
+      final compress = PipelineCatalog.operationById('pdf.compress')!;
+      expect(
+        compress.paramByKey('preset')!.options.map((option) => option.value),
+        containsAll(<String>['screen', 'office', 'ebook', 'print', 'prepress']),
       );
 
       final split = PipelineCatalog.operationById('pdf.split')!;
@@ -594,6 +610,8 @@ void main() {
       expect(diff.multiOutput, isTrue);
       expect(diff.paramByKey('passwordA')!.secret, isTrue);
       expect(diff.paramByKey('passwordB')!.secret, isTrue);
+      expect(diff.paramByKey('sources')!.required, isFalse);
+      expect(diff.validator!(const <String, Object?>{}), isNull);
       expect(
         diff.validator!(const <String, Object?>{'sources': 'a.pdf'}),
         isNotNull,
@@ -750,6 +768,15 @@ void main() {
         containsAll(<String>['inputs', 'horizontal']),
       );
       expect(stitch.paramByKey('horizontal')!.defaultValue, isFalse);
+      expect(stitch.validator!(const <String, Object?>{}), isNull);
+      expect(
+        stitch.validator!(const <String, Object?>{'inputs': 'a.png'}),
+        isNotNull,
+      );
+      expect(
+        stitch.validator!(const <String, Object?>{'inputs': 'a.png\nb.png'}),
+        isNull,
+      );
 
       final sheet = PipelineCatalog.operationById('image.contactSheet')!;
       expect(sheet.passInputsList, isTrue);
@@ -759,6 +786,19 @@ void main() {
       );
       expect(sheet.paramByKey('columns')!.defaultValue, 4);
       expect(sheet.paramByKey('tileSize')!.defaultValue, 240);
+      expect(sheet.validator!(const <String, Object?>{}), isNull);
+      expect(
+        sheet.validator!(const <String, Object?>{
+          'inputs': <String>['a.png'],
+        }),
+        isNotNull,
+      );
+      expect(
+        sheet.validator!(const <String, Object?>{
+          'inputs': <String>['a.png', 'b.png'],
+        }),
+        isNull,
+      );
     });
 
     test('медиа, таблицы, речь и batchPerInput архива', () {
@@ -775,6 +815,14 @@ void main() {
       expect(trim.paramByKey('startSeconds')!.required, isTrue);
       expect(trim.paramByKey('streamCopy')!.defaultValue, isTrue);
       expect(
+        trim.paramByKey('durationSeconds')!.description,
+        contains('Длительность фрагмента'),
+      );
+      expect(
+        trim.paramByKey('durationSeconds')!.label,
+        contains('Длительность фрагмента'),
+      );
+      expect(
         trim.validator!(const <String, Object?>{
           'startSeconds': 5,
           'endSeconds': 5,
@@ -787,6 +835,20 @@ void main() {
           'endSeconds': 10,
         }),
         isNull,
+      );
+      expect(
+        trim.validator!(const <String, Object?>{
+          'startSeconds': 10,
+          'durationSeconds': 5,
+        }),
+        isNull,
+      );
+      expect(
+        trim.validator!(const <String, Object?>{
+          'startSeconds': 10,
+          'durationSeconds': 0,
+        }),
+        isNotNull,
       );
 
       final frames = PipelineCatalog.operationById('media.frames')!;
@@ -823,8 +885,23 @@ void main() {
 
       final diff = PipelineCatalog.operationById('spreadsheet.diff')!;
       expect(diff.multiOutput, isTrue);
-      expect(diff.paramByKey('left')!.required, isTrue);
-      expect(diff.paramByKey('right')!.required, isTrue);
+      expect(diff.paramByKey('left')!.required, isFalse);
+      expect(diff.paramByKey('right')!.required, isFalse);
+      expect(diff.validator!(const <String, Object?>{}), isNull);
+      expect(
+        diff.validator!(const <String, Object?>{
+          'left': 'a.xlsx',
+          'right': 'b.xlsx',
+        }),
+        isNull,
+      );
+      expect(
+        diff.validator!(const <String, Object?>{
+          'left': 'a.xlsx',
+          'right': 'a.xlsx',
+        }),
+        isNotNull,
+      );
 
       final merge = PipelineCatalog.operationById('spreadsheet.merge')!;
       expect(merge.passInputsList, isTrue);
@@ -833,6 +910,21 @@ void main() {
         containsAll(<String>['inputs', 'base', 'strategy']),
       );
       expect(merge.paramByKey('strategy')!.defaultValue, 'appendRows');
+      expect(merge.validator!(const <String, Object?>{}), isNull);
+      expect(
+        merge.validator!(const <String, Object?>{'inputs': 'a.xlsx'}),
+        isNotNull,
+      );
+      expect(
+        merge.validator!(const <String, Object?>{'inputs': 'a.xlsx\nb.xlsx'}),
+        isNull,
+      );
+      expect(
+        merge.validator!(const <String, Object?>{
+          'inputs': <String>['a.xlsx', 'b.xlsx'],
+        }),
+        isNull,
+      );
 
       final mailMerge = PipelineCatalog.operationById('spreadsheet.mailMerge')!;
       expect(mailMerge.multiOutput, isTrue);

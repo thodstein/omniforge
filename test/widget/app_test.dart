@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -23,6 +24,7 @@ import 'package:omniforge/features/media_tools/media_tools_screen.dart';
 import 'package:omniforge/features/ocr/ocr_tools_screen.dart';
 import 'package:omniforge/features/pipelines/pipelines_screen.dart';
 import 'package:omniforge/features/scanner/scanner_screen.dart';
+import 'package:omniforge/features/settings/settings_screen.dart';
 import 'package:path/path.dart' as p;
 
 const String _testKey =
@@ -124,7 +126,7 @@ Future<void> _unmount(WidgetTester tester) async {
 String _manifestJson({String version = '0.3.0', int build = 7}) {
   final bytes = utf8.encode('payload');
   return jsonEncode(<String, Object?>{
-    'format': 1,
+    'format': 2,
     'version': version,
     'build': build,
     'release_tag': 'auto-latest',
@@ -201,7 +203,12 @@ void main() {
 
     await tester.tap(find.text('Настройки').last);
     await tester.pumpAndSettle();
-    expect(find.text('Обновления'), findsOneWidget);
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('settings-nav-updates')),
+      findsOneWidget,
+    );
+    expect(find.text('Обновления'), findsWidgets);
 
     await tester.tap(find.text('Главная').last);
     await tester.pumpAndSettle();
@@ -526,5 +533,158 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     await _unmount(tester);
+  });
+
+  testWidgets('оболочка: Ctrl+K и Ctrl+1..4 работают на вложенном маршруте', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(1200, 900));
+    final harness = _Harness.create();
+    addTearDown(harness.dispose);
+    await tester.pumpWidget(harness.app());
+    await tester.pumpAndSettle();
+
+    final navigator = Navigator.of(tester.element(find.byType(Scaffold).first));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              const Scaffold(body: Center(child: Text('Вложенная страница'))),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Вложенная страница'), findsOneWidget);
+
+    Future<void> shortcut(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    // Ctrl+K открывает палитру поверх вложенного маршрута.
+    await shortcut(LogicalKeyboardKey.keyK);
+    expect(
+      find.byKey(const ValueKey<String>('command-palette-dialog')),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('command-palette-dialog')),
+      findsNothing,
+    );
+    expect(find.text('Вложенная страница'), findsOneWidget);
+
+    // Ctrl+2 закрывает вложенный маршрут и переключает вкладку.
+    await shortcut(LogicalKeyboardKey.digit2);
+    expect(find.text('Вложенная страница'), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('tools-search-field')),
+      findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets(
+    'палитра: действие открывает раздел настроек по ключу навигации',
+    (tester) async {
+      _setSurface(tester, const Size(1400, 900));
+      final harness = _Harness.create();
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
+
+      // Сначала уходим с раздела «Обновления» на «Оформление».
+      await tester.tap(find.text('Настройки').last);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings-nav-appearance')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('settings-section-appearance')),
+        findsOneWidget,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('command-palette-input')),
+        'обновления',
+      );
+      await tester.pump();
+      expect(
+        find.byKey(
+          const ValueKey<String>('command-palette-action-settings-updates'),
+        ),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsNothing,
+      );
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-section-updates')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('settings-section-appearance')),
+        findsNothing,
+      );
+      expect(find.text('Обновления'), findsWidgets);
+
+      // Повторное открытие палитры показывает выбранное действие в «Недавних».
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('Недавние'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('command-palette-recent-settings-updates'),
+        ),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets('оболочка: масштаб текста 1.5 и 2.0 без переполнений', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(1400, 1000));
+    final harness = _Harness.create();
+    addTearDown(harness.dispose);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    for (final scale in <double>[1.5, 2.0]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.text('Рабочая область'), findsOneWidget);
+
+      // Палитра при увеличенном масштабе также не переполняется.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('command-palette-dialog')),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await _unmount(tester);
+    }
   });
 }

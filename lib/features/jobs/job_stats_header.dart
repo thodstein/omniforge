@@ -19,6 +19,10 @@ final jobStatsProvider = FutureProvider<JobStatistics>((ref) async {
 });
 
 /// Карточка «Статистика» в верхней части экрана задач.
+///
+/// При нулевом числе заданий карточка скрыта. Когда задания есть, показывается
+/// компактный ряд из 4 KPI (обработано, с ошибкой, экономия, активные) с
+/// кнопкой разворачивания полной таблицы из 12 показателей.
 class JobStatsHeader extends ConsumerStatefulWidget {
   const JobStatsHeader({super.key});
 
@@ -29,6 +33,7 @@ class JobStatsHeader extends ConsumerStatefulWidget {
 class _JobStatsHeaderState extends ConsumerState<JobStatsHeader> {
   JobQueueService? _queue;
   bool _attaching = false;
+  bool _expanded = false;
 
   @override
   void initState() {
@@ -81,89 +86,173 @@ class _JobStatsHeaderState extends ConsumerState<JobStatsHeader> {
     ref.invalidate(jobStatsProvider);
   }
 
+  void _toggleExpanded() {
+    setState(() => _expanded = !_expanded);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
     final statsAsync = ref.watch(jobStatsProvider);
-    return SurfacePanel(
-      padding: const EdgeInsets.fromLTRB(
-        OmniSpace.lg,
-        OmniSpace.md,
-        OmniSpace.sm,
-        OmniSpace.lg,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return statsAsync.when(
+      skipLoadingOnRefresh: true,
+      loading: () => _panel(
         children: <Widget>[
+          _headerRow(l10n, theme, expanded: false, showToggle: false),
+          const SizedBox(height: OmniSpace.sm),
           Row(
+            children: <Widget>[
+              const Icon(Icons.hourglass_empty, size: 18),
+              const SizedBox(width: OmniSpace.sm),
+              Expanded(child: Text(l10n.tr('jobs.stats.loading'))),
+            ],
+          ),
+        ],
+      ),
+      error: (error, _) => _panel(
+        children: <Widget>[
+          _headerRow(l10n, theme, expanded: false, showToggle: false),
+          const SizedBox(height: OmniSpace.sm),
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const IconTile(icon: Icons.query_stats_outlined, size: 36),
-              const SizedBox(width: OmniSpace.md),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    l10n.tr('jobs.stats.title'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium,
-                  ),
+              Text(
+                l10n.tr(
+                  'jobs.stats.loadError',
+                  params: <String, String>{'error': '$error'},
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
               ),
-              IconButton(
-                tooltip: l10n.tr('jobs.stats.refresh'),
+              const SizedBox(height: OmniSpace.xs),
+              TextButton.icon(
+                key: const ValueKey<String>('jobs-stats-retry'),
                 onPressed: _refresh,
-                icon: const Icon(Icons.refresh),
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(l10n.tr('common.retry')),
               ),
             ],
           ),
-          const SizedBox(height: OmniSpace.sm),
-          statsAsync.when(
-            skipLoadingOnRefresh: true,
-            loading: () => Row(
-              children: <Widget>[
-                const Icon(Icons.hourglass_empty, size: 18),
-                const SizedBox(width: OmniSpace.sm),
-                Text(l10n.tr('jobs.stats.loading')),
-              ],
-            ),
-            error: (error, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  l10n.tr(
-                    'jobs.stats.loadError',
-                    params: <String, String>{'error': '$error'},
-                  ),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-                const SizedBox(height: OmniSpace.xs),
-                TextButton.icon(
-                  onPressed: _refresh,
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: Text(l10n.tr('common.retry')),
-                ),
-              ],
-            ),
-            data: (stats) => stats.isEmpty
-                ? Text(
-                    l10n.tr('jobs.stats.empty'),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                : _buildStats(stats, l10n, theme),
-          ),
         ],
+      ),
+      data: (stats) {
+        if (stats.total == 0) return const SizedBox.shrink();
+        return _panel(
+          children: <Widget>[
+            _headerRow(l10n, theme, expanded: _expanded, showToggle: true),
+            const SizedBox(height: OmniSpace.sm),
+            if (_expanded)
+              _buildFullStats(stats, l10n, theme)
+            else
+              _buildCompactStats(stats, l10n, theme),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _panel({required List<Widget> children}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: OmniSpace.md),
+      child: SurfacePanel(
+        padding: const EdgeInsets.fromLTRB(
+          OmniSpace.lg,
+          OmniSpace.md,
+          OmniSpace.sm,
+          OmniSpace.lg,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
       ),
     );
   }
 
-  Widget _buildStats(
+  Widget _headerRow(
+    AppLocalizations l10n,
+    ThemeData theme, {
+    required bool expanded,
+    required bool showToggle,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        const IconTile(icon: Icons.query_stats_outlined, size: 36),
+        const SizedBox(width: OmniSpace.md),
+        Expanded(
+          child: Text(
+            l10n.tr('jobs.stats.title'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium,
+          ),
+        ),
+        if (showToggle)
+          IconButton(
+            key: const ValueKey<String>('jobs-stats-toggle'),
+            tooltip: l10n.tr(
+              expanded ? 'jobs.stats.collapse' : 'jobs.stats.expand',
+            ),
+            onPressed: _toggleExpanded,
+            icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+          ),
+        IconButton(
+          tooltip: l10n.tr('jobs.stats.refresh'),
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompactStats(
+    JobStatistics stats,
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    final tiles = <({String id, String label, String value})>[
+      (id: 'done', label: l10n.tr('jobs.stats.done'), value: '${stats.done}'),
+      (
+        id: 'failed',
+        label: l10n.tr('jobs.stats.failed'),
+        value: '${stats.failed}',
+      ),
+      (
+        id: 'savings',
+        label: l10n.tr('jobs.stats.savings'),
+        value: _formatSavings(stats, l10n),
+      ),
+      (
+        id: 'active',
+        label: l10n.tr('jobs.stats.active'),
+        value: '${stats.queued + stats.running}',
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _tileWrap(tiles, maxColumns: 4),
+        if (stats.paused > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: OmniSpace.sm),
+            child: Text(
+              l10n.tr(
+                'jobs.stats.paused',
+                params: <String, String>{'count': '${stats.paused}'},
+              ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildFullStats(
     JobStatistics stats,
     AppLocalizations l10n,
     ThemeData theme,
@@ -231,35 +320,7 @@ class _JobStatsHeaderState extends ConsumerState<JobStatsHeader> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : 360.0;
-            final columns = width >= 760
-                ? 4
-                : width >= 460
-                ? 3
-                : 2;
-            const spacing = OmniSpace.md;
-            final tileWidth = (width - spacing * (columns - 1)) / columns;
-            return Wrap(
-              spacing: spacing,
-              runSpacing: OmniSpace.sm,
-              children: <Widget>[
-                for (final tile in tiles)
-                  SizedBox(
-                    width: tileWidth > 0 ? tileWidth : width,
-                    child: MetricTile(
-                      key: ValueKey<String>('jobs-stat-${tile.id}'),
-                      label: tile.label,
-                      value: tile.value,
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
+        _tileWrap(tiles, maxColumns: 4),
         if (stats.paused > 0)
           Padding(
             padding: const EdgeInsets.only(top: OmniSpace.sm),
@@ -274,6 +335,41 @@ class _JobStatsHeaderState extends ConsumerState<JobStatsHeader> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _tileWrap(
+    List<({String id, String label, String value})> tiles, {
+    required int maxColumns,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 360.0;
+        final columns = width >= 760
+            ? maxColumns
+            : width >= 460
+            ? (maxColumns < 3 ? maxColumns : 3)
+            : 2;
+        const spacing = OmniSpace.md;
+        final tileWidth = (width - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: OmniSpace.sm,
+          children: <Widget>[
+            for (final tile in tiles)
+              SizedBox(
+                width: tileWidth > 0 ? tileWidth : width,
+                child: MetricTile(
+                  key: ValueKey<String>('jobs-stat-${tile.id}'),
+                  label: tile.label,
+                  value: tile.value,
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 

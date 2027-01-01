@@ -6,11 +6,28 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import '../../core/error/app_exception.dart';
 import '../../core/logging/app_logger.dart';
 
 /// Ошибка запуска или работы Instant LAN Drop (сообщение на русском).
 class LanDropException implements Exception {
   const LanDropException(this.message, {this.cause});
+
+  final String message;
+  final Object? cause;
+
+  @override
+  String toString() => message;
+}
+
+/// Ошибка доступности TLS для LAN Drop: HTTPS включён, но сертификат
+/// отсутствует, истёк или не удалось построить безопасный контекст.
+///
+/// Загрузчик [LanDropTlsContextLoader] возвращает `null` только когда HTTPS
+/// явно выключен; при включённом HTTPS он должен бросать это исключение
+/// (или другое), чтобы сервис не переходил молча на HTTP.
+class LanDropTlsUnavailableException implements Exception {
+  const LanDropTlsUnavailableException(this.message, {this.cause});
 
   final String message;
   final Object? cause;
@@ -129,7 +146,12 @@ class LanDropSession {
   }
 }
 
-/// Загрузчик TLS-контекста для LAN Drop (`null` — обычный HTTP).
+/// Загрузчик TLS-контекста для LAN Drop.
+///
+/// Возвращает `null` только когда HTTPS явно выключен в настройках.
+/// Если HTTPS включён, но сертификат отсутствует/истёк/не читается,
+/// загрузчик обязан бросить [LanDropTlsUnavailableException] (или другое
+/// исключение): сервис вернёт явную ошибку и не откатится на HTTP.
 typedef LanDropTlsContextLoader = Future<SecurityContext?> Function();
 
 /// Локальный одноразовый сервер для Instant LAN Drop (HTTP или HTTPS).
@@ -138,7 +160,10 @@ typedef LanDropTlsContextLoader = Future<SecurityContext?> Function();
 /// (по умолчанию `0.0.0.0`) и отдаёт только файлы зарегистрированных сессий
 /// по секретному токену. Внешние сети и облака не используются. Если задан
 /// [tlsContextLoader] и он вернул контекст, сервер работает по HTTPS (тот же
-/// самоподписанный сертификат, что и локальный API).
+/// самоподписанный сертификат, что и локальный API). Если HTTPS включён, но
+/// контекст недоступен/истёк (загрузчик бросил ошибку или [tlsRequired] и
+/// загрузчик вернул `null`), [shareFiles] выбрасывает [LanDropException] и не
+/// откатывается молча на HTTP.
 class LanDropService {
   LanDropService({
     this.port = 0,
@@ -146,6 +171,7 @@ class LanDropService {
     this.defaultTtl = const Duration(minutes: 10),
     this.defaultMaxDownloads = 1,
     this.tlsContextLoader,
+    this.tlsRequired = false,
     DateTime Function()? clock,
   }) : bindAddress = bindAddress ?? InternetAddress.anyIPv4,
        _clock = clock ?? DateTime.now;
@@ -161,6 +187,11 @@ class LanDropService {
   final Duration defaultTtl;
   final int defaultMaxDownloads;
   final LanDropTlsContextLoader? tlsContextLoader;
+
+  /// Требовать HTTPS: если контекст недоступен (загрузчик не задан, вернул
+  /// `null` или бросил ошибку), [shareFiles] завершается [LanDropException]
+  /// без молчаливого перехода на HTTP.
+  final bool tlsRequired;
   final DateTime Function() _clock;
 
   HttpServer? _server;
@@ -382,16 +413,51 @@ class LanDropService {
 
   Future<SecurityContext?> _resolveTlsContext() async {
     final loader = tlsContextLoader;
-    if (loader == null) return null;
+    if (loader == null) {
+      if (tlsRequired) {
+        throw const LanDropException(
+          'HTTPS для LAN Drop включён, но загрузчик TLS-сертификата не '
+          'настроен. Укажите действующий сертификат или отключите HTTPS; '
+          'переход на HTTP без шифрования не выполняется.',
+        );
+      }
+      return null;
+    }
+    final SecurityContext? context;
     try {
-      return await loader();
+      context = await loader();
+    } on LanDropTlsUnavailableException catch (error) {
+      throw LanDropException(error.message, cause: error);
+    } on LanDropException {
+      rethrow;
     } on Object catch (error) {
       AppLogger.warn(
         _logTag,
         'Не удалось загрузить TLS-контекст LAN Drop: ${error.runtimeType}',
       );
-      return null;
+      throw LanDropException(
+        'Не удалось подготовить HTTPS для LAN Drop: '
+        '${_describeTlsError(error)}. Проверьте сертификат в настройках '
+        'HTTPS или отключите HTTPS; переход на HTTP без шифрования не '
+        'выполняется.',
+        cause: error,
+      );
     }
+    if (context == null && tlsRequired) {
+      throw const LanDropException(
+        'HTTPS для LAN Drop включён, но TLS-сертификат недоступен или истёк. '
+        'Обновите сертификат в настройках HTTPS или отключите HTTPS; '
+        'переход на HTTP без шифрования не выполняется.',
+      );
+    }
+    return context;
+  }
+
+  String _describeTlsError(Object error) {
+    if (error is LanDropTlsUnavailableException) return error.message;
+    if (error is AppException) return error.message;
+    final text = '$error'.trim();
+    return text.isEmpty ? error.runtimeType.toString() : text;
   }
 
   Future<HttpServer> _ensureStarted() async {
@@ -418,6 +484,12 @@ class LanDropService {
   }
 
   Future<HttpServer> _startServer(SecurityContext? tlsContext) async {
+    if (tlsRequired && tlsContext == null) {
+      throw const LanDropException(
+        'HTTPS для LAN Drop включён, но TLS-контекст недоступен; '
+        'переход на HTTP без шифрования не выполняется.',
+      );
+    }
     final epoch = _epoch;
     final HttpServer server;
     try {

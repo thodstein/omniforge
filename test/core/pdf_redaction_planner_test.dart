@@ -47,6 +47,60 @@ void main() {
       final innRegion = plan.regions.first;
       expect(innRegion.left, greaterThanOrEqualTo(0));
       expect(innRegion.left, lessThan(0.2));
+      // Консервативная область: каждая совпавшая строка редактируется целиком
+      // (line.x - padding .. line.x + line.width + padding), без расчёта по
+      // средней ширине символа.
+      const expectedLeft = (60 - 2) / 600;
+      const expectedRight = (60 + 480 + 2) / 600;
+      const expectedTop = (100 - 2) / 800;
+      const expectedBottom = (100 + 12 + 2) / 800;
+      for (final region in plan.regions) {
+        expect(region.left, closeTo(expectedLeft, 1e-9));
+        expect(region.right, closeTo(expectedRight, 1e-9));
+        expect(region.top, closeTo(expectedTop, 1e-9));
+        expect(region.bottom, closeTo(expectedBottom, 1e-9));
+      }
+      expect(plan.matches, hasLength(3));
+    });
+
+    test('пропорциональный шрифт: область покрывает всю строку целиком', () {
+      // В пропорциональном шрифте символы разной ширины: PII в конце строки
+      // при расчёте по средней ширине символа могло остаться вне области.
+      const line = PdfTextLine(
+        pageIndex: 0,
+        text: 'WWWWWWWW префикс ИНН 7707083893 ii',
+        x: 80,
+        y: 200,
+        width: 420,
+        height: 14,
+        fontSize: 11,
+      );
+      final plan = PdfRedactionPlanner.fromPii(
+        _doc(const <PdfTextLine>[line]),
+        types: const <PiiType>{PiiType.inn},
+        padding: 3,
+      );
+      expect(plan.regions, hasLength(1));
+      expect(plan.matches.single.type, PiiType.inn);
+      final region = plan.regions.single;
+      // Границы охватывают всю строку: от левого края текста до правого.
+      expect(region.left, closeTo((80 - 3) / 600, 1e-9));
+      expect(region.right, closeTo((80 + 420 + 3) / 600, 1e-9));
+      expect(region.top, closeTo((200 - 3) / 800, 1e-9));
+      expect(region.bottom, closeTo((200 + 14 + 3) / 800, 1e-9));
+      // Заведомо шире «наивной» оценки по индексам совпадения (средняя
+      // ширина символа), которая оставляла соседние символы за пределами
+      // области редакции.
+      final match = plan.matches.single;
+      final naiveCharWidth = line.width / line.text.length;
+      final naiveLeft =
+          (line.x + naiveCharWidth * match.start.clamp(0, line.text.length)) /
+          600;
+      final naiveRight =
+          (line.x + naiveCharWidth * match.end.clamp(0, line.text.length)) /
+          600;
+      expect(region.left, lessThan(naiveLeft));
+      expect(region.right, greaterThan(naiveRight));
     });
 
     test('фильтрует типы PII и не выходит за границы страницы', () {
@@ -113,6 +167,13 @@ void main() {
       expect(plan.regions, hasLength(2));
       expect(plan.matches, isEmpty);
       expect(plan.regions.every((r) => r.label == 'custom'), isTrue);
+      // Каждая область custom-правила консервативно покрывает всю строку.
+      for (final region in plan.regions) {
+        expect(region.left, closeTo((10 - 2) / 600, 1e-9));
+        expect(region.right, closeTo((10 + 120 + 2) / 600, 1e-9));
+        expect(region.top, closeTo((20 - 2) / 800, 1e-9));
+        expect(region.bottom, closeTo((20 + 10 + 2) / 800, 1e-9));
+      }
       final again = PdfRedactionPlanner.fromCustomPatterns(structured, <RegExp>[
         RegExp('нет-совпадений'),
       ]);

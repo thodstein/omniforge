@@ -672,7 +672,7 @@ void main() {
       final renderCall = h.engine.calls.lastWhere(
         (c) => c['operation'] == 'renderPage',
       );
-      expect(renderCall['dpi'], 96);
+      expect(renderCall['dpi'], 200);
       expect(File(_outputs(jobs.single).single).existsSync(), isTrue);
       await _clearSnack(tester);
 

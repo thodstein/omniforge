@@ -1024,7 +1024,13 @@ void main() {
       onLog: (level, message) => logs.add((level, message)),
     );
     await firstDone.future;
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    final pauseDeadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!logs.any((item) => item.$2.contains('Очередь на паузе'))) {
+      if (DateTime.now().isAfter(pauseDeadline)) {
+        fail('Конвейер не сообщил об ожидании на паузе очереди');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(queue.isPaused, isTrue);
     expect(calls, 1, reason: 'следующий шаг не должен начаться на паузе');
     queue.resume();
@@ -1103,5 +1109,234 @@ void main() {
       ),
     );
     expect(outputDir.listSync(), isEmpty);
+  });
+
+  test('fan-in: image.stitch, image.contactSheet, spreadsheet.merge и archive.create получают все входящие файлы', () async {
+    registerPairHandler();
+    final source = await writeInput('src.txt', 'src');
+    for (final op in <String>[
+      'image.stitch',
+      'image.contactSheet',
+      'spreadsheet.merge',
+      'archive.create',
+    ]) {
+      final captured = <List<String>>[];
+      queue.registerHandler(op, (context) async {
+        final raw = context.input['inputs'];
+        captured.add(
+          raw is List
+              ? raw.map((item) => '$item').toList(growable: false)
+              : const <String>[],
+        );
+        final outDir = context.stringOption('outputDir')!;
+        final target = File(p.join(outDir, 'combined.txt'));
+        await target.parent.create(recursive: true);
+        await target.writeAsString('combined:$op', flush: true);
+        return JobOutcome(outputs: <String>[target.path]);
+      });
+      final outDir = Directory(
+        p.join(sandbox.path, 'out_${op.replaceAll('.', '_')}'),
+      )..createSync(recursive: true);
+      final graph = PipelineGraph(
+        nodes: <PipelineNode>[
+          node('in', 'input', 'input.files'),
+          node('pair', 'transform', 'pdf.compress', <String, Object?>{
+            'preset': 'office',
+          }),
+          node('fan', 'transform', op),
+          node('out', 'output', 'output.save'),
+        ],
+        edges: const <PipelineEdge>[
+          PipelineEdge(from: 'in', to: 'pair'),
+          PipelineEdge(from: 'pair', to: 'fan'),
+          PipelineEdge(from: 'fan', to: 'out'),
+        ],
+      );
+      final result = await const PipelineExecutor().execute(
+        graph: graph,
+        inputs: <String>[source.path],
+        outputDir: outDir.path,
+        workRoot: workRoot,
+        queue: queue,
+      );
+      expect(result.errors, isEmpty, reason: op);
+      expect(result.processedInputs, <String>[source.path], reason: op);
+      expect(captured, hasLength(1), reason: '$op вызывается один раз');
+      expect(captured.single, hasLength(2), reason: op);
+      expect(captured.single.map((path) => p.basename(path)).toSet(), <String>{
+        'first.txt',
+        'second.txt',
+      }, reason: op);
+      expect(result.outputs, hasLength(1), reason: op);
+      expect(
+        await File(result.outputs.single).readAsString(),
+        'combined:$op',
+        reason: op,
+      );
+    }
+    expectWorkspaceCleaned();
+  });
+
+  test('fan-in: явный параметр inputs имеет приоритет', () async {
+    registerPairHandler();
+    final source = await writeInput('src2.txt', 'src2');
+    final captured = <List<String>>[];
+    queue.registerHandler('image.stitch', (context) async {
+      captured.add(
+        (context.input['inputs']! as List)
+            .map((item) => '$item')
+            .toList(growable: false),
+      );
+      final outDir = context.stringOption('outputDir')!;
+      final target = File(p.join(outDir, 'stitched.txt'));
+      await target.parent.create(recursive: true);
+      await target.writeAsString('stitched', flush: true);
+      return JobOutcome(outputs: <String>[target.path]);
+    });
+    final graph = PipelineGraph(
+      nodes: <PipelineNode>[
+        node('in', 'input', 'input.files'),
+        node('pair', 'transform', 'pdf.compress', <String, Object?>{
+          'preset': 'office',
+        }),
+        node('stitch', 'transform', 'image.stitch', <String, Object?>{
+          'inputs': 'explicit-a.png\nexplicit-b.png',
+        }),
+        node('out', 'output', 'output.save'),
+      ],
+      edges: const <PipelineEdge>[
+        PipelineEdge(from: 'in', to: 'pair'),
+        PipelineEdge(from: 'pair', to: 'stitch'),
+        PipelineEdge(from: 'stitch', to: 'out'),
+      ],
+    );
+    final result = await const PipelineExecutor().execute(
+      graph: graph,
+      inputs: <String>[source.path],
+      outputDir: outputDir.path,
+      workRoot: workRoot,
+      queue: queue,
+    );
+    expect(result.errors, isEmpty);
+    expect(captured, hasLength(1));
+    expect(captured.single, <String>['explicit-a.png', 'explicit-b.png']);
+    expect(result.outputs, hasLength(1));
+    expectWorkspaceCleaned();
+  });
+
+  test('pdf.merge, pdf.diff и spreadsheet.diff берут входящие файлы при пустых параметрах', () async {
+    registerPairHandler();
+    final source = await writeInput('src3.txt', 'src3');
+    for (final op in <String>['pdf.merge', 'pdf.diff', 'spreadsheet.diff']) {
+      Map<String, Object?>? capturedInput;
+      queue.registerHandler(op, (context) async {
+        capturedInput = Map<String, Object?>.of(context.input);
+        final outDir = context.stringOption('outputDir')!;
+        final target = File(p.join(outDir, 'result.txt'));
+        await target.parent.create(recursive: true);
+        await target.writeAsString('ok', flush: true);
+        return JobOutcome(outputs: <String>[target.path]);
+      });
+      final outDir = Directory(
+        p.join(sandbox.path, 'out_${op.replaceAll('.', '_')}'),
+      )..createSync(recursive: true);
+      final graph = PipelineGraph(
+        nodes: <PipelineNode>[
+          node('in', 'input', 'input.files'),
+          node('pair', 'transform', 'pdf.compress', <String, Object?>{
+            'preset': 'office',
+          }),
+          node('op', 'transform', op),
+          node('out', 'output', 'output.save'),
+        ],
+        edges: const <PipelineEdge>[
+          PipelineEdge(from: 'in', to: 'pair'),
+          PipelineEdge(from: 'pair', to: 'op'),
+          PipelineEdge(from: 'op', to: 'out'),
+        ],
+      );
+      final result = await const PipelineExecutor().execute(
+        graph: graph,
+        inputs: <String>[source.path],
+        outputDir: outDir.path,
+        workRoot: workRoot,
+        queue: queue,
+      );
+      expect(result.errors, isEmpty, reason: op);
+      expect(capturedInput, isNotNull, reason: op);
+      if (op == 'spreadsheet.diff') {
+        expect(
+          p.basename(capturedInput!['left']! as String),
+          'first.txt',
+          reason: op,
+        );
+        expect(
+          p.basename(capturedInput!['right']! as String),
+          'second.txt',
+          reason: op,
+        );
+      } else {
+        final sources = (capturedInput!['sources']! as List).cast<String>();
+        expect(sources, hasLength(2), reason: op);
+        expect(sources.map((path) => p.basename(path)).toSet(), <String>{
+          'first.txt',
+          'second.txt',
+        }, reason: op);
+      }
+      expect(result.outputs, hasLength(1), reason: op);
+    }
+    expectWorkspaceCleaned();
+  });
+
+  test('pdf.metadata readOnly допускает пустой список результатов', () async {
+    queue.registerHandler(
+      'pdf.metadata',
+      (context) async => const JobOutcome(),
+    );
+    final source = await writeInput('meta.pdf', '%PDF-1.7');
+    PipelineGraph graph({bool readOnly = true}) => PipelineGraph(
+      nodes: <PipelineNode>[
+        node('in', 'input', 'input.files'),
+        node('meta', 'transform', 'pdf.metadata', <String, Object?>{
+          if (readOnly) 'readOnly': true,
+        }),
+        node('out', 'output', 'output.save'),
+      ],
+      edges: const <PipelineEdge>[
+        PipelineEdge(from: 'in', to: 'meta'),
+        PipelineEdge(from: 'meta', to: 'out'),
+      ],
+    );
+    final result = await const PipelineExecutor().execute(
+      graph: graph(),
+      inputs: <String>[source.path],
+      outputDir: outputDir.path,
+      workRoot: workRoot,
+      queue: queue,
+    );
+    expect(result.processedInputs, <String>[source.path]);
+    expect(result.failedInputs, isEmpty);
+    expect(result.errors, isEmpty);
+    expect(result.outputs, isEmpty);
+    expect(outputDir.listSync(), isEmpty);
+    expectWorkspaceCleaned();
+
+    await expectLater(
+      const PipelineExecutor().execute(
+        graph: graph(readOnly: false),
+        inputs: <String>[source.path],
+        outputDir: outputDir.path,
+        workRoot: workRoot,
+        queue: queue,
+      ),
+      throwsA(
+        isA<EngineException>().having(
+          (error) => error.message,
+          'message',
+          contains('не вернула файлов результата'),
+        ),
+      ),
+    );
+    expectWorkspaceCleaned();
   });
 }

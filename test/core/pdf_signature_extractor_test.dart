@@ -1,8 +1,14 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omniforge/core/pdf/pdf_signature_extractor.dart';
+
+Uint8List _ascii(String text) => Uint8List.fromList(latin1.encode(text));
+
+String _hex(List<int> bytes) =>
+    bytes.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
 
 void main() {
   final fixture = File('test/fixtures/signature/signed.pdf');
@@ -76,6 +82,83 @@ void main() {
         '<< /ByteRange [0 10 20] /Contents <0102> >>'.codeUnits,
       );
       expect(PdfSignatureExtractor.extract(oddRange), isEmpty);
+    });
+
+    test('hex /Contents > 16 КБ, две подписи и литеральная строка с экранированием', () {
+      final bigCms = Uint8List.fromList(<int>[
+        for (var i = 0; i < 20000; i++) (i * 31 + 7) & 0xFF,
+      ]);
+      expect(_hex(bigCms).length, greaterThan(16 * 1024));
+      final literalRaw = _ascii(r'(abc\(nested (parens)\)\n\101\\end)');
+      final builder = BytesBuilder(copy: false)
+        ..add(_ascii('%PDF-1.7\n'))
+        ..add(
+          _ascii(
+            '1 0 obj\n'
+            '<< /Type /Sig /ByteRange [0 100 200 50] /Contents <${_hex(bigCms)}> >>\n'
+            'endobj\n'
+            '2 0 obj\n'
+            '<< /Type /Annot /Subtype /Widget /FT /Sig /T (SigBig) /V 1 0 R >>\n'
+            'endobj\n'
+            '3 0 obj\n'
+            '<< /Type /Sig /ByteRange [0 300 400 10] /Contents ',
+          ),
+        )
+        ..add(literalRaw)
+        ..add(
+          _ascii(
+            ' >>\n'
+            'endobj\n'
+            '4 0 obj\n'
+            '<< /Type /Annot /Subtype /Widget /FT /Sig /T <FEFF0053006900670042> /V 3 0 R >>\n'
+            'endobj\n'
+            '%%EOF\n',
+          ),
+        );
+      final bytes = builder.toBytes();
+      final signatures = PdfSignatureExtractor.extract(bytes);
+      expect(signatures, hasLength(2));
+      expect(signatures[0].fieldName, 'SigBig');
+      expect(signatures[0].byteRange, <int>[0, 100, 200, 50]);
+      expect(signatures[0].contents, bigCms);
+      expect(signatures[1].fieldName, 'SigB');
+      expect(signatures[1].byteRange, <int>[0, 300, 400, 10]);
+      expect(
+        latin1.decode(signatures[1].contents),
+        'abc(nested (parens))\nA\\end',
+      );
+    });
+
+    test('находит подпись и имя поля из сжатого объектного потока /ObjStm', () {
+      const body =
+          '<< /Type /Annot /Subtype /Widget /FT /Sig /T (StoredSig) /V 7 0 R >>';
+      final header = '10 0\n';
+      final compressed = ZLibEncoder().convert(utf8.encode('$header$body'));
+      final bytes = BytesBuilder(copy: false)
+        ..add(
+          _ascii(
+            '%PDF-1.7\n'
+            '5 0 obj\n'
+            '<< /Type /ObjStm /N 1 /First ${header.length} '
+            '/Filter /FlateDecode /Length ${compressed.length} >>\n'
+            'stream\n',
+          ),
+        )
+        ..add(compressed)
+        ..add(
+          _ascii(
+            '\nendstream\nendobj\n'
+            '7 0 obj\n'
+            '<< /Type /Sig /ByteRange [0 50 120 20] /Contents <01020304> >>\n'
+            'endobj\n'
+            '%%EOF\n',
+          ),
+        );
+      final signatures = PdfSignatureExtractor.extract(bytes.toBytes());
+      expect(signatures, hasLength(1));
+      expect(signatures.single.fieldName, 'StoredSig');
+      expect(signatures.single.byteRange, <int>[0, 50, 120, 20]);
+      expect(signatures.single.contents, <int>[1, 2, 3, 4]);
     });
   });
 }

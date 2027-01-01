@@ -17,7 +17,16 @@ import 'pdf_engine.dart';
 ///
 /// Реализует тот же контракт [PdfEngine], что и Windows-движок (mutool/qpdf),
 /// поэтому UI и задания работают одинаково на обеих платформах.
-class AndroidPdfEngine implements PdfEngine {
+///
+/// Платформенные ограничения (честно отражаются в контракте и метриках):
+/// * редакция (`redact`) растеризует страницы с областями (200 DPI JPEG —
+///   текст под областями не удаляется из потока, а заменяется растр-фоном);
+///   [redactionRasterizes] = true, задание выставляет `redaction_rasterized`;
+/// * линеаризация (`linearize`, Fast Web View) не поддерживается
+///   ([supportsLinearize] = false) — задание падает до вызова движка с
+///   понятной русской ошибкой, а прямой вызов метода также отклоняется.
+class AndroidPdfEngine
+    implements PdfEngine, PdfEngineCapabilities, PdfFormFillReporter {
   AndroidPdfEngine({MethodChannel? channel, bool? isAndroidOverride})
     : _channel =
           channel ?? const MethodChannel('com.thodstein.omniforge/pdf_tools'),
@@ -40,6 +49,12 @@ class AndroidPdfEngine implements PdfEngine {
 
   @override
   bool get isInstalled => _isAndroid;
+
+  @override
+  bool get redactionRasterizes => true;
+
+  @override
+  bool get supportsLinearize => false;
 
   @override
   Future<EngineHealth> probe() async {
@@ -696,6 +711,10 @@ class AndroidPdfEngine implements PdfEngine {
     return target;
   }
 
+  /// Редакция на Android растеризует страницы с областями (200 DPI JPEG):
+  /// содержимое под областями заменяется изображением, исходный текстовый
+  /// поток PDFBox-Android не вычищает. Задание честно помечает это метрикой
+  /// `redaction_rasterized: true` ([redactionRasterizes]).
   @override
   Future<File> redact(
     File source,
@@ -794,6 +813,38 @@ class AndroidPdfEngine implements PdfEngine {
     return metadata;
   }
 
+  int? _pdfaPartFrom(Map<Object?, Object?> result, Map<String, String> map) {
+    for (final raw in <Object?>[
+      result['pdfaPart'],
+      result['pdfaidPart'],
+      result['pdfaid_part'],
+      map['pdfaPart'],
+      map['pdfaid:part'],
+    ]) {
+      if (raw is num) return raw.toInt();
+      final parsed = int.tryParse('${raw ?? ''}'.trim());
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  String? _pdfaConformanceFrom(
+    Map<Object?, Object?> result,
+    Map<String, String> map,
+  ) {
+    for (final raw in <Object?>[
+      result['pdfaConformance'],
+      result['pdfaidConformance'],
+      result['pdfaid_conformance'],
+      map['pdfaConformance'],
+      map['pdfaid:conformance'],
+    ]) {
+      final value = '${raw ?? ''}'.trim().toLowerCase();
+      if (value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
   @override
   Future<PdfMetadata> readMetadata(
     File source, {
@@ -809,9 +860,12 @@ class AndroidPdfEngine implements PdfEngine {
       },
       cancel: cancel,
     );
+    final metadata = _metadataMap(result['metadata']);
     return PdfMetadata.fromMap(
-      _metadataMap(result['metadata']),
+      metadata,
       hasXmp: result['hasXmp'] == true,
+      pdfaPart: _pdfaPartFrom(result, metadata),
+      pdfaConformance: _pdfaConformanceFrom(result, metadata),
     );
   }
 
@@ -891,6 +945,10 @@ class AndroidPdfEngine implements PdfEngine {
     return target;
   }
 
+  /// PDFBox-Android не формирует линейную структуру Fast Web View: метод
+  /// всегда отклоняется до вызова нативного канала (нативная сторона также
+  /// выбрасывает ошибку). Задание `pdf.linearize` проверяет
+  /// [supportsLinearize] ещё до вызова движка.
   @override
   Future<File> linearize(
     File source,
@@ -899,16 +957,11 @@ class AndroidPdfEngine implements PdfEngine {
     CancellationToken? cancel,
   }) async {
     await _requireExists(source, 'PDF-файл');
-    await _prepareTarget(target);
-    await _call<String>('linearize', <String, Object?>{
-      'source': source.path,
-      'target': target.path,
-      'password': _encodePassword(password),
-    }, cancel: cancel);
-    if (!await target.exists() || await target.length() == 0) {
-      throw const EngineException('Android-движок не сохранил PDF.');
-    }
-    return target;
+    throw const EngineException(
+      'Линеаризация PDF (Fast Web View) не поддерживается на Android: '
+      'PDFBox-Android не сохраняет линейную структуру. Откройте файл '
+      'в Windows-версии OmniForge.',
+    );
   }
 
   @override
@@ -1031,9 +1084,41 @@ class AndroidPdfEngine implements PdfEngine {
     String? password,
     CancellationToken? cancel,
   }) async {
+    final result = await fillFormWithReport(
+      source,
+      target,
+      values,
+      flatten: flatten,
+      password: password,
+      cancel: cancel,
+    );
+    return result.file;
+  }
+
+  List<String> _stringList(dynamic raw) {
+    if (raw is! List) return const <String>[];
+    return raw
+        .map((item) => '${item ?? ''}'.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// Заполняет форму через канал `fillForm`. Нативный контракт может вернуть
+  /// как путь к файлу (прежний вариант), так и объект/JSON-строку с полями
+  /// `filledFields`, `unfilledFields`, `radioFields` — оба варианта
+  /// поддерживаются, чтобы отчёт о незаполненных полях доходил до метрик.
+  @override
+  Future<PdfFormFillResult> fillFormWithReport(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  }) async {
     await _requireExists(source, 'PDF-файл');
     await _prepareTarget(target);
-    await _call<String>('fillForm', <String, Object?>{
+    final raw = await _call<Object?>('fillForm', <String, Object?>{
       'source': source.path,
       'target': target.path,
       'values': values,
@@ -1043,7 +1128,50 @@ class AndroidPdfEngine implements PdfEngine {
     if (!await target.exists() || await target.length() == 0) {
       throw const EngineException('Android-движок не заполнил форму PDF.');
     }
-    return target;
+    Object? parsed = raw;
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          parsed = jsonDecode(trimmed);
+        } on FormatException {
+          parsed = raw;
+        }
+      }
+    }
+    if (parsed is! Map) {
+      return PdfFormFillResult(
+        file: target,
+        filledFields: List<String>.unmodifiable(values.keys),
+      );
+    }
+    final map = <String, Object?>{
+      for (final entry in parsed.entries) '${entry.key}': entry.value,
+    };
+    final unfilled = <String>{
+      ..._stringList(map['unfilledFields']),
+      ..._stringList(map['unfilled_fields']),
+      ..._stringList(map['unfilled']),
+    };
+    final filledRaw = <String>[
+      ..._stringList(map['filledFields']),
+      ..._stringList(map['filled_fields']),
+      ..._stringList(map['filled']),
+    ];
+    final filled = filledRaw.isNotEmpty
+        ? filledRaw
+        : values.keys.where((name) => !unfilled.contains(name)).toList();
+    final radio = <String>{
+      ..._stringList(map['radioFields']),
+      ..._stringList(map['radio_fields']),
+      ..._stringList(map['radio']),
+    };
+    return PdfFormFillResult(
+      file: target,
+      filledFields: List<String>.unmodifiable(filled),
+      unfilledFields: List<String>.unmodifiable(unfilled),
+      radioFields: List<String>.unmodifiable(radio),
+    );
   }
 
   @override

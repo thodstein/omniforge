@@ -1,5 +1,83 @@
 import '../../core/app_version.dart';
 
+final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+String _requireSha256(Object? raw, String label) {
+  if (raw is! String) {
+    throw FormatException('$label: отсутствует контрольная сумма SHA-256.');
+  }
+  final normalized = raw.trim().toLowerCase();
+  if (!_sha256Pattern.hasMatch(normalized)) {
+    throw FormatException('$label: некорректная контрольная сумма SHA-256.');
+  }
+  return normalized;
+}
+
+int _requirePositiveSize(Object? raw, String label) {
+  final int? size;
+  if (raw is int) {
+    size = raw;
+  } else if (raw is num && raw.isFinite && raw == raw.truncateToDouble()) {
+    size = raw.toInt();
+  } else {
+    size = null;
+  }
+  if (size == null || size <= 0) {
+    throw FormatException('$label: размер файла должен быть положительным.');
+  }
+  return size;
+}
+
+String _requireFileName(Object? raw, String label) {
+  if (raw is! String) {
+    throw FormatException('$label: отсутствует имя файла.');
+  }
+  final name = raw.trim();
+  if (name.isEmpty ||
+      name.length > 255 ||
+      name.contains('/') ||
+      name.contains('\\') ||
+      name.contains('..') ||
+      _controlCharsPattern.hasMatch(name)) {
+    throw FormatException('$label: недопустимое имя файла «$raw».');
+  }
+  return name;
+}
+
+bool _isValidUrl(String value) {
+  if (value.isEmpty ||
+      value.contains(' ') ||
+      _controlCharsPattern.hasMatch(value)) {
+    return false;
+  }
+  final uri = Uri.tryParse(value);
+  if (uri == null) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'https' && scheme != 'http') return false;
+  if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return false;
+  return true;
+}
+
+List<String> _parseUrlList(Object? raw, String label) {
+  if (raw == null) return const <String>[];
+  if (raw is! List) {
+    throw FormatException('$label: список ссылок должен быть массивом.');
+  }
+  final result = <String>[];
+  for (final item in raw) {
+    if (item is! String) {
+      throw FormatException('$label: ссылка должна быть строкой.');
+    }
+    final value = item.trim();
+    if (!_isValidUrl(value)) {
+      throw FormatException('$label: некорректная ссылка «$item».');
+    }
+    result.add(value);
+  }
+  return result;
+}
+
 /// Часть большого файла, опубликованная в CDN-ветке `dist` (файлы ≤ 19 МиБ
 /// целиком помещаются в jsDelivr, большие APK режутся на части ≤ 18 МиБ).
 class UpdateAssetPart {
@@ -18,17 +96,15 @@ class UpdateAssetPart {
   final List<String> urls;
 
   factory UpdateAssetPart.fromJson(Map<String, dynamic> json) {
-    final rawUrls = json['urls'];
+    const label = 'Часть обновления';
+    final fileName = _requireFileName(json['file_name'], label);
     return UpdateAssetPart(
-      fileName: (json['file_name'] ?? '').toString(),
-      size: (json['size'] as num?)?.toInt() ?? 0,
-      sha256: (json['sha256'] ?? '').toString().toLowerCase(),
-      urls: rawUrls is List
-          ? rawUrls
-                .map((item) => item.toString().trim())
-                .where((item) => item.isNotEmpty)
-                .toList(growable: false)
-          : const <String>[],
+      fileName: fileName,
+      size: _requirePositiveSize(json['size'], '$label «$fileName»'),
+      sha256: _requireSha256(json['sha256'], '$label «$fileName»'),
+      urls: List<String>.unmodifiable(
+        _parseUrlList(json['urls'], '$label «$fileName»'),
+      ),
     );
   }
 
@@ -63,29 +139,52 @@ class UpdateAsset {
   bool get isChunked => parts.isNotEmpty;
 
   factory UpdateAsset.fromJson(Map<String, dynamic> json) {
-    final rawMirrors = json['mirrors'];
+    final fileName = _requireFileName(json['file_name'], 'Ассет обновления');
+    final label = 'Ассет «$fileName»';
+    final size = _requirePositiveSize(json['size'], label);
+    final sha256 = _requireSha256(json['sha256'], label);
+    final rawUrl = json['url'];
+    if (rawUrl != null && rawUrl is! String) {
+      throw FormatException('$label: ссылка на файл должна быть строкой.');
+    }
+    final url = rawUrl == null ? '' : (rawUrl as String).trim();
+    if (url.isNotEmpty && !_isValidUrl(url)) {
+      throw FormatException('$label: некорректная ссылка «$url».');
+    }
+    final mirrors = _parseUrlList(json['mirrors'], '$label: зеркала');
     final rawParts = json['parts'];
+    final parts = <UpdateAssetPart>[];
+    if (rawParts != null) {
+      if (rawParts is! List) {
+        throw FormatException('$label: поле parts должно быть массивом.');
+      }
+      for (final item in rawParts) {
+        if (item is! Map) {
+          throw FormatException(
+            '$label: часть обновления должна быть объектом.',
+          );
+        }
+        try {
+          parts.add(
+            UpdateAssetPart.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        } on FormatException catch (error) {
+          throw FormatException('$label: ${error.message}');
+        }
+      }
+    }
+    if (url.isEmpty && mirrors.isEmpty && parts.isEmpty) {
+      throw FormatException('$label: не указаны ссылки на файл обновления.');
+    }
     return UpdateAsset(
-      fileName: (json['file_name'] ?? '').toString(),
-      size: (json['size'] as num?)?.toInt() ?? 0,
-      sha256: (json['sha256'] ?? '').toString().toLowerCase(),
-      url: (json['url'] ?? '').toString(),
-      mirrors: rawMirrors is List
-          ? rawMirrors
-                .map((item) => item.toString().trim())
-                .where((item) => item.isNotEmpty)
-                .toList(growable: false)
-          : const <String>[],
-      parts: rawParts is List
-          ? rawParts
-                .whereType<Map>()
-                .map(
-                  (item) => UpdateAssetPart.fromJson(
-                    item.map((k, v) => MapEntry(k.toString(), v)),
-                  ),
-                )
-                .toList(growable: false)
-          : const <UpdateAssetPart>[],
+      fileName: fileName,
+      size: size,
+      sha256: sha256,
+      url: url,
+      mirrors: List<String>.unmodifiable(mirrors),
+      parts: List<UpdateAssetPart>.unmodifiable(parts),
     );
   }
 
@@ -152,20 +251,54 @@ class UpdateManifest {
   final Map<String, UpdateAsset> assets;
 
   factory UpdateManifest.fromJson(Map<String, dynamic> json) {
+    final rawFormat = json['format'];
+    final format = rawFormat is int
+        ? rawFormat
+        : (rawFormat is num &&
+                  rawFormat.isFinite &&
+                  rawFormat == rawFormat.truncateToDouble()
+              ? rawFormat.toInt()
+              : null);
+    if (format != 2) {
+      throw FormatException(
+        'Манифест обновлений: неподдерживаемый формат «${json['format']}» '
+        '(ожидается 2).',
+      );
+    }
     final rawAssets = json['assets'];
     final assets = <String, UpdateAsset>{};
-    if (rawAssets is Map) {
+    if (rawAssets != null) {
+      if (rawAssets is! Map) {
+        throw const FormatException(
+          'Манифест обновлений: поле assets должно быть объектом.',
+        );
+      }
       for (final entry in rawAssets.entries) {
+        final key = entry.key.toString().trim();
+        if (key.isEmpty) {
+          throw const FormatException(
+            'Манифест обновлений: пустой ключ ассета.',
+          );
+        }
         final value = entry.value;
-        if (value is Map) {
-          assets[entry.key.toString()] = UpdateAsset.fromJson(
+        if (value is! Map) {
+          throw FormatException(
+            'Манифест обновлений: описание ассета «$key» должно быть объектом.',
+          );
+        }
+        try {
+          assets[key] = UpdateAsset.fromJson(
             value.map((k, v) => MapEntry(k.toString(), v)),
+          );
+        } on FormatException catch (error) {
+          throw FormatException(
+            'Манифест обновлений: ассет «$key»: ${error.message}',
           );
         }
       }
     }
     return UpdateManifest(
-      format: (json['format'] as num?)?.toInt() ?? 1,
+      format: 2,
       version: (json['version'] ?? '').toString().trim(),
       build: (json['build'] as num?)?.toInt() ?? 0,
       releaseTag: (json['release_tag'] ?? '').toString(),

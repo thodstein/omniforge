@@ -24,6 +24,8 @@ enum ImageToolMode {
   compress,
   convert,
   resize,
+  crop,
+  rotate,
   split,
   adjust,
   strip,
@@ -41,6 +43,10 @@ extension on ImageToolMode {
         return 'imageTools.mode.convert';
       case ImageToolMode.resize:
         return 'imageTools.mode.resize';
+      case ImageToolMode.crop:
+        return 'imageTools.mode.crop';
+      case ImageToolMode.rotate:
+        return 'imageTools.mode.rotate';
       case ImageToolMode.split:
         return 'imageTools.mode.split';
       case ImageToolMode.adjust:
@@ -64,6 +70,10 @@ extension on ImageToolMode {
         return Icons.sync_alt;
       case ImageToolMode.resize:
         return Icons.photo_size_select_large_outlined;
+      case ImageToolMode.crop:
+        return Icons.crop;
+      case ImageToolMode.rotate:
+        return Icons.rotate_right;
       case ImageToolMode.split:
         return Icons.grid_on_outlined;
       case ImageToolMode.adjust:
@@ -163,6 +173,19 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
   final TextEditingController _adjustHueController = TextEditingController();
   final TextEditingController _adjustQualityController =
       TextEditingController();
+  final TextEditingController _cropXController = TextEditingController(
+    text: '0',
+  );
+  final TextEditingController _cropYController = TextEditingController(
+    text: '0',
+  );
+  final TextEditingController _cropWidthController = TextEditingController(
+    text: '100',
+  );
+  final TextEditingController _cropHeightController = TextEditingController(
+    text: '100',
+  );
+  final TextEditingController _rotateCustomController = TextEditingController();
 
   final List<String> _files = <String>[];
   final Set<String> _fileKeys = <String>{};
@@ -175,6 +198,7 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
   String _splitFormat = 'keep';
   String _adjustPreset = 'none';
   String _adjustFormat = 'keep';
+  int _rotateDegrees = 90;
   bool _stripOnConvert = true;
   bool _grayscale = false;
   bool _allowEnlarge = false;
@@ -217,6 +241,11 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     _adjustExposureController.dispose();
     _adjustHueController.dispose();
     _adjustQualityController.dispose();
+    _cropXController.dispose();
+    _cropYController.dispose();
+    _cropWidthController.dispose();
+    _cropHeightController.dispose();
+    _rotateCustomController.dispose();
     super.dispose();
   }
 
@@ -584,6 +613,75 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     return value;
   }
 
+  ({double x, double y, double width, double height})? _cropRegion() {
+    double? parse(TextEditingController controller) {
+      final raw = controller.text.trim().replaceAll(',', '.');
+      if (raw.isEmpty) return null;
+      final value = double.tryParse(raw);
+      return value != null && value.isFinite ? value : null;
+    }
+
+    final x = parse(_cropXController);
+    final y = parse(_cropYController);
+    final width = parse(_cropWidthController);
+    final height = parse(_cropHeightController);
+    if (x == null || y == null || width == null || height == null) {
+      return null;
+    }
+    if (x < 0 ||
+        y < 0 ||
+        x > 100 ||
+        y > 100 ||
+        width <= 0 ||
+        height <= 0 ||
+        width > 100 ||
+        height > 100) {
+      return null;
+    }
+    if (x + width > 100 + 1e-9 || y + height > 100 + 1e-9) return null;
+    return (x: x, y: y, width: width, height: height);
+  }
+
+  int? _rotateAngle() {
+    final raw = _rotateCustomController.text.trim();
+    if (raw.isEmpty) return _rotateDegrees;
+    final value = int.tryParse(raw);
+    if (value == null || value < -360 || value > 360) return null;
+    return value;
+  }
+
+  bool _modeParametersValid() {
+    if (_mode == ImageToolMode.crop) return _cropRegion() != null;
+    if (_mode == ImageToolMode.rotate) return _rotateAngle() != null;
+    return true;
+  }
+
+  /// Размеры изображения после применения EXIF-ориентации: движки обрезки
+  /// работают с уже ориентированным кадром, поэтому для ориентаций 5–8
+  /// ширина и высота меняются местами.
+  ({int width, int height}) _orientedSize(ImageInfo info) {
+    const swappedValues = <String>{
+      '5',
+      '6',
+      '7',
+      '8',
+      'lefttop',
+      'righttop',
+      'rightbottom',
+      'leftbottom',
+    };
+    var swapped = false;
+    for (final entry in info.metadata.entries) {
+      if (!entry.key.trim().toLowerCase().endsWith('orientation')) continue;
+      if (swappedValues.contains(entry.value.trim().toLowerCase())) {
+        swapped = true;
+        break;
+      }
+    }
+    if (swapped) return (width: info.height, height: info.width);
+    return (width: info.width, height: info.height);
+  }
+
   String _currentNote(AppLocalizations l10n) {
     switch (_mode) {
       case ImageToolMode.compress:
@@ -600,6 +698,10 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
         return l10n.tr('imageTools.overwriteHint');
       case ImageToolMode.resize:
         return l10n.tr('imageTools.resizeNote');
+      case ImageToolMode.crop:
+        return l10n.tr('imageTools.cropNote');
+      case ImageToolMode.rotate:
+        return l10n.tr('imageTools.rotateNote');
       case ImageToolMode.split:
         return l10n.tr('imageTools.splitNote');
       case ImageToolMode.adjust:
@@ -612,7 +714,10 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     return 1;
   }
 
-  List<JobRequest> _buildRequests(ImageEngine engine, AppLocalizations l10n) {
+  Future<List<JobRequest>> _buildRequests(
+    ImageEngine engine,
+    AppLocalizations l10n,
+  ) async {
     if (_files.isEmpty) {
       throw _ValidationError(l10n.tr('imageTools.nothingSelected'));
     }
@@ -736,6 +841,86 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 'percent': ?percent,
                 'mode': _resizeMode,
                 'allowEnlarge': _allowEnlarge,
+                ..._outputInput(outputDir),
+              },
+            ),
+        ];
+      case ImageToolMode.crop:
+        final region = _cropRegion();
+        if (region == null) {
+          throw _ValidationError(l10n.tr('imageTools.crop.invalid'));
+        }
+        final requests = <JobRequest>[];
+        for (final path in _files) {
+          final ImageInfo info;
+          try {
+            info = await engine.identify(File(path));
+          } on Object catch (error) {
+            throw _ValidationError(
+              l10n.tr(
+                'imageTools.crop.identifyError',
+                params: <String, String>{
+                  'name': p.basename(path),
+                  'error': '$error',
+                },
+              ),
+            );
+          }
+          final size = _orientedSize(info);
+          if (size.width <= 0 || size.height <= 0) {
+            throw _ValidationError(
+              l10n.tr(
+                'imageTools.crop.identifyError',
+                params: <String, String>{
+                  'name': p.basename(path),
+                  'error': 'нулевой размер кадра',
+                },
+              ),
+            );
+          }
+          final xPx = (size.width * region.x / 100)
+              .round()
+              .clamp(0, size.width - 1)
+              .toInt();
+          final yPx = (size.height * region.y / 100)
+              .round()
+              .clamp(0, size.height - 1)
+              .toInt();
+          final widthPx = (size.width * region.width / 100)
+              .round()
+              .clamp(1, size.width - xPx)
+              .toInt();
+          final heightPx = (size.height * region.height / 100)
+              .round()
+              .clamp(1, size.height - yPx)
+              .toInt();
+          requests.add(
+            JobRequest(
+              kind: 'image.crop',
+              input: <String, Object?>{
+                'source': path,
+                'x': xPx,
+                'y': yPx,
+                'width': widthPx,
+                'height': heightPx,
+                ..._outputInput(outputDir),
+              },
+            ),
+          );
+        }
+        return requests;
+      case ImageToolMode.rotate:
+        final angle = _rotateAngle();
+        if (angle == null) {
+          throw _ValidationError(l10n.tr('imageTools.rotate.invalid'));
+        }
+        return <JobRequest>[
+          for (final path in _files)
+            JobRequest(
+              kind: 'image.rotate',
+              input: <String, Object?>{
+                'source': path,
+                'degrees': angle,
                 ..._outputInput(outputDir),
               },
             ),
@@ -951,15 +1136,16 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
   Future<void> _run(ImageEngine engine) async {
     if (_processing) return;
     final l10n = AppLocalizations.of(context);
-    final List<JobRequest> requests;
-    try {
-      requests = _buildRequests(engine, l10n);
-    } on _ValidationError catch (error) {
-      _showSnack(error.message);
-      return;
-    }
     setState(() => _processing = true);
     try {
+      final List<JobRequest> requests;
+      try {
+        requests = await _buildRequests(engine, l10n);
+      } on _ValidationError catch (error) {
+        _showSnack(error.message);
+        return;
+      }
+      if (!mounted) return;
       final queue = await ref.read(jobQueueProvider.future);
       for (final request in requests) {
         await queue.enqueue(request);
@@ -1166,7 +1352,8 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
         !_processing &&
         queueAsync.hasValue &&
         engine.isInstalled &&
-        _files.isNotEmpty;
+        _files.isNotEmpty &&
+        _modeParametersValid();
 
     return Card(
       child: Padding(
@@ -1185,6 +1372,7 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
               children: <Widget>[
                 for (final mode in ImageToolMode.values)
                   ChoiceChip(
+                    key: ValueKey<String>('image-tools-mode-${mode.name}'),
                     avatar: Icon(mode.icon, size: 18),
                     label: Text(l10n.tr(mode.labelKey)),
                     selected: _mode == mode,
@@ -1277,6 +1465,7 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
+                key: const ValueKey<String>('image-tools-run'),
                 onPressed: canRun ? () => _run(engine) : null,
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
@@ -1514,6 +1703,135 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
                 ),
               ),
             ),
+        ];
+      case ImageToolMode.crop:
+        final region = _cropRegion();
+        return <Widget>[
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: <Widget>[
+              SizedBox(
+                width: 130,
+                child: _percentField(
+                  keyName: 'image-tools-crop-x',
+                  controller: _cropXController,
+                  label: l10n.tr('imageTools.crop.x'),
+                ),
+              ),
+              SizedBox(
+                width: 130,
+                child: _percentField(
+                  keyName: 'image-tools-crop-y',
+                  controller: _cropYController,
+                  label: l10n.tr('imageTools.crop.y'),
+                ),
+              ),
+              SizedBox(
+                width: 130,
+                child: _percentField(
+                  keyName: 'image-tools-crop-width',
+                  controller: _cropWidthController,
+                  label: l10n.tr('imageTools.crop.width'),
+                ),
+              ),
+              SizedBox(
+                width: 130,
+                child: _percentField(
+                  keyName: 'image-tools-crop-height',
+                  controller: _cropHeightController,
+                  label: l10n.tr('imageTools.crop.height'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            l10n.tr('imageTools.crop.hint'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (region == null)
+            Text(
+              l10n.tr('imageTools.crop.invalid'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            )
+          else ...<Widget>[
+            _CropPreview(
+              region: region,
+              semanticsLabel: l10n.tr('imageTools.crop.previewSemantics'),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.tr(
+                'imageTools.crop.preview',
+                params: <String, String>{
+                  'x': _formatPercent(region.x),
+                  'y': _formatPercent(region.y),
+                  'width': _formatPercent(region.width),
+                  'height': _formatPercent(region.height),
+                },
+              ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ];
+      case ImageToolMode.rotate:
+        final angle = _rotateAngle();
+        return <Widget>[
+          Text(
+            l10n.tr('imageTools.rotate.degrees'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final degrees in const <int>[90, 180, 270])
+                ChoiceChip(
+                  key: ValueKey<String>('image-tools-rotate-$degrees'),
+                  label: Text('$degrees°'),
+                  selected: _rotateDegrees == degrees,
+                  onSelected: _processing
+                      ? null
+                      : (_) => setState(() => _rotateDegrees = degrees),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: 260,
+            child: TextField(
+              key: const ValueKey<String>('image-tools-rotate-custom'),
+              controller: _rotateCustomController,
+              enabled: !_processing,
+              keyboardType: const TextInputType.numberWithOptions(signed: true),
+              inputFormatters: <TextInputFormatter>[
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9\-]')),
+              ],
+              decoration: _inputDecoration(
+                l10n.tr('imageTools.rotate.customAngle'),
+                hint: l10n.tr('imageTools.rotate.customHint'),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          if (angle == null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              l10n.tr('imageTools.rotate.invalid'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ],
         ];
       case ImageToolMode.split:
         final formats = engine.outputFormats
@@ -1805,6 +2123,30 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
     );
   }
 
+  Widget _percentField({
+    required String keyName,
+    required TextEditingController controller,
+    required String label,
+  }) {
+    return TextField(
+      key: ValueKey<String>(keyName),
+      controller: controller,
+      enabled: !_processing,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: <TextInputFormatter>[
+        FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+      ],
+      decoration: _inputDecoration(label),
+      onChanged: (_) => setState(() {}),
+    );
+  }
+
+  String _formatPercent(double value) {
+    final rounded = (value * 10).round() / 10;
+    if (rounded == rounded.roundToDouble()) return '${rounded.round()}';
+    return rounded.toStringAsFixed(1);
+  }
+
   Widget _formatDropdown({
     required AppLocalizations l10n,
     required String value,
@@ -1841,6 +2183,59 @@ class _ImageToolsScreenState extends ConsumerState<ImageToolsScreen> {
           : (selected) {
               if (selected != null) onChanged(selected);
             },
+    );
+  }
+}
+
+class _CropPreview extends StatelessWidget {
+  const _CropPreview({required this.region, required this.semanticsLabel});
+
+  final ({double x, double y, double width, double height}) region;
+  final String semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      image: true,
+      label: semanticsLabel,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          key: const ValueKey<String>('image-tools-crop-preview'),
+          height: 96,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final canvasWidth = constraints.maxWidth;
+              final canvasHeight = constraints.maxHeight;
+              return Stack(
+                children: <Widget>[
+                  Positioned(
+                    left: canvasWidth * region.x / 100,
+                    top: canvasHeight * region.y / 100,
+                    width: math.max(1, canvasWidth * region.width / 100),
+                    height: math.max(1, canvasHeight * region.height / 100),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primary.withValues(alpha: 0.2),
+                        border: Border.all(
+                          color: theme.colorScheme.primary,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 }

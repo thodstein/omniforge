@@ -2,6 +2,7 @@ package com.thodstein.omniforge.pdf
 
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
 import com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary
@@ -17,6 +18,10 @@ import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationSquareCircle
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDField
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -760,7 +765,12 @@ class PdfToolsControllerTest {
         val linearized = File(dir, "linearized.pdf")
         val linearizeResult =
             call("linearize", mapOf("source" to source.absolutePath, "target" to linearized.absolutePath))
-        assertNull(linearizeResult.errorMessage, linearizeResult.errorCode)
+        assertEquals("UNSUPPORTED", linearizeResult.errorCode)
+        assertTrue(
+            "Ожидалось понятное сообщение о неподдерживаемой линеаризации: ${linearizeResult.errorMessage}",
+            linearizeResult.errorMessage.orEmpty().contains("Линеаризация PDF (Fast Web View) не поддерживается на Android"),
+        )
+        assertFalse("Линеаризация не должна создавать фиктивную копию", linearized.exists())
         val repaired = File(dir, "repaired.pdf")
         val repairResult =
             call("repair", mapOf("source" to source.absolutePath, "target" to repaired.absolutePath))
@@ -1234,9 +1244,277 @@ class PdfToolsControllerTest {
         assertFalse("Частично записанный файл должен удаляться", limited.exists())
     }
 
-    // Примечание: formFields/fillForm требуют AcroForm, а PDDocumentCatalog.getAcroForm()
-    // в PDFBox-Android создаёт шрифты Standard 14 из Android assets (AFM), поэтому на JVM
-    // эти методы не тестируются — они проверяются на устройстве/эмуляторе.
+    @Test
+    fun compressOncePreservesMetadataAndAttachments() {
+        val xmpText =
+            """
+            <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:custom="https://example.org/ns/custom/">
+               <custom:Marker>marker-keep</custom:Marker>
+              </rdf:Description>
+             </rdf:RDF>
+            </x:xmpmeta>
+            <?xpacket end="w"?>
+            """.trimIndent()
+        val source =
+            createPdf("compress-meta-src.pdf", PageSpec(100f, 200f)) { doc ->
+                val info = PDDocumentInformation()
+                info.title = "Заголовок сжатия"
+                info.author = "Автор сжатия"
+                doc.documentInformation = info
+                val metadata = PDMetadata(doc)
+                metadata.importXMPMetadata(xmpText.toByteArray(Charsets.UTF_8))
+                doc.documentCatalog.metadata = metadata
+                val names = PDDocumentNameDictionary(doc.documentCatalog)
+                val root = PDEmbeddedFilesNameTreeNode()
+                root.setNames(
+                    mapOf(
+                        "doc.txt" to
+                            addAttachment(doc, "doc.txt", "вложение".toByteArray(Charsets.UTF_8)),
+                    ),
+                )
+                names.setEmbeddedFiles(root)
+                doc.documentCatalog.setNames(names)
+            }
+        val target = File(dir, "compress-meta-out.pdf")
+        val result =
+            call(
+                "compressOnce",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target.absolutePath,
+                    "preset" to "office",
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        assertEquals(target.absolutePath, result.successValue)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals("Заголовок сжатия", doc.documentInformation.title)
+            assertEquals("Автор сжатия", doc.documentInformation.author)
+            val metadata = doc.documentCatalog.metadata
+            assertNotNull(metadata)
+            val exported = metadata!!.exportXMPMetadata().use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue("XMP-метаданные должны сохраниться после сжатия", exported.contains("marker-keep"))
+        } finally {
+            doc.close()
+        }
+        val listed = call("listAttachments", mapOf("path" to target.absolutePath))
+        assertNull(listed.errorMessage, listed.errorCode)
+        assertEquals(listOf("doc.txt"), listed.successValue as List<*>)
+    }
+
+    @Test
+    fun updateMetadataPreservesUnknownXmpProperties() {
+        val sourceXmp =
+            """
+            <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about=""
+                xmlns:dc="http://purl.org/dc/elements/1.1/"
+                xmlns:pdf="http://ns.adobe.com/pdf/1.3/"
+                xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"
+                xmlns:custom="https://example.org/ns/custom/1.0/"
+                xmp:CreatorTool="OldTool"
+                custom:Flag="keep-attr">
+               <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Старый XMP заголовок</rdf:li></rdf:Alt></dc:title>
+               <dc:creator><rdf:Seq><rdf:li>Старый XMP автор</rdf:li></rdf:Seq></dc:creator>
+               <pdf:Producer>OldProducer</pdf:Producer>
+               <pdfaid:part>2</pdfaid:part>
+               <pdfaid:conformance>B</pdfaid:conformance>
+               <custom:Marker>keep-element</custom:Marker>
+               <xmp:CreateDate>D:20200101000000Z</xmp:CreateDate>
+              </rdf:Description>
+             </rdf:RDF>
+            </x:xmpmeta>
+            <?xpacket end="w"?>
+            """.trimIndent()
+        val source =
+            createPdf("xmp-merge-src.pdf", PageSpec(100f, 200f)) { doc ->
+                val info = PDDocumentInformation()
+                info.title = "Старый заголовок"
+                info.author = "Старый автор"
+                info.producer = "OldProducer"
+                doc.documentInformation = info
+                val metadata = PDMetadata(doc)
+                metadata.importXMPMetadata(sourceXmp.toByteArray(Charsets.UTF_8))
+                doc.documentCatalog.metadata = metadata
+            }
+        val target = File(dir, "xmp-merge-out.pdf")
+        val result =
+            call(
+                "updateMetadata",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to target.absolutePath,
+                    "fields" to
+                        mapOf(
+                            "title" to "Новый & <заголовок>",
+                            "author" to "",
+                            "creator" to "Новый инструмент",
+                            "keywords" to "альфа, бета",
+                        ),
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        val doc = PDDocument.load(target, "")
+        try {
+            assertEquals("Новый & <заголовок>", doc.documentInformation.title)
+            assertNull(doc.documentInformation.author)
+            assertEquals("Новый инструмент", doc.documentInformation.creator)
+            val metadata = doc.documentCatalog.metadata
+            assertNotNull(metadata)
+            val xmp = metadata!!.exportXMPMetadata().use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue("XMP должен содержать экранированный заголовок: $xmp", xmp.contains("Новый &amp; &lt;заголовок&gt;"))
+            assertTrue("XMP должен содержать ключевые слова: $xmp", xmp.contains("pdf:Keywords"))
+            assertTrue(xmp.contains("альфа, бета"))
+            assertTrue(xmp.contains("Новый инструмент"))
+            assertFalse("Удалённый автор XMP не должен остаться", xmp.contains("Старый XMP автор"))
+            assertFalse("Старый заголовок XMP должен быть заменён", xmp.contains("Старый XMP заголовок"))
+            assertFalse("Старый CreatorTool-атрибут должен быть удалён", xmp.contains("OldTool"))
+            assertTrue("pdfaid:part должен сохраниться", xmp.contains("pdfaid:part"))
+            assertTrue(xmp.contains(">2<"))
+            assertTrue("pdfaid:conformance должен сохраниться", xmp.contains("pdfaid:conformance"))
+            assertTrue("Неизвестный элемент XMP должен сохраниться", xmp.contains("keep-element"))
+            assertTrue("Неизвестный атрибут XMP должен сохраниться", xmp.contains("custom:Flag=\"keep-attr\""))
+            assertTrue("Producer не запрашивался к изменению и должен остаться", xmp.contains("OldProducer"))
+            assertTrue("CreateDate не запрашивался к изменению и должен остаться", xmp.contains("D:20200101000000Z"))
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
+    fun fillFormSetsRadioByExportValueAndReportsUnknownValues() {
+        val source = createRadioPdf("radio-src.pdf")
+        val filled = File(dir, "radio-filled.pdf")
+        val result =
+            call(
+                "fillForm",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to filled.absolutePath,
+                    "values" to mapOf("plan" to "Pro"),
+                    "flatten" to false,
+                ),
+            )
+        assertNull(result.errorMessage, result.errorCode)
+        assertTrue(filled.isFile)
+        val doc = PDDocument.load(filled, "")
+        try {
+            val form = doc.documentCatalog.acroForm
+            assertNotNull(form)
+            val field = form!!.getField("plan")
+            assertTrue("Ожидался радиопереключатель, получен ${field?.javaClass?.simpleName}", field is PDRadioButton)
+            val radio = field as PDRadioButton
+            assertEquals("Pro", radio.valueAsString)
+            assertEquals(listOf("Pro"), radio.selectedExportValues)
+            assertEquals("Off", radio.widgets[0].appearanceState?.name)
+            assertEquals("1", radio.widgets[1].appearanceState?.name)
+        } finally {
+            doc.close()
+        }
+
+        val caseInsensitive = File(dir, "radio-filled-ci.pdf")
+        val ciResult =
+            call(
+                "fillForm",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to caseInsensitive.absolutePath,
+                    "values" to mapOf("plan" to "pro"),
+                    "flatten" to false,
+                ),
+            )
+        assertNull(ciResult.errorMessage, ciResult.errorCode)
+        val ciDoc = PDDocument.load(caseInsensitive, "")
+        try {
+            val radio = ciDoc.documentCatalog.acroForm.getField("plan") as PDRadioButton
+            assertEquals("Pro", radio.valueAsString)
+        } finally {
+            ciDoc.close()
+        }
+
+        val failed = File(dir, "radio-failed.pdf")
+        val failResult =
+            call(
+                "fillForm",
+                mapOf(
+                    "source" to source.absolutePath,
+                    "target" to failed.absolutePath,
+                    "values" to mapOf("plan" to "Enterprise"),
+                    "flatten" to false,
+                ),
+            )
+        assertEquals("ENGINE_ERROR", failResult.errorCode)
+        val message = failResult.errorMessage.orEmpty()
+        assertTrue("В ошибке должно быть имя поля: $message", message.contains("plan"))
+        assertTrue("В ошибке должно быть запрошенное значение: $message", message.contains("Enterprise"))
+        assertTrue("В ошибке должны быть доступные значения: $message", message.contains("Basic"))
+        assertTrue("В ошибке должны быть доступные значения: $message", message.contains("Pro"))
+        assertFalse("Проваленная форма не должна сохраняться", failed.exists())
+    }
+
+    private fun type1FontDict(baseFont: String): COSDictionary =
+        COSDictionary().apply {
+            setItem(COSName.TYPE, COSName.FONT)
+            setItem(COSName.SUBTYPE, COSName.TYPE1)
+            setName(COSName.BASE_FONT, baseFont)
+        }
+
+    private fun createAppearanceStream(doc: PDDocument): COSStream {
+        val stream = doc.document.createCOSStream()
+        stream.setItem(COSName.TYPE, COSName.XOBJECT)
+        stream.setItem(COSName.SUBTYPE, COSName.FORM)
+        stream.createRawOutputStream().use { it.write("q Q".toByteArray()) }
+        return stream
+    }
+
+    private fun createRadioPdf(name: String): File {
+        val file = File(dir, name)
+        val doc = PDDocument()
+        try {
+            val page = PDPage(PDRectangle(0f, 0f, 200f, 200f))
+            doc.addPage(page)
+            val form = PDAcroForm(doc)
+            val resources = COSDictionary()
+            val fonts = COSDictionary()
+            fonts.setItem(COSName.HELV, type1FontDict("Helvetica"))
+            fonts.setItem(COSName.ZA_DB, type1FontDict("ZapfDingbats"))
+            resources.setItem(COSName.FONT, fonts)
+            form.cosObject.setString(COSName.DA, "/Helv 0 Tf 0 g")
+            form.cosObject.setItem(COSName.DR, resources)
+            val radio = PDRadioButton(form)
+            radio.partialName = "plan"
+            radio.setExportValues(listOf("Basic", "Pro"))
+            val widgets = mutableListOf<PDAnnotationWidget>()
+            for (index in 0..1) {
+                val widget = PDAnnotationWidget()
+                widget.rectangle = PDRectangle(20f + index * 40f, 20f, 60f + index * 40f, 40f)
+                widget.setPage(page)
+                val states = COSDictionary()
+                states.setItem(COSName.Off, createAppearanceStream(doc))
+                states.setItem(COSName.getPDFName(index.toString()), createAppearanceStream(doc))
+                val appearance = COSDictionary()
+                appearance.setItem(COSName.N, states)
+                widget.setAppearance(PDAppearanceDictionary(appearance))
+                widget.setAppearanceState("Off")
+                widgets.add(widget)
+            }
+            radio.setWidgets(widgets)
+            form.setFields(listOf<PDField>(radio))
+            doc.documentCatalog.setAcroForm(form)
+            page.setAnnotations(ArrayList<PDAnnotation>(widgets))
+            doc.save(file)
+        } finally {
+            doc.close()
+        }
+        return file
+    }
 }
 
 private class FakeMessenger : BinaryMessenger {

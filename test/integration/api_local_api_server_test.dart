@@ -610,6 +610,32 @@ void main() {
       }
     });
 
+    test('аудит: invalid_path до авторизации троттлится ~5 c', () async {
+      var now = _fixedNow;
+      final local = await _TestEnv.start(clock: () => now);
+      try {
+        for (var i = 0; i < 3; i++) {
+          final res = await _rawHttp(local.port, 'GET', '/api//v1/presets');
+          expect(res.statusCode, 400);
+          expect(res.json['error'], 'invalid_path');
+        }
+        var audits = await local.db.recentAudit(limit: 100);
+        final invalid = audits
+            .where((entry) => entry.status == '400')
+            .toList(growable: false);
+        expect(invalid, hasLength(1));
+        expect(invalid.single.operation, 'GET /api//v1/presets');
+
+        now = now.add(const Duration(seconds: 6));
+        final again = await _rawHttp(local.port, 'GET', '/api//v1/presets');
+        expect(again.statusCode, 400);
+        audits = await local.db.recentAudit(limit: 100);
+        expect(audits.where((entry) => entry.status == '400'), hasLength(2));
+      } finally {
+        await local.dispose();
+      }
+    });
+
     test(
       'каноникализация пути: обходы auth (//, %2F, ./, ../, %5C) отклоняются',
       () async {
@@ -911,6 +937,13 @@ void main() {
         '/api/v1/search?q=договор&offset=-1',
       );
       expect(badOffset.statusCode, 400);
+
+      final hugeOffset = await env.send(
+        'GET',
+        '/api/v1/search?q=договор&offset=10001',
+      );
+      expect(hugeOffset.statusCode, 400);
+      expect(hugeOffset.jsonObject['message'], contains('10000'));
     });
 
     test('jobs/ocr: форматы, языки, опции, валидация и аудит путей', () async {
@@ -1275,6 +1308,19 @@ void main() {
         );
         expect(sizeNonPdf.statusCode, 400);
         expect(sizeNonPdf.jsonObject['message'], contains('PDF'));
+
+        final sizePdfa = await env.send(
+          'POST',
+          '/api/v1/jobs/convert',
+          jsonBody: <String, Object?>{
+            'source_path': env.path('doc.pdf'),
+            'target_format': 'pdfa',
+            'target_size_kb': 500,
+          },
+        );
+        expect(sizePdfa.statusCode, 400);
+        expect(sizePdfa.jsonObject['error'], 'invalid_request');
+        expect(sizePdfa.jsonObject['message'], contains('target_size_kb'));
 
         final rasterize = await env.send(
           'POST',

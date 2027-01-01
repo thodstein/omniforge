@@ -224,13 +224,18 @@ void main() {
       ],
     });
     expect(outsideSource['status'], 403);
-    expect(
-      (await post('/api/v1/jobs/compress', <String, Object?>{
-        'source_path': a,
-        'preset': 'ultra',
-      }))['status'],
-      400,
-    );
+    final badPreset = await post('/api/v1/jobs/compress', <String, Object?>{
+      'source_path': a,
+      'preset': 'ultra',
+    });
+    expect(badPreset['status'], 400);
+    final badPresetBody = badPreset['body']! as Map<String, Object?>;
+    final badPresetMessage = '${badPresetBody['message']}';
+    expect(badPresetMessage, contains('screen'));
+    expect(badPresetMessage, contains('office'));
+    expect(badPresetMessage, contains('ebook'));
+    expect(badPresetMessage, contains('print'));
+    expect(badPresetMessage, contains('prepress'));
     expect(
       (await post('/api/v1/jobs/compress', <String, Object?>{
         'source_path': a,

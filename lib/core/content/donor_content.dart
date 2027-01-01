@@ -45,13 +45,13 @@ const List<DonorSource> kDonorSources = <DonorSource>[
   DonorSource(
     project: 'SnapOtter',
     repository: 'snapotter-hq/SnapOtter',
-    license: 'AGPL-3.0',
+    license: 'AGPL-3.0 (dual: AGPL-3.0 + commercial)',
     what: 'Подборки инструментов, подсказки по обработке файлов и структура каталога утилит',
   ),
   DonorSource(
     project: 'Stirling-PDF',
     repository: 'Stirling-Tools/Stirling-PDF',
-    license: 'AGPL-3.0',
+    license: 'MIT (open-core: отдельные каталоги под своими лицензиями)',
     what:
         'Группировка PDF-инструментов, подсказки по безопасности и приватности',
   ),
@@ -63,7 +63,7 @@ const List<DonorSource> kDonorSources = <DonorSource>[
   ),
   DonorSource(
     project: 'OneBox',
-    repository: 'OneBox',
+    repository: 'wangzhishou/OneBox',
     license: 'Apache-2.0',
     what: 'Идеи утилит (контрольные суммы, текст/Base64, QR) и подсказки',
   ),
@@ -76,8 +76,8 @@ const List<DonorSource> kDonorSources = <DonorSource>[
   DonorSource(
     project: 'Thumbwright',
     repository: 'DailenG/Thumbwright',
-    license: 'GPL-3.0',
-    what: 'Подсказки по работе с изображениями, RAW/HEIC и Проводником Windows',
+    license: 'GPL-3.0-or-later',
+    what: 'Идеи контекстного меню и миниатюр Проводника, RAW/HEIC, настроек Workbench и диагностики',
   ),
 ];
 

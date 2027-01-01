@@ -254,4 +254,42 @@ void main() {
       <String>['v3', 'v4'],
     ]);
   });
+
+  test(
+    'объединённая ячейка (colspan) не определяется — ограничение эвристики',
+    () {
+      final image = whiteCanvas(400, 320);
+      const xBounds = <int>[40, 360];
+      const yBounds = <int>[40, 140, 200, 260];
+      for (final y in yBounds) {
+        drawHLine(image, xBounds.first, xBounds.last, y);
+      }
+      for (final x in xBounds) {
+        drawVLine(image, x, yBounds.first, yBounds.last);
+      }
+      // Внутренняя вертикальная линия только в нижних двух строках:
+      // верхняя строка — одна объединённая ячейка без разделителя.
+      drawVLine(image, 200, 140, 260);
+      final blocks = <OcrTextBlock>[
+        block('Объединённый заголовок', 80, 75, 320, 105),
+        block('A1', 60, 155, 140, 185),
+        block('B1', 230, 155, 320, 185),
+        block('A2', 60, 215, 140, 245),
+        block('B2', 230, 215, 320, 245),
+      ];
+
+      final tables = TableExtractor.extract(image: image, blocks: blocks);
+      expect(tables, hasLength(1));
+      final table = tables.single;
+      // Текст объединённой ячейки попадает в одну колонку (по центру), вторая
+      // остаётся пустой; модель colspan/rowspan отсутствует.
+      expect(table.rows, <List<String>>[
+        <String>['Объединённый заголовок', ''],
+        <String>['A1', 'B1'],
+        <String>['A2', 'B2'],
+      ]);
+      expect(table.cellRects, isNotNull);
+      expect(table.cellRects![0], hasLength(2));
+    },
+  );
 }

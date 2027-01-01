@@ -253,16 +253,41 @@ Future<List<String>> _dispatchExternalIntent({
         throw const FormatException('Не переданы файлы для конвертации.');
       }
       final target = _normalizeTargetFormat(intent.targetFormat);
+      final pdfaMatch = RegExp(r'^pdfa(?:-([123][bu]))?$').firstMatch(target);
+      final isPdfa = pdfaMatch != null;
+      if (isPdfa) {
+        for (final path in paths) {
+          if (p.extension(path).toLowerCase() != '.pdf') {
+            throw FormatException(
+              'Конвертация в PDF/A поддерживается только для PDF-файлов: '
+              '«${p.basename(path)}». Сначала конвертируйте файл в PDF.',
+            );
+          }
+        }
+      }
       final outputDir = await _optionalDirectory(intent.outputDir);
-      final input = <String, Object?>{
-        'source': paths.first,
-        'targetFormat': target,
-      };
-      if (outputDir != null) input['outputDir'] = outputDir.path;
-      final id = await queue.enqueue(
-        JobRequest(kind: 'convert.file', input: input),
-      );
-      return <String>[id];
+      final conformance = pdfaMatch?.group(1) ?? '2b';
+      final requests = <JobRequest>[];
+      for (final path in paths) {
+        final input = <String, Object?>{'source': path};
+        if (isPdfa) {
+          input['conformance'] = conformance;
+        } else {
+          input['targetFormat'] = target;
+        }
+        if (outputDir != null) input['outputDir'] = outputDir.path;
+        requests.add(
+          JobRequest(
+            kind: isPdfa ? 'pdf.toPdfA' : 'convert.file',
+            input: input,
+          ),
+        );
+      }
+      final ids = <String>[];
+      for (final request in requests) {
+        ids.add(await queue.enqueue(request));
+      }
+      return ids;
     case ExternalIntentType.ocr:
       final paths = _normalizePaths(intent.paths);
       if (paths.isEmpty) {
@@ -850,12 +875,27 @@ String _normalizeTargetFormat(String? raw) {
   while (value.startsWith('.')) {
     value = value.substring(1);
   }
-  if (value.isEmpty || !RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(value)) {
+  if (value.isEmpty) {
     throw FormatException(
       raw == null || raw.trim().isEmpty
           ? 'Не указан целевой формат конвертации.'
           : 'Недопустимый целевой формат «$raw».',
     );
+  }
+  // PDF/A: pdfa, pdfa-2b, pdfa2b, pdf/a, pdf/a-2b → pdfa / pdfa-<уровень>.
+  if (RegExp(r'^(?:pdf/?a|pdfa)(?:$|[-_/])').hasMatch(value)) {
+    final pdfa = RegExp(r'^(?:pdf/?a|pdfa)(?:[-_/]?([123][bu]))?$')
+        .firstMatch(value);
+    if (pdfa == null) {
+      throw FormatException(
+        'Недопустимый уровень PDF/A «$raw» (допустимо: 1b, 2b, 2u, 3b).',
+      );
+    }
+    final level = pdfa.group(1);
+    return level == null ? 'pdfa' : 'pdfa-$level';
+  }
+  if (!RegExp(r'^[a-z0-9][a-z0-9._-]*$').hasMatch(value)) {
+    throw FormatException('Недопустимый целевой формат «$raw».');
   }
   return value;
 }

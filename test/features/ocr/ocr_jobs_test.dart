@@ -10,6 +10,7 @@ import 'package:omniforge/core/jobs/job_queue.dart';
 import 'package:omniforge/core/markdown/markdown_converter.dart';
 import 'package:omniforge/core/ocr/ocr_models.dart';
 import 'package:omniforge/core/pdf/pdf_overlay_builder.dart';
+import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/engines/ocr/ocr_engine.dart';
@@ -409,6 +410,24 @@ void main() {
         height: 12,
         fontSize: 10,
       ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
     ];
     final job = await runJob('ocr.recognize', <String, Object?>{
       'source': source.path,
@@ -548,6 +567,8 @@ void main() {
     );
     expect(_metrics(job)['tables'], 1);
     expect(_metrics(job)['rows'], 2);
+    expect(_metrics(job)['table_heuristic'], isTrue);
+    expect(_metrics(job)['table_engine'], 'heuristic');
   });
 
   test('ocr.tables: без таблиц задание завершается ошибкой', () async {
@@ -628,6 +649,24 @@ void main() {
           height: 12,
           fontSize: 10,
         ),
+        PdfTextLine(
+          pageIndex: 0,
+          text: 'Вторая строка текстового слоя страницы',
+          x: 40,
+          y: 100,
+          width: 280,
+          height: 12,
+          fontSize: 10,
+        ),
+        PdfTextLine(
+          pageIndex: 0,
+          text: 'Третья строка подтверждает плотность текста',
+          x: 40,
+          y: 120,
+          width: 290,
+          height: 12,
+          fontSize: 10,
+        ),
       ];
       final job = await runJob('ocr.recognize', <String, Object?>{
         'source': source.path,
@@ -650,11 +689,14 @@ void main() {
       expect(renders.single['dpi'], 100);
       final metrics = _metrics(job);
       expect(metrics['pages'], 2);
-      expect(metrics['blocks'], 2);
+      expect(metrics['blocks'], 4);
+      expect(metrics['text_layer_pages'], 1);
+      expect(metrics['ocr_pages'], 1);
       final hits = await database.searchOcrDocuments('скан');
       expect(hits, hasLength(1));
 
-      // В Searchable PDF рендерятся обе страницы, OCR — только для скана.
+      // В Searchable PDF цифровая страница не рендерится: исходный PDF
+      // сохраняется, поверх накладывается только невидимый текстовый слой.
       pdf.calls.clear();
       ocr.calls.clear();
       final searchable = await runJob('ocr.searchablePdf', <String, Object?>{
@@ -668,10 +710,28 @@ void main() {
       final renders2 = pdf.calls
           .where((call) => call['operation'] == 'renderPage')
           .toList(growable: false);
-      expect(renders2.map((call) => call['pageIndex']), <Object?>[0, 1]);
+      expect(renders2.map((call) => call['pageIndex']), <Object?>[1]);
+      final overlays = pdf.calls
+          .where((call) => call['operation'] == 'overlay')
+          .toList(growable: false);
+      expect(overlays, hasLength(1));
+      expect(overlays.single['base'], source.path);
+      expect(
+        (overlays.single['overlay']! as String).endsWith(
+          'searchable_overlay.pdf',
+        ),
+        isTrue,
+      );
       expect(ocr.calls, hasLength(1));
       expect(p.basename(ocr.calls.single['path']! as String), 'page_2.png');
-      expect(_metrics(searchable)['pages'], 2);
+      final searchableMetrics = _metrics(searchable);
+      expect(searchableMetrics['pages'], 2);
+      expect(searchableMetrics['searchable_pdf_mode'], 'overlay');
+      expect(searchableMetrics['rasterized_pages'], 0);
+      expect(searchableMetrics['preserved_pages'], 2);
+      expect(searchableMetrics['searchablePdfRasterized'], isFalse);
+      expect(searchableMetrics['text_layer_pages'], 1);
+      expect(searchableMetrics['ocr_pages'], 1);
     },
   );
 
@@ -749,6 +809,27 @@ void main() {
       }, expectDone: false);
       expect(badLang.status, JobStatus.failed);
       expect(badLang.error ?? '', contains('Неизвестный язык'));
+
+      final badForce = await runJob('ocr.recognize', <String, Object?>{
+        'source': image.path,
+        'forceOcr': 'maybe',
+      }, expectDone: false);
+      expect(badForce.status, JobStatus.failed);
+      expect(badForce.error ?? '', contains('forceOcr'));
+
+      final badSkip = await runJob('ocr.searchablePdf', <String, Object?>{
+        'source': image.path,
+        'skipPagesWithText': 'bogus',
+      }, expectDone: false);
+      expect(badSkip.status, JobStatus.failed);
+      expect(badSkip.error ?? '', contains('skipPagesWithText'));
+
+      final badJsonl = await runJob('ocr.recognize', <String, Object?>{
+        'source': image.path,
+        'jsonl': 'sometimes',
+      }, expectDone: false);
+      expect(badJsonl.status, JobStatus.failed);
+      expect(badJsonl.error ?? '', contains('jsonl'));
       expect(ocr.calls, isEmpty);
     },
   );
@@ -1060,4 +1141,542 @@ void main() {
     expect(_metrics(job)['blocks'], 1);
     expect(ocr.calls, isEmpty);
   });
+
+  test('PDF: одна короткая строка-заголовок не считается текстовым слоем — скан распознаётся', () async {
+    final source = File(p.join(inputDir.path, 'header_only.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n fake scan\n'));
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Краткий заголовок скана 12345',
+        x: 40,
+        y: 20,
+        width: 260,
+        height: 14,
+        fontSize: 12,
+      ),
+    ];
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, hasLength(1));
+    final renders = pdf.calls
+        .where((call) => call['operation'] == 'renderPage')
+        .toList(growable: false);
+    expect(renders, hasLength(1));
+    expect(renders.single['pageIndex'], 0);
+    final metrics = _metrics(job);
+    expect(metrics['ocr_pages'], 1);
+    expect(metrics['text_layer_pages'], 0);
+    final txt = await File(
+      _outputs(job).firstWhere((path) => path.endsWith('_ocr.txt')),
+    ).readAsString();
+    expect(txt, contains('Скан страница два'));
+    expect(txt, isNot(contains('Краткий заголовок')));
+  });
+
+  test('PDF: плотный текстовый слой пропускается, forceOcr и skipPagesWithText=false принуждают OCR', () async {
+    final source = File(p.join(inputDir.path, 'dense_layer.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n fake layer\n'));
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final skipped = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, isEmpty);
+    final renders = pdf.calls
+        .where((call) => call['operation'] == 'renderPage')
+        .toList(growable: false);
+    expect(renders, isEmpty);
+    final skippedTxt = await File(
+      _outputs(skipped).firstWhere((path) => path.endsWith('_ocr.txt')),
+    ).readAsString();
+    expect(skippedTxt, contains('Цифровая страница с готовым текстовым слоем'));
+    expect(_metrics(skipped)['text_layer_pages'], 1);
+    expect(_metrics(skipped)['ocr_pages'], 0);
+
+    ocr.calls.clear();
+    pdf.calls.clear();
+    final forced = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'forceOcr': true,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, hasLength(1));
+    final forcedTxt = await File(
+      _outputs(forced).firstWhere((path) => path.endsWith('.txt')),
+    ).readAsString();
+    expect(forcedTxt, contains('Скан страница два'));
+    expect(forcedTxt, isNot(contains('Цифровая страница')));
+    expect(_metrics(forced)['text_layer_pages'], 0);
+    expect(_metrics(forced)['ocr_pages'], 1);
+
+    for (final key in <String>['skipPagesWithText', 'skipTextPages']) {
+      ocr.calls.clear();
+      pdf.calls.clear();
+      final disabled = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'dpi': 100,
+        key: false,
+        'index': false,
+        'extractRequisites': false,
+      });
+      expect(ocr.calls, hasLength(1), reason: key);
+      expect(_metrics(disabled)['ocr_pages'], 1, reason: key);
+      expect(_metrics(disabled)['text_layer_pages'], 0, reason: key);
+    }
+  });
+
+  test('ocr.recognize: jsonl и txtPerFile для изображения — файлы, содержимое и metrics', () async {
+    final source = await copyFixture(
+      p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+      name: 'dogovor_formats.png',
+    );
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'jsonl': true,
+      'txtPerFile': true,
+      'index': false,
+      'extractRequisites': false,
+    });
+    final outputs = _outputs(job);
+    expect(outputs, hasLength(4));
+    final jsonlPath = outputs.firstWhere((path) => path.endsWith('_ocr.jsonl'));
+    final pageTxtPath = outputs.firstWhere(
+      (path) => path.endsWith('_ocr_p1.txt'),
+    );
+    expect(p.basename(jsonlPath), 'dogovor_formats_ocr.jsonl');
+    expect(p.basename(pageTxtPath), 'dogovor_formats_ocr_p1.txt');
+    final jsonlText = await File(jsonlPath).readAsString();
+    final lines = jsonlText
+        .trim()
+        .split('\n')
+        .where((line) => line.trim().isNotEmpty)
+        .toList(growable: false);
+    expect(lines, hasLength(3));
+    final records = lines
+        .map((line) => jsonDecode(line) as Map<String, dynamic>)
+        .toList(growable: false);
+    expect(records.first['page'], 1);
+    expect(records.first['block'], 0);
+    expect(records.first['text'], contains('Договор поставки'));
+    expect(records.first['from_text_layer'], isFalse);
+    expect(records.first['score'], isA<num>());
+    expect(records.first['bbox'], hasLength(4));
+    final pageTxt = await File(pageTxtPath).readAsString();
+    expect(pageTxt, contains('Договор поставки'));
+    final metrics = _metrics(job);
+    expect(metrics['jsonl'], jsonlPath);
+    expect(metrics['txt_per_file'], <String>[pageTxtPath]);
+  });
+
+  test('ocr.recognize: txtPerFile и jsonl для многостраничного PDF — файл на страницу и блоки с from_text_layer', () async {
+    final source = File(p.join(inputDir.path, 'formats.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n fake scan\n'));
+    pdf.pageCount = 2;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final job = await runJob('ocr.recognize', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'jsonl': true,
+      'txtPerFile': true,
+      'index': false,
+      'extractRequisites': false,
+    });
+    final outputs = _outputs(job);
+    final jsonlPath = outputs.firstWhere((path) => path.endsWith('_ocr.jsonl'));
+    final page1 = outputs.firstWhere((path) => path.endsWith('_ocr_p1.txt'));
+    final page2 = outputs.firstWhere((path) => path.endsWith('_ocr_p2.txt'));
+    expect(p.basename(page1), 'formats_ocr_p1.txt');
+    expect(p.basename(page2), 'formats_ocr_p2.txt');
+    final txt1 = await File(page1).readAsString();
+    final txt2 = await File(page2).readAsString();
+    expect(txt1, contains('Цифровая страница с готовым текстовым слоем'));
+    expect(txt1, isNot(contains('Скан страница два')));
+    expect(txt2, contains('Скан страница два'));
+    final records = (await File(jsonlPath).readAsString())
+        .trim()
+        .split('\n')
+        .where((line) => line.trim().isNotEmpty)
+        .map((line) => jsonDecode(line) as Map<String, dynamic>)
+        .toList(growable: false);
+    expect(records, hasLength(4));
+    expect(records.first['page'], 1);
+    expect(records.first['from_text_layer'], isTrue);
+    final scannedRecords = records
+        .where((record) => record['page'] == 2)
+        .toList(growable: false);
+    expect(scannedRecords, hasLength(1));
+    expect(scannedRecords.single['text'], contains('Скан страница два'));
+    expect(scannedRecords.single['from_text_layer'], isFalse);
+    final metrics = _metrics(job);
+    expect((metrics['txt_per_file']! as List).length, 2);
+    expect(metrics['jsonl'], jsonlPath);
+  });
+
+  test('ocr.searchablePdf: все страницы цифровые — исходный PDF сохраняется без растеризации', () async {
+    final source = File(p.join(inputDir.path, 'digital_only.pdf'));
+    final sourceBytes = utf8.encode('%PDF-1.7\n digital source payload\n');
+    await source.writeAsBytes(sourceBytes);
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final job = await runJob('ocr.searchablePdf', <String, Object?>{
+      'source': source.path,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, isEmpty);
+    expect(
+      pdf.calls.where((call) => call['operation'] == 'renderPage'),
+      isEmpty,
+    );
+    expect(pdf.calls.where((call) => call['operation'] == 'overlay'), isEmpty);
+    final outputPath = _outputs(job).single;
+    expect(p.basename(outputPath), 'digital_only_searchable.pdf');
+    expect(await File(outputPath).readAsBytes(), sourceBytes);
+    final metrics = _metrics(job);
+    expect(metrics['pages'], 1);
+    expect(metrics['lines'], 0);
+    expect(metrics['searchable_pdf_mode'], 'copy');
+    expect(metrics['rasterized_pages'], 0);
+    expect(metrics['preserved_pages'], 1);
+    expect(metrics['searchablePdfRasterized'], isFalse);
+    expect(metrics['text_layer_pages'], 1);
+    expect(metrics['ocr_pages'], 0);
+  });
+
+  test('ocr.searchablePdf: скан-PDF — исходная страница сохраняется, добавляется только невидимый текст', () async {
+    final source = File(p.join(inputDir.path, 'scan_only.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n scan source\n'));
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[];
+    final job = await runJob('ocr.searchablePdf', <String, Object?>{
+      'source': source.path,
+      'dpi': 120,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, hasLength(1));
+    final renders = pdf.calls
+        .where((call) => call['operation'] == 'renderPage')
+        .toList(growable: false);
+    expect(renders.map((call) => call['pageIndex']), <Object?>[0]);
+    final overlays = pdf.calls
+        .where((call) => call['operation'] == 'overlay')
+        .toList(growable: false);
+    expect(overlays, hasLength(1));
+    expect(overlays.single['base'], source.path);
+    final metrics = _metrics(job);
+    expect(metrics['pages'], 1);
+    expect(metrics['lines'], greaterThan(0));
+    expect(metrics['searchable_pdf_mode'], 'overlay');
+    expect(metrics['rasterized_pages'], 0);
+    expect(metrics['preserved_pages'], 1);
+    expect(metrics['searchablePdfRasterized'], isFalse);
+    expect(metrics['ocr_pages'], 1);
+    expect(metrics['text_layer_pages'], 0);
+  });
+
+  test('ocr.searchablePdf: forceOcr распознаёт цифровую страницу и накладывает текстовый слой', () async {
+    final source = File(p.join(inputDir.path, 'digital_force.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n digital\n'));
+    pdf.pageCount = 1;
+    pdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final job = await runJob('ocr.searchablePdf', <String, Object?>{
+      'source': source.path,
+      'dpi': 100,
+      'forceOcr': true,
+      'index': false,
+      'extractRequisites': false,
+    });
+    expect(ocr.calls, hasLength(1));
+    final overlays = pdf.calls
+        .where((call) => call['operation'] == 'overlay')
+        .toList(growable: false);
+    expect(overlays, hasLength(1));
+    final metrics = _metrics(job);
+    expect(metrics['ocr_pages'], 1);
+    expect(metrics['text_layer_pages'], 0);
+    expect(metrics['searchable_pdf_mode'], 'overlay');
+    expect(metrics['lines'], greaterThan(0));
+  });
+
+  test('ocr.searchablePdf: ошибка наложения — полная растеризация с предупреждающими метриками', () async {
+    final source = File(p.join(inputDir.path, 'overlay_fail.pdf'));
+    await source.writeAsBytes(utf8.encode('%PDF-1.7\n mixed\n'));
+    final failingPdf = _FailingOverlayPdfEngine()..pageCount = 2;
+    failingPdf.structuredLines = const <PdfTextLine>[
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Цифровая страница с готовым текстовым слоем',
+        x: 40,
+        y: 80,
+        width: 300,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Вторая строка текстового слоя страницы',
+        x: 40,
+        y: 100,
+        width: 280,
+        height: 12,
+        fontSize: 10,
+      ),
+      PdfTextLine(
+        pageIndex: 0,
+        text: 'Третья строка подтверждает плотность текста',
+        x: 40,
+        y: 120,
+        width: 290,
+        height: 12,
+        fontSize: 10,
+      ),
+    ];
+    final localQueue = JobQueueService(
+      database: database,
+      tempFileManager: tempManager,
+      maxConcurrent: 1,
+    );
+    addTearDown(localQueue.dispose);
+    registerOcrJobHandlers(
+      localQueue,
+      ocrEngine: ocr,
+      pdfEngine: failingPdf,
+      imageEngine: imageEngine,
+    );
+    final id = await localQueue.enqueue(
+      JobRequest(
+        kind: 'ocr.searchablePdf',
+        input: <String, Object?>{
+          'source': source.path,
+          'dpi': 100,
+          'index': false,
+          'extractRequisites': false,
+        },
+        id: 'ocrjob_overlay_fail',
+      ),
+    );
+    final job = await waitFinished(id);
+    expect(job.status, JobStatus.done, reason: job.error);
+    final outputPath = _outputs(job).single;
+    final bytes = await File(outputPath).readAsBytes();
+    final latin = latin1.decode(bytes, allowInvalid: true);
+    expect(String.fromCharCodes(bytes.sublist(0, 5)), '%PDF-');
+    expect(latin, contains('/DCTDecode'));
+    expect(ocr.calls, hasLength(1));
+    final renders = failingPdf.calls
+        .where((call) => call['operation'] == 'renderPage')
+        .map((call) => call['pageIndex'])
+        .toList(growable: false);
+    expect(renders, containsAll(<Object?>[0, 1]));
+    final metrics = _metrics(job);
+    expect(metrics['pages'], 2);
+    expect(metrics['searchable_pdf_mode'], 'raster');
+    expect(metrics['rasterized_pages'], 2);
+    expect(metrics['preserved_pages'], 0);
+    expect(metrics['searchablePdfRasterized'], isTrue);
+  });
+
+  test(
+    'ocr.recognize: вертикальные колонки автоматически читаются справа налево',
+    () async {
+      final source = await copyFixture(
+        p.join('test', 'fixtures', 'ocr', 'mixed_ru_en.png'),
+        name: 'vertical_columns.png',
+      );
+      ocr.resultBuilder = (file, options) => const OcrPageResult(
+        width: 400,
+        height: 400,
+        blocks: <OcrTextBlock>[
+          OcrTextBlock(
+            text: 'Правая верх',
+            left: 280,
+            top: 40,
+            right: 320,
+            bottom: 180,
+            score: 0.9,
+          ),
+          OcrTextBlock(
+            text: 'Правая низ',
+            left: 280,
+            top: 200,
+            right: 320,
+            bottom: 340,
+            score: 0.9,
+          ),
+          OcrTextBlock(
+            text: 'Левая верх',
+            left: 80,
+            top: 40,
+            right: 120,
+            bottom: 180,
+            score: 0.9,
+          ),
+          OcrTextBlock(
+            text: 'Левая низ',
+            left: 80,
+            top: 200,
+            right: 120,
+            bottom: 340,
+            score: 0.9,
+          ),
+        ],
+      );
+      final job = await runJob('ocr.recognize', <String, Object?>{
+        'source': source.path,
+        'index': false,
+        'extractRequisites': false,
+      });
+      final txt = await File(
+        _outputs(job).firstWhere((path) => path.endsWith('_ocr.txt')),
+      ).readAsString();
+      expect(txt, contains('Правая верх Правая низ\nЛевая верх Левая низ'));
+      expect(txt.indexOf('Правая верх'), lessThan(txt.indexOf('Левая верх')));
+    },
+  );
+}
+
+class _FailingOverlayPdfEngine extends FakePdfEngine {
+  @override
+  Future<File> overlay(
+    File base,
+    File overlay,
+    File target, {
+    bool underlay = false,
+    int? fromPage,
+    int? toPage,
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    calls.add(<String, Object?>{
+      'operation': 'overlay',
+      'base': base.path,
+      'overlay': overlay.path,
+      'failed': true,
+    });
+    throw StateError('Тестовая ошибка наложения PDF');
+  }
 }

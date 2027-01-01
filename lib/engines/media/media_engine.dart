@@ -265,6 +265,18 @@ abstract interface class MediaConvertTuningSupport {
   });
 }
 
+/// Возможность движка сообщить о наличии конкретных энкодеров FFmpeg.
+///
+/// Вынесена в отдельный интерфейс, чтобы не менять контракт [MediaEngine]
+/// и не ломать альтернативные реализации; [FfmpegMediaEngine] кэширует
+/// разобранный список `ffmpeg -encoders`. Используется для ранней проверки
+/// H.266/VVC (`libvvenc`) до запуска кодирования.
+abstract interface class MediaEncoderCapabilitySupport {
+  /// Доступен ли энкодер [encoderName] в установленной сборке FFmpeg
+  /// (например, `libvvenc`).
+  Future<bool> supportsEncoder(String encoderName, {CancellationToken? cancel});
+}
+
 /// Контракт медиа-движка (Windows — FFmpeg/FFprobe CLI).
 ///
 /// Все операции пишут результат строго в [target]; исходный файл не изменяется.

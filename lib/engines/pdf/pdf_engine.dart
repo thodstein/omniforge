@@ -20,7 +20,7 @@ class PdfInfo {
   final String? version;
 }
 
-/// Метаданные PDF-документа (Info-словарь и признак наличия XMP-потока).
+/// Метаданные PDF-документа (Info-словарь, поля XMP и маркер PDF/A).
 class PdfMetadata {
   const PdfMetadata({
     this.title,
@@ -32,17 +32,27 @@ class PdfMetadata {
     this.creationDate,
     this.modDate,
     this.hasXmp = false,
+    this.pdfaPart,
+    this.pdfaConformance,
   });
 
   /// Создаёт модель из карты полей (`title`, `author`, `subject`, `keywords`,
   /// `creator`, `producer`, `creationDate`, `modDate`); пустые строки
-  /// отбрасываются, значения обрезаются по краям.
-  factory PdfMetadata.fromMap(Map<String, String> raw, {bool hasXmp = false}) {
+  /// отбрасываются, значения обрезаются по краям. [pdfaPart] и
+  /// [pdfaConformance] заполняются из XMP (`pdfaid:part`/`pdfaid:conformance`).
+  factory PdfMetadata.fromMap(
+    Map<String, String> raw, {
+    bool hasXmp = false,
+    int? pdfaPart,
+    String? pdfaConformance,
+  }) {
     String? read(String key) {
       final value = raw[key]?.trim();
       return value == null || value.isEmpty ? null : value;
     }
 
+    final partRaw = raw['pdfaPart']?.trim();
+    final confRaw = raw['pdfaConformance']?.trim();
     return PdfMetadata(
       title: read('title'),
       author: read('author'),
@@ -53,6 +63,9 @@ class PdfMetadata {
       creationDate: read('creationDate'),
       modDate: read('modDate'),
       hasXmp: hasXmp,
+      pdfaPart: pdfaPart ?? int.tryParse(partRaw ?? ''),
+      pdfaConformance:
+          pdfaConformance ?? (confRaw?.isEmpty ?? true ? null : confRaw),
     );
   }
 
@@ -69,6 +82,15 @@ class PdfMetadata {
 
   /// В документе присутствует поток XMP (`/Metadata` каталога).
   final bool hasXmp;
+
+  /// Маркер `pdfaid:part` из XMP (1, 2 или 3), если присутствует.
+  final int? pdfaPart;
+
+  /// Маркер `pdfaid:conformance` из XMP (`a`, `b`, `u`), если присутствует.
+  final String? pdfaConformance;
+
+  /// В XMP присутствуют оба маркера PDF/A.
+  bool get hasPdfaMarker => pdfaPart != null && pdfaConformance != null;
 
   /// Ключевые слова, разобранные по разделителям `,`, `;` и переводам строк.
   List<String> get keywordList {
@@ -467,6 +489,29 @@ class PdfFormField {
   final bool readOnly;
 }
 
+/// Результат заполнения AcroForm: файл и отчёт по запрошенным полям.
+class PdfFormFillResult {
+  const PdfFormFillResult({
+    required this.file,
+    this.filledFields = const <String>[],
+    this.unfilledFields = const <String>[],
+    this.radioFields = const <String>[],
+  });
+
+  final File file;
+
+  /// Имена полей, значения которых реально применены движком.
+  final List<String> filledFields;
+
+  /// Запрошенные поля, которые не удалось заполнить (read-only, отсутствуют
+  /// в форме, неподходящее значение radio/choice и т.п.).
+  final List<String> unfilledFields;
+
+  /// Radio-поля из [unfilledFields] (недопустимое значение или не найдено
+  /// подходящего on-state).
+  final List<String> radioFields;
+}
+
 /// Пункт оглавления (закладок) PDF.
 class PdfOutlineItem {
   const PdfOutlineItem({
@@ -677,4 +722,111 @@ abstract class PdfEngine implements ProcessingEngineAdapter {
     String? password,
     CancellationToken? cancel,
   });
+}
+
+/// Необязательные платформенные возможности PDF-движка.
+///
+/// Движки, не реализующие интерфейс, считаются поддерживающими линеаризацию
+/// и не растеризующими редакцию (расширение [PdfEngineCapabilitiesExtension]).
+abstract interface class PdfEngineCapabilities {
+  /// Растеризует ли движок области необратимой редакции (Android PDFBox):
+  /// содержимое страницы в областях заменяется растровым изображением, а не
+  /// удаляется из текстового потока. Задание помечает это метрикой
+  /// `redaction_rasterized`.
+  bool get redactionRasterizes;
+
+  /// Поддерживает ли движок линеаризацию PDF (Fast Web View). Android
+  /// PDFBox-Android её не поддерживает — задание завершается ошибкой до вызова.
+  bool get supportsLinearize;
+}
+
+/// Необязательная возможность: сообщать имена невстроенных шрифтов документа.
+abstract interface class PdfNonEmbeddedFontsReporter {
+  /// Имена шрифтов без встраивания (без префикса подмножества `ABCDEF+`).
+  Future<List<String>> nonEmbeddedFonts(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  });
+}
+
+/// Необязательная возможность: отчёт о заполнении AcroForm.
+abstract interface class PdfFormFillReporter {
+  /// Заполняет форму и возвращает отчёт о реально заполненных и незаполненных
+  /// полях.
+  Future<PdfFormFillResult> fillFormWithReport(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  });
+}
+
+/// Возможности платформы с безопасными значениями по умолчанию для движков,
+/// не реализующих [PdfEngineCapabilities].
+extension PdfEngineCapabilitiesExtension on PdfEngine {
+  bool get redactionRasterizes =>
+      this is PdfEngineCapabilities &&
+      (this as PdfEngineCapabilities).redactionRasterizes;
+
+  bool get supportsLinearize =>
+      this is! PdfEngineCapabilities ||
+      (this as PdfEngineCapabilities).supportsLinearize;
+}
+
+extension PdfEngineFontsExtension on PdfEngine {
+  Future<List<String>> nonEmbeddedFonts(
+    File source, {
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    final self = this;
+    if (self is PdfNonEmbeddedFontsReporter) {
+      return (self as PdfNonEmbeddedFontsReporter).nonEmbeddedFonts(
+        source,
+        password: password,
+        cancel: cancel,
+      );
+    }
+    return const <String>[];
+  }
+}
+
+extension PdfEngineFormReportExtension on PdfEngine {
+  /// Заполняет форму и возвращает отчёт. Движки без собственного отчёта
+  /// ([PdfFormFillReporter]) возвращают все запрошенные поля заполненными.
+  Future<PdfFormFillResult> fillFormWithReport(
+    File source,
+    File target,
+    Map<String, String> values, {
+    bool flatten = true,
+    String? password,
+    CancellationToken? cancel,
+  }) async {
+    final self = this;
+    if (self is PdfFormFillReporter) {
+      return (self as PdfFormFillReporter).fillFormWithReport(
+        source,
+        target,
+        values,
+        flatten: flatten,
+        password: password,
+        cancel: cancel,
+      );
+    }
+    final file = await self.fillForm(
+      source,
+      target,
+      values,
+      flatten: flatten,
+      password: password,
+      cancel: cancel,
+    );
+    return PdfFormFillResult(
+      file: file,
+      filledFields: List<String>.unmodifiable(values.keys),
+    );
+  }
 }

@@ -1,4 +1,18 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
+
+/// Коэффициент контрастности WCAG 2.1 между двумя цветами (от 1 до 21).
+///
+/// Используется в тестах дизайн-токенов и документации: для текста на фоне
+/// требуется не менее 4.5:1, для границ интерактивных элементов — 3:1.
+double contrastRatio(Color first, Color second) {
+  final a = first.computeLuminance();
+  final b = second.computeLuminance();
+  final lighter = a >= b ? a : b;
+  final darker = a >= b ? b : a;
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 /// Семантические токены дизайн-системы OmniForge.
 ///
@@ -6,6 +20,15 @@ import 'package:material_ui/material_ui.dart';
 /// поверхность, глубокий индиго-чернила, янтарный сигнал для акцентов и
 /// бирюза для подтверждённых состояний. Токены живут в [ThemeExtension],
 /// поэтому экраны не используют одноразовые `Color(0x...)`.
+///
+/// Контраст пар «текст на контейнере» проверяется тестом
+/// `test/core/theme_contrast_test.dart`:
+/// - `confirmed` на `confirmedContainer`: светлая тема ≥ 4.5:1 (5.27),
+///   тёмная ≥ 4.5:1 (6.82);
+/// - `warning` на `warningContainer`: светлая ≥ 4.5:1 (5.07),
+///   тёмная ≥ 4.5:1 (7.93);
+/// - `onSignalContainer` на `signalContainer`: ≥ 4.5:1 в обеих темах;
+/// - сигнал и предупреждение в тёмной теме — разные цвета и контейнеры.
 @immutable
 class OmniTokens extends ThemeExtension<OmniTokens> {
   const OmniTokens({
@@ -34,6 +57,11 @@ class OmniTokens extends ThemeExtension<OmniTokens> {
   final Color warningContainer;
   final Color canvas;
   final Color raised;
+
+  /// Тонкая декоративная линия (разделители, фоновые акценты).
+  ///
+  /// Не используется как граница полей ввода/карточек: для них применяется
+  /// `ColorScheme.outline` с контрастом ≥ 3:1.
   final Color hairline;
   final Color heroGradientStart;
   final Color heroGradientEnd;
@@ -43,9 +71,11 @@ class OmniTokens extends ThemeExtension<OmniTokens> {
     signal: Color(0xFFE39A1A),
     signalContainer: Color(0xFFFFEBC7),
     onSignalContainer: Color(0xFF3C2600),
-    confirmed: Color(0xFF0E7C86),
+    // Затемнён до 5.27:1 на confirmedContainer (было 4.19:1).
+    confirmed: Color(0xFF0B6B75),
     confirmedContainer: Color(0xFFCFF3F4),
-    warning: Color(0xFF9A5B00),
+    // 5.07:1 на warningContainer.
+    warning: Color(0xFF8F5500),
     warningContainer: Color(0xFFFFE8C2),
     canvas: Color(0xFFF3F6FC),
     raised: Color(0xFFFFFFFF),
@@ -61,8 +91,10 @@ class OmniTokens extends ThemeExtension<OmniTokens> {
     onSignalContainer: Color(0xFFFFDFA3),
     confirmed: Color(0xFF63D6DC),
     confirmedContainer: Color(0xFF0C3E43),
-    warning: Color(0xFFF3B855),
-    warningContainer: Color(0xFF4B3405),
+    // Предупреждение отделено от янтарного сигнала: тёплый оранжевый
+    // (контраст на warningContainer 7.93:1) и собственный контейнер.
+    warning: Color(0xFFFFB68A),
+    warningContainer: Color(0xFF4A2412),
     canvas: Color(0xFF0A1020),
     raised: Color(0xFF111A30),
     hairline: Color(0xFF2A3A5B),
@@ -170,16 +202,32 @@ class AppTheme {
   /// Фирменный цвет-семя (глубокий индиго).
   static const Color seed = Color(0xFF2044B8);
 
-  /// Акцентный шрифт заголовков (Montserrat из донора ImageToolbox).
+  /// Акцентный шрифт заголовков и дисплейных стилей (Montserrat).
   static const String displayFont = 'Montserrat';
+
+  /// Основной UI-шрифт (Roboto, 400/700).
   static const String bodyFont = 'Roboto';
 
-  static ThemeData light() => _build(Brightness.light);
+  /// Моноширинное семейство для кодов, токенов, путей и хешей.
+  static const String monoFont = 'monospace';
 
-  static ThemeData dark() => _build(Brightness.dark);
+  static ThemeData light({TargetPlatform? platform}) =>
+      _build(Brightness.light, platform);
 
-  static ThemeData _build(Brightness brightness) {
+  static ThemeData dark({TargetPlatform? platform}) =>
+      _build(Brightness.dark, platform);
+
+  static ThemeData _build(Brightness brightness, TargetPlatform? platform) {
     final isDark = brightness == Brightness.dark;
+    final effectivePlatform = platform ?? defaultTargetPlatform;
+    final desktop =
+        effectivePlatform == TargetPlatform.windows ||
+        effectivePlatform == TargetPlatform.macOS ||
+        effectivePlatform == TargetPlatform.linux;
+    final density = platform == null
+        ? VisualDensity.adaptivePlatformDensity
+        : (desktop ? VisualDensity.compact : VisualDensity.standard);
+    final buttonMinHeight = desktop ? 40.0 : 48.0;
     final seeded = ColorScheme.fromSeed(
       seedColor: seed,
       brightness: brightness,
@@ -202,7 +250,7 @@ class AppTheme {
       onSecondaryContainer: isDark
           ? const Color(0xFFB8F0F3)
           : const Color(0xFF053B40),
-      tertiary: isDark ? tokens.signal : const Color(0xFF9A5B00),
+      tertiary: isDark ? tokens.signal : tokens.warning,
       onTertiary: isDark ? const Color(0xFF2B1A00) : const Color(0xFFFFFFFF),
       tertiaryContainer: tokens.signalContainer,
       onTertiaryContainer: tokens.onSignalContainer,
@@ -225,6 +273,8 @@ class AppTheme {
       surfaceContainerHighest: isDark
           ? const Color(0xFF27385D)
           : const Color(0xFFD9E3F3),
+      // outline — контрастная граница контролов и карточек (≥ 3:1).
+      // outlineVariant остаётся для декоративных разделителей.
       outline: isDark ? const Color(0xFF7C8EB2) : const Color(0xFF66758F),
       outlineVariant: tokens.hairline,
       surfaceTint: isDark ? const Color(0xFFA8BBFF) : const Color(0xFF1F44C7),
@@ -234,11 +284,19 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       brightness: brightness,
-      visualDensity: VisualDensity.standard,
+      visualDensity: density,
+      materialTapTargetSize: desktop
+          ? MaterialTapTargetSize.shrinkWrap
+          : MaterialTapTargetSize.padded,
       splashFactory: InkSparkle.splashFactory,
     );
 
     final textTheme = _textTheme(base.textTheme, scheme);
+    final controlBorder = BorderSide(color: scheme.outline);
+    final buttonPadding = EdgeInsets.symmetric(
+      horizontal: desktop ? 16 : 20,
+      vertical: desktop ? 8 : 12,
+    );
     return base.copyWith(
       textTheme: textTheme,
       primaryTextTheme: _textTheme(base.primaryTextTheme, scheme),
@@ -251,7 +309,7 @@ class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusLg),
-          side: BorderSide(color: scheme.outlineVariant),
+          side: controlBorder,
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -273,26 +331,39 @@ class AppTheme {
       inputDecorationTheme: InputDecorationTheme(
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+          borderSide: controlBorder,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
-          borderSide: BorderSide(color: scheme.outlineVariant),
+          borderSide: controlBorder,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
           borderSide: BorderSide(color: scheme.primary, width: 2),
         ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+          borderSide: BorderSide(color: scheme.error),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+          borderSide: BorderSide(color: scheme.error, width: 2),
+        ),
         filled: true,
         fillColor: scheme.surfaceContainerLow,
-        contentPadding: const EdgeInsets.symmetric(
+        contentPadding: EdgeInsets.symmetric(
           horizontal: OmniSpace.md,
-          vertical: OmniSpace.md,
+          vertical: desktop ? 10 : OmniSpace.md,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(64, 48),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          minimumSize: Size(64, buttonMinHeight),
+          padding: buttonPadding,
           textStyle: textTheme.labelLarge,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
@@ -301,10 +372,13 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(64, 48),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          minimumSize: Size(64, buttonMinHeight),
+          padding: EdgeInsets.symmetric(
+            horizontal: desktop ? 14 : 18,
+            vertical: desktop ? 8 : 12,
+          ),
           textStyle: textTheme.labelLarge,
-          side: BorderSide(color: scheme.outlineVariant),
+          side: controlBorder,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
           ),
@@ -312,7 +386,7 @@ class AppTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          minimumSize: const Size(48, 48),
+          minimumSize: Size(48, buttonMinHeight),
           textStyle: textTheme.labelLarge,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
@@ -321,7 +395,7 @@ class AppTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          minimumSize: const Size(48, 48),
+          minimumSize: Size(buttonMinHeight, buttonMinHeight),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
           ),
@@ -331,7 +405,7 @@ class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
         ),
-        side: BorderSide(color: scheme.outlineVariant),
+        side: controlBorder,
         labelStyle: textTheme.labelMedium,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       ),
@@ -343,9 +417,7 @@ class AppTheme {
         contentTextStyle: textTheme.bodyMedium?.copyWith(
           color: isDark ? const Color(0xFFEAF0FF) : Colors.white,
         ),
-        actionTextColor: isDark
-            ? const Color(0xFFFFD58A)
-            : const Color(0xFFFFD58A),
+        actionTextColor: const Color(0xFFFFD58A),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
         ),
@@ -356,7 +428,7 @@ class AppTheme {
         selectedIconTheme: IconThemeData(color: scheme.onPrimaryContainer),
         selectedLabelTextStyle: textTheme.labelLarge?.copyWith(
           color: scheme.primary,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
         unselectedIconTheme: IconThemeData(color: scheme.onSurfaceVariant),
         unselectedLabelTextStyle: textTheme.labelMedium?.copyWith(
@@ -371,7 +443,7 @@ class AppTheme {
           final selected = states.contains(WidgetState.selected);
           return textTheme.labelMedium?.copyWith(
             color: selected ? scheme.primary : scheme.onSurfaceVariant,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           );
         }),
       ),
@@ -414,33 +486,61 @@ class AppTheme {
     );
   }
 
+  /// Типографика: Roboto — весь интерфейс, Montserrat — только дисплейные
+  /// стили и заголовки верхнего уровня. Начертания 500/600 запрашиваются
+  /// семантически и отображаются ближайшими файлами Roboto (400/700).
   static TextTheme _textTheme(TextTheme base, ColorScheme scheme) {
     final body = base.apply(
       fontFamily: bodyFont,
+      fontFamilyFallback: const <String>[monoFont],
       bodyColor: scheme.onSurface,
       displayColor: scheme.onSurface,
     );
-    TextStyle? display(TextStyle? style, double size, double height) =>
-        style?.copyWith(
-          fontFamily: displayFont,
-          fontSize: size,
-          fontWeight: FontWeight.w700,
-          height: height,
-          letterSpacing: -0.2,
-          color: scheme.onSurface,
-        );
+    TextStyle? display(
+      TextStyle? style,
+      double size,
+      double height, {
+      FontWeight weight = FontWeight.w700,
+    }) => style?.copyWith(
+      fontFamily: displayFont,
+      fontSize: size,
+      fontWeight: weight,
+      height: height,
+      letterSpacing: -0.2,
+      color: scheme.onSurface,
+    );
     return body.copyWith(
       displayLarge: display(body.displayLarge, 48, 1.1),
       displayMedium: display(body.displayMedium, 40, 1.14),
       displaySmall: display(body.displaySmall, 34, 1.18),
-      headlineLarge: display(body.headlineLarge, 30, 1.2),
-      headlineMedium: display(body.headlineMedium, 26, 1.22),
-      headlineSmall: display(body.headlineSmall, 22, 1.24),
-      titleLarge: display(body.titleLarge, 20, 1.28),
-      titleMedium: display(body.titleMedium, 17, 1.32),
+      headlineLarge: display(
+        body.headlineLarge,
+        30,
+        1.2,
+        weight: FontWeight.w600,
+      ),
+      headlineMedium: display(
+        body.headlineMedium,
+        26,
+        1.22,
+        weight: FontWeight.w600,
+      ),
+      headlineSmall: display(
+        body.headlineSmall,
+        22,
+        1.24,
+        weight: FontWeight.w600,
+      ),
+      titleLarge: display(body.titleLarge, 20, 1.28, weight: FontWeight.w600),
+      titleMedium: body.titleMedium?.copyWith(
+        fontFamily: bodyFont,
+        fontWeight: FontWeight.w600,
+        fontSize: 17,
+        height: 1.32,
+      ),
       titleSmall: body.titleSmall?.copyWith(
-        fontFamily: displayFont,
-        fontWeight: FontWeight.w700,
+        fontFamily: bodyFont,
+        fontWeight: FontWeight.w500,
         fontSize: 15,
         height: 1.32,
       ),
@@ -448,18 +548,21 @@ class AppTheme {
       bodyMedium: body.bodyMedium?.copyWith(fontSize: 14, height: 1.45),
       bodySmall: body.bodySmall?.copyWith(fontSize: 12.5, height: 1.4),
       labelLarge: body.labelLarge?.copyWith(
+        fontFamily: bodyFont,
         fontSize: 14,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w600,
         letterSpacing: 0.1,
       ),
       labelMedium: body.labelMedium?.copyWith(
+        fontFamily: bodyFont,
         fontSize: 12.5,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w500,
         letterSpacing: 0.1,
       ),
       labelSmall: body.labelSmall?.copyWith(
+        fontFamily: bodyFont,
         fontSize: 11.5,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w500,
         letterSpacing: 0.15,
       ),
     );

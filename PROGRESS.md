@@ -1735,3 +1735,81 @@ non-zero exit `gh release view`, из-за чего `gh release upload` шёл �
 - `PipelineCatalog` описывает списочные/объектные параметры (`sources`, `inputs`, `parts`, `plan`, `values`)
   multiline-строками — конструктор графа не поддерживает JSON-типы параметров; `passInputsList` передаёт входящие
   файлы по одному, многофайловая группировка в пайплайне остаётся ограничением.
+
+## Восьмой проход /max (2027-01-01): P0-исправления по аудиту, донорские пресеты, редизайн рабочего пространства
+
+**Что сделано**
+
+- **P0-безопасность/данные.** PII/кастомная редакция PDF — вся строка (`pdf_redaction_planner.dart`); подписи PDF
+  без окна ±8 КБ (`pdf_signature_extractor.dart`: hex любой длины, literal-строки, ObjStm, несколько подписей);
+  API-allowlist закрывает `customModel`/`customKeys` и path-параметры inline-графа `pipeline.run`, проверяет
+  `outputDir`/`variables`, троттлит `invalid_path`, ограничивает `offset` ≤ 10000, отклоняет `target_size_kb` +
+  PDF/A (`local_api_server.dart`, `api_job_form.dart`); `TempFileManager.sweepStale` защищает активные задания,
+  `api_uploads`, `updates`; fan-in многофайловых узлов пайплайна (`pipeline_executor.dart`), валидаторы минимума
+  (`pipeline_catalog.dart`), `pdf.metadata readOnly` через `allowNoOutputs`; `profile_codec.dart` валидирует графы
+  и `params_json`; `DependencyInstaller` — лимиты распаковки/zip-bomb, staging в `tempDir`, запрет `.omni-deps`/
+  скрытых путей, откат, проверка редиректов, лимиты манифеста, исправленные `readRecords`/`isPackageInstalled`;
+  `UpdateManifest`/`UpdateService` — строгий format 2, обязательные size>0/sha256, удаление temp, фактический
+  `usedMirror`.
+- **P0-движки.** Android: честная ошибка `linearize`, `compressOnce` сохраняет метаданные/вложения, radio по
+  export value с ошибкой, XMP-слияние с `pdfaid`; `NativeImageProcessor` без даунсэмплинга >4096 px (`maxLongSide=0`,
+  `targetWidth/Height`, OOM-ошибка, `ImageDecodeMath`); Windows PDF: radio заполняются, `fillFormWithReport`
+  (`fields_unfilled`), XMP-слияние и `pdfaid`, `nonEmbeddedFonts`; PDF/A-валидатор без ложных срабатываний,
+  `structuralOnly/certified:false`; печатные раскладки 200 DPI (72–600); `image_encoding.dart` — EXIF-ориентация
+  (bakeOrientation), `image_jobs` — `canEncode`/JPEG-only `updateMetadata`; `ConversionRegistry` + `format_catalog`
+  синхронизированы (RAW/XCF/SVG/PSD); `media.trim` `durationSeconds` — длительность; H.266 probe `libvvenc`;
+  `app_bootstrap` CONVERT Intent — все пути + `pdfa`; LAN Drop — без молчаливой деградации HTTPS→HTTP
+  (`LanDropTlsUnavailableException`, `providers.dart`); OCR — плотностной порог текстовых страниц +
+  `forceOcr`/`skipPagesWithText`, Searchable PDF copy/overlay/raster без растеризации цифровых страниц, JSONL,
+  TXT-по-страницам, вертикальные колонки, честные метрики таблиц.
+- **Доноры.** Скопированы все 76 пресетов FileConverter (`assets/donor/fileconverter/Settings.default.xml`) + 3
+  образца; парсер/маппер расширен (`OutputFileNameTemplate` с рендером примера, `InputPostConversionAction`,
+  `FFMPEGCustomCommand`, параметры видео/аудио/GIF/изображений) — 79 пресетов; матрица `docs/09_DONORS.md`;
+  исправлены `kDonorSources`; атрибуция перенесена в «О программе», из рабочего UI удалена.
+- **UI/UX.** Roboto как UI-шрифт (400/700), Montserrat — заголовки; контраст AA, `outline`-рамки, адаптивная
+  плотность; `OmniPageScaffold`/`WorkspaceScaffold`/`HoverSurface`/`OmniSemantics`; палитра с полной клавиатурой,
+  действиями и недавними; глобальные `Ctrl+K`/`Ctrl+1…4`; SafeArea; бейдж активных задач; дашборд-рабочий стол
+  (виртуализированная очередь 5000+, контекстные операции, предпросмотр файлов, 79 пресетов с поиском/категориями/
+  счётчиком, «Недавние результаты»/«Недавние файлы», Drift v3 `recent_files`); задачи — компактная статистика,
+  одна основная кнопка + overflow, пакетные действия, лист результата; хаб — категории по задачам, поиск `ё→е`,
+  бейджи готовности, 4 колонки; настройки master-detail + поиск + «О программе»; `EnginesSection` — активный
+  прогресс, очередь, отмена, локализованные ошибки; утилиты — единый заголовок; справочник форматов — диалог.
+- **Фичи.** UI обрезки/поворота изображений (`image.crop`/`image.rotate`), OCR-переключатели
+  (`forceOcr`/`skipPagesWithText`/`jsonl`/`txtPerFile`, сводка Searchable PDF).
+
+**Проверки (локально, 2027-01-01)**
+
+| Проверка                      | Команда/охват                                                                          | Результат                                                                                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование/анализ         | `dart format lib test`; `flutter analyze --no-pub`                                     | PASS: 415 файлов, 0 изменений; **No issues found!**                                                                                                       |
+| Core + security               | `flutter test --no-pub --no-test-assets -j 1 test/core test/security`                  | PASS: **818** тестов                                                                                                                                      |
+| Engines                       | `flutter test --no-pub --no-test-assets -j 1 test/engines`                             | PASS: **293** теста                                                                                                                                       |
+| Features                      | `flutter test --no-pub --no-test-assets -j 1 test/features`                            | PASS: **251** тест                                                                                                                                        |
+| Integration                   | `flutter test --no-pub --no-test-assets -j 1 test/integration`                         | PASS: **142** теста                                                                                                                                       |
+| Platform                      | `flutter test --no-pub --no-test-assets -j 1 test/platform`                            | PASS: **96** тестов (стресс 2 skip по умолчанию)                                                                                                          |
+| Widget                        | `flutter test --no-pub --no-test-assets -j 1 test/widget`                              | PASS: **165** тестов                                                                                                                                      |
+| Стресс (`OMNIFORGE_STRESS=1`) | `flutter test --no-pub --no-test-assets -j 1 test/stress`                              | PASS: **2/2** (10 000 файлов; PDF 1200 стр.)                                                                                                              |
+| Kotlin/Gradle                 | `gradlew :app:compileReleaseKotlin :app:testDebugUnitTest --max-workers=1 --no-daemon` | PASS: `BUILD SUCCESSFUL in 2m 58s`; 21 testsuite, 0 failures (25 PDF + 3 ImageDecodeMath и др.; повторный прогон — `BUILD SUCCESSFUL in 30s`, up-to-date) |
+| Guard                         | `node scripts/of-guard.mjs all`                                                        | PASS: 6/6 OK                                                                                                                                              |
+| Windows release               | `flutter build windows --release`                                                      | PASS: 181.4 с, `data/app.so` 21 758 936 Б, `omniforge.exe` 224 256 Б                                                                                      |
+
+**Ограничения восьмого прохода (честно)**
+
+- Перенесены не все фичи доноров (подробный список — `docs/09_DONORS.md`): не реализованы криптоподпись
+  PAdES/RFC 3161, PDF→Word/Excel/EPUB, OCR штрихкодов 19 форматов и книг, COM-миниатюры/`IExplorerCommand`,
+  30 шаблонов SnapOtter, text-studio/file-viewer OneBox, визуальный редактор ignore-областей, watermark/коллажи
+  изображений, скриншот-студия с аннотациями, документная библиотека, cron-расписания. Реализация
+  `OutputFileNameTemplate`/`postAction` в самих заданиях `convert.file` не завершена (парсер отдаёт поля, но
+  `convert_jobs`/`planOutputPath` их не применяют).
+- Android runtime/эмулятор не запускался; JVM-тесты покрывают PDFBox/XMP/radio/compress/linearize и
+  `ImageDecodeMath`, реальное декодирование `BitmapFactory` и рендер `PdfRenderer` — только smoke на устройстве
+  (`BLOCKED` локально). Android-редакция PDF остаётся растровой (200 DPI JPEG, метрика `redaction_rasterized`).
+- PDF/A — структурная проверка без сертификации ISO/veraPDF; XMP-слияние сохраняет корректный XML, при
+  повреждённом XMP Android откатывается к пересборке из Info.
+- OCR: порог «текстовой» страницы эвристический; overlay Searchable PDF проверен unit-тестами с FakePdfEngine,
+  реальный smoke на Windows/Android не запускался; таблицы — эвристика без SLANet; вертикальные колонки — только
+  для `reflow`/`single_para`.
+- API/пайплайны: `PipelineCatalog` списочные параметры — multiline-строки; `pdf.print` уже 200 DPI, векторная компоновка не
+  сделана; `pdf_signature_extractor` не проверялся на реальных подписанных PDF (только синтетические CMS-фикстуры).
+- Ручной визуальный аудит UI не выполнялся (widget-тесты, textScale 1.5/2.0, 430/1000/1200+ px; golden-тесты не
+  добавлялись). Внешние GitHub-доноры не использовались — только локальные `donors/`.

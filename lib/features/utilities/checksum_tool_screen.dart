@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/omni_components.dart';
 import 'utilities_common.dart';
 
 /// Алгоритм контрольной суммы, поддерживаемый офлайн-инструментом.
@@ -361,360 +363,313 @@ class _ChecksumToolScreenState extends State<ChecksumToolScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
-    final compare = _compareWithExpected();
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.tr('utilities.checksum.title'))),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 940;
-            final horizontal = constraints.maxWidth < 600 ? 12.0 : 20.0;
-            final header = Column(
+    return buildUtilitiesPage(
+      context: context,
+      title: l10n.tr('utilities.checksum.title'),
+      subtitle: l10n.tr('utilities.checksum.subtitle'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 940;
+          final compare = _compareWithExpected();
+          final settingsCard = _buildSettingsCard(l10n);
+          final inputCard = _buildInputCard(l10n);
+          final resultCard = _buildResultCard(l10n, compare);
+          if (wide) {
+            return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  l10n.tr('utilities.checksum.title'),
-                  style: theme.textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  l10n.tr('utilities.checksum.subtitle'),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            );
-            final settingsCard = _buildSettingsCard(l10n);
-            final inputCard = _buildInputCard(l10n);
-            final resultCard = _buildResultCard(l10n, compare);
-            final content = wide
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(
-                        child: Column(
-                          children: <Widget>[
-                            settingsCard,
-                            const SizedBox(height: 12),
-                            inputCard,
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(child: resultCard),
-                    ],
-                  )
-                : Column(
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       settingsCard,
-                      const SizedBox(height: 12),
+                      const SizedBox(height: OmniSpace.md),
                       inputCard,
-                      const SizedBox(height: 12),
-                      resultCard,
-                    ],
-                  );
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1100),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      header,
-                      const SizedBox(height: 16),
-                      content,
                     ],
                   ),
                 ),
-              ),
+                const SizedBox(width: OmniSpace.lg),
+                Expanded(child: resultCard),
+              ],
             );
-          },
-        ),
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              settingsCard,
+              const SizedBox(height: OmniSpace.md),
+              inputCard,
+              const SizedBox(height: OmniSpace.md),
+              resultCard,
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _buildSettingsCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              l10n.tr('utilities.checksum.modeLabel'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            l10n.tr('utilities.checksum.modeLabel'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              ChoiceChip(
+                key: const ValueKey<String>('checksum-mode-text'),
+                avatar: const Icon(Icons.notes_outlined, size: 18),
+                label: Text(l10n.tr('utilities.checksum.mode.text')),
+                selected: _mode == _ChecksumMode.text,
+                showCheckmark: false,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                onSelected: _busy
+                    ? null
+                    : (_) => _selectMode(_ChecksumMode.text),
+              ),
+              ChoiceChip(
+                key: const ValueKey<String>('checksum-mode-file'),
+                avatar: const Icon(Icons.insert_drive_file_outlined, size: 18),
+                label: Text(l10n.tr('utilities.checksum.mode.file')),
+                selected: _mode == _ChecksumMode.file,
+                showCheckmark: false,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                onSelected: _busy
+                    ? null
+                    : (_) => _selectMode(_ChecksumMode.file),
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.checksum.algorithmLabel'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              for (final algorithm in ChecksumAlgorithm.values)
                 ChoiceChip(
-                  key: const ValueKey<String>('checksum-mode-text'),
-                  avatar: const Icon(Icons.notes_outlined, size: 18),
-                  label: Text(l10n.tr('utilities.checksum.mode.text')),
-                  selected: _mode == _ChecksumMode.text,
+                  key: ValueKey<String>('checksum-alg-${algorithm.name}'),
+                  label: Text(l10n.tr(algorithm.labelKey)),
+                  selected: _algorithm == algorithm,
                   showCheckmark: false,
                   materialTapTargetSize: MaterialTapTargetSize.padded,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 8,
                   ),
-                  onSelected: _busy
-                      ? null
-                      : (_) => _selectMode(_ChecksumMode.text),
+                  onSelected: _busy ? null : (_) => _selectAlgorithm(algorithm),
                 ),
-                ChoiceChip(
-                  key: const ValueKey<String>('checksum-mode-file'),
-                  avatar: const Icon(
-                    Icons.insert_drive_file_outlined,
-                    size: 18,
-                  ),
-                  label: Text(l10n.tr('utilities.checksum.mode.file')),
-                  selected: _mode == _ChecksumMode.file,
-                  showCheckmark: false,
-                  materialTapTargetSize: MaterialTapTargetSize.padded,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 8,
-                  ),
-                  onSelected: _busy
-                      ? null
-                      : (_) => _selectMode(_ChecksumMode.file),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.tr('utilities.checksum.algorithmLabel'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                for (final algorithm in ChecksumAlgorithm.values)
-                  ChoiceChip(
-                    key: ValueKey<String>('checksum-alg-${algorithm.name}'),
-                    label: Text(l10n.tr(algorithm.labelKey)),
-                    selected: _algorithm == algorithm,
-                    showCheckmark: false,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 8,
-                    ),
-                    onSelected: _busy
-                        ? null
-                        : (_) => _selectAlgorithm(algorithm),
-                  ),
-              ],
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildInputCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            if (_mode == _ChecksumMode.text) ...<Widget>[
-              TextField(
-                key: const ValueKey<String>('checksum-text-field'),
-                controller: _textController,
-                enabled: !_busy,
-                maxLines: 6,
-                minLines: 3,
-                keyboardType: TextInputType.multiline,
-                decoration: InputDecoration(
-                  labelText: l10n.tr('utilities.checksum.textLabel'),
-                  hintText: l10n.tr('utilities.checksum.textHint'),
-                  border: const OutlineInputBorder(),
-                  alignLabelWithHint: true,
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (_mode == _ChecksumMode.text) ...<Widget>[
+            TextField(
+              key: const ValueKey<String>('checksum-text-field'),
+              controller: _textController,
+              enabled: !_busy,
+              maxLines: 6,
+              minLines: 3,
+              keyboardType: TextInputType.multiline,
+              decoration: InputDecoration(
+                labelText: l10n.tr('utilities.checksum.textLabel'),
+                hintText: l10n.tr('utilities.checksum.textHint'),
+                alignLabelWithHint: true,
+              ),
+              onChanged: (_) => _invalidateOutput(),
+            ),
+          ] else ...<Widget>[
+            Text(
+              l10n.tr('utilities.checksum.fileLabel'),
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: OmniSpace.sm),
+            if (_filePath == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: OmniSpace.sm),
+                child: Text(
+                  l10n.tr('utilities.checksum.noFile'),
+                  key: const ValueKey<String>('checksum-file-empty'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
-                onChanged: (_) => _invalidateOutput(),
-              ),
-            ] else ...<Widget>[
-              Text(
-                l10n.tr('utilities.checksum.fileLabel'),
-                style: theme.textTheme.labelLarge,
-              ),
-              const SizedBox(height: 8),
-              if (_filePath == null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    l10n.tr('utilities.checksum.noFile'),
-                    key: const ValueKey<String>('checksum-file-empty'),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+              )
+            else ...<Widget>[
+              SurfacePanel(
+                tone: SurfaceTone.subtle,
+                padding: const EdgeInsets.all(OmniSpace.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SelectableText(
+                      _filePath!,
+                      key: const ValueKey<String>('checksum-file-path'),
+                      style: theme.textTheme.bodySmall,
                     ),
-                  ),
-                )
-              else ...<Widget>[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      SelectableText(
-                        _filePath!,
-                        key: const ValueKey<String>('checksum-file-path'),
-                        style: theme.textTheme.bodySmall,
+                    if (_fileSize != null) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: OmniSpace.sm,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            l10n.tr('utilities.checksum.fileSizeLabel'),
+                            style: theme.textTheme.labelMedium,
+                          ),
+                          Text(
+                            formatByteSize(context, _fileSize!),
+                            key: const ValueKey<String>('checksum-file-size'),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                      if (_fileSize != null) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              l10n.tr('utilities.checksum.fileSizeLabel'),
-                              style: theme.textTheme.labelMedium,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              formatByteSize(context, _fileSize!),
-                              key: const ValueKey<String>('checksum-file-size'),
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
-              ],
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('checksum-pick-file-button'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                ),
-                onPressed: _busy ? null : _pickFile,
-                icon: const Icon(Icons.folder_open_outlined),
-                label: Text(l10n.tr('utilities.checksum.pickFile')),
               ),
             ],
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              key: const ValueKey<String>('checksum-compute-button'),
-              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: _busy ? null : _compute,
-              icon: const Icon(Icons.fingerprint),
-              label: Text(l10n.tr('utilities.checksum.compute')),
+            const SizedBox(height: OmniSpace.md),
+            UtilitiesActionButton(
+              key: const ValueKey<String>('checksum-pick-file-button'),
+              icon: Icons.folder_open_outlined,
+              label: l10n.tr('utilities.checksum.pickFile'),
+              onPressed: _busy ? null : _pickFile,
             ),
           ],
-        ),
+          const SizedBox(height: OmniSpace.lg),
+          UtilitiesActionButton(
+            key: const ValueKey<String>('checksum-compute-button'),
+            tone: UtilitiesActionTone.filled,
+            icon: Icons.fingerprint,
+            label: l10n.tr('utilities.checksum.compute'),
+            onPressed: _busy ? null : _compute,
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildResultCard(AppLocalizations l10n, bool? compare) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              l10n.tr('utilities.checksum.resultTitle'),
-              style: theme.textTheme.titleMedium,
+    final scheme = theme.colorScheme;
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            l10n.tr('utilities.checksum.resultTitle'),
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: 10),
+          if (_busy) ...<Widget>[
+            const LinearProgressIndicator(
+              key: ValueKey<String>('checksum-progress'),
             ),
-            const SizedBox(height: 10),
-            if (_busy) ...<Widget>[
-              const LinearProgressIndicator(
-                key: ValueKey<String>('checksum-progress'),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.tr('utilities.checksum.computing'),
-                style: theme.textTheme.bodySmall,
-              ),
-            ] else if (_error != null) ...<Widget>[
-              UtilitiesErrorBox(
-                key: const ValueKey<String>('checksum-error'),
-                message: _error!,
-              ),
-            ] else if (_result == null) ...<Widget>[
-              UtilitiesPlaceholder(
-                key: const ValueKey<String>('checksum-empty-hint'),
-                icon: Icons.fingerprint,
-                message: l10n.tr('utilities.checksum.emptyHint'),
-              ),
-            ] else ...<Widget>[
-              Container(
+            const SizedBox(height: OmniSpace.sm),
+            Text(
+              l10n.tr('utilities.checksum.computing'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ] else if (_error != null) ...<Widget>[
+            UtilitiesErrorBox(
+              key: const ValueKey<String>('checksum-error'),
+              message: _error!,
+            ),
+          ] else if (_result == null) ...<Widget>[
+            EmptyHint(
+              key: const ValueKey<String>('checksum-empty-hint'),
+              icon: Icons.fingerprint,
+              title: l10n.tr('utilities.checksum.emptyHint'),
+            ),
+          ] else ...<Widget>[
+            SurfacePanel(
+              tone: SurfaceTone.subtle,
+              padding: const EdgeInsets.all(OmniSpace.md),
+              child: SizedBox(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
                 child: SelectableText(
                   _result!,
                   key: const ValueKey<String>('checksum-result'),
                   style: theme.textTheme.bodyMedium?.copyWith(
-                    fontFamily: 'monospace',
+                    fontFamily: AppTheme.monoFont,
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                key: const ValueKey<String>('checksum-copy-button'),
-                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-                onPressed: _busy ? null : _copyResult,
-                icon: const Icon(Icons.copy_outlined),
-                label: Text(l10n.tr('utilities.copy')),
-              ),
-            ],
-            const SizedBox(height: 18),
-            TextField(
-              key: const ValueKey<String>('checksum-expected-field'),
-              controller: _expectedController,
-              maxLines: 2,
-              minLines: 1,
-              decoration: InputDecoration(
-                labelText: l10n.tr('utilities.checksum.expectedLabel'),
-                hintText: l10n.tr('utilities.checksum.expectedHint'),
-                helperText: l10n.tr('utilities.checksum.expectedHelper'),
-                border: const OutlineInputBorder(),
-              ),
-              onChanged: (_) {
-                if (_result != null) setState(() {});
-              },
             ),
-            if (compare != null) ...<Widget>[
-              const SizedBox(height: 10),
-              Container(
+            const SizedBox(height: OmniSpace.md),
+            UtilitiesActionButton(
+              key: const ValueKey<String>('checksum-copy-button'),
+              tone: UtilitiesActionTone.filledTonal,
+              icon: Icons.copy_outlined,
+              label: l10n.tr('utilities.copy'),
+              onPressed: _busy ? null : _copyResult,
+            ),
+          ],
+          const SizedBox(height: 18),
+          TextField(
+            key: const ValueKey<String>('checksum-expected-field'),
+            controller: _expectedController,
+            maxLines: 2,
+            minLines: 1,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.checksum.expectedLabel'),
+              hintText: l10n.tr('utilities.checksum.expectedHint'),
+              helperText: l10n.tr('utilities.checksum.expectedHelper'),
+              helperMaxLines: 4,
+            ),
+            onChanged: (_) {
+              if (_result != null) setState(() {});
+            },
+          ),
+          if (compare != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Semantics(
+              container: true,
+              liveRegion: true,
+              child: Container(
                 key: ValueKey<String>(
                   compare
                       ? 'checksum-compare-match'
                       : 'checksum-compare-mismatch',
                 ),
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(OmniSpace.md),
                 decoration: BoxDecoration(
                   color: compare
-                      ? theme.colorScheme.primaryContainer
-                      : theme.colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
+                      ? scheme.primaryContainer
+                      : scheme.errorContainer,
+                  borderRadius: BorderRadius.circular(OmniSpace.radiusMd),
+                  border: Border.all(
+                    color: compare ? scheme.primary : scheme.error,
+                  ),
                 ),
                 child: Row(
                   children: <Widget>[
@@ -724,8 +679,8 @@ class _ChecksumToolScreenState extends State<ChecksumToolScreen> {
                           : Icons.cancel_outlined,
                       size: 20,
                       color: compare
-                          ? theme.colorScheme.onPrimaryContainer
-                          : theme.colorScheme.onErrorContainer,
+                          ? scheme.onPrimaryContainer
+                          : scheme.onErrorContainer,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -737,17 +692,17 @@ class _ChecksumToolScreenState extends State<ChecksumToolScreen> {
                         ),
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: compare
-                              ? theme.colorScheme.onPrimaryContainer
-                              : theme.colorScheme.onErrorContainer,
+                              ? scheme.onPrimaryContainer
+                              : scheme.onErrorContainer,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

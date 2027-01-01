@@ -113,6 +113,8 @@ void main() {
                   'empty': ' ',
                 },
                 'hasXmp': true,
+                'pdfaPart': 2,
+                'pdfaConformance': 'B',
               };
             case 'merge':
             case 'extractPages':
@@ -464,6 +466,64 @@ void main() {
     );
   });
 
+  test('платформенные ограничения Android: редакция и линеаризация', () async {
+    expect(engine.redactionRasterizes, isTrue);
+    expect(engine.supportsLinearize, isFalse);
+    final pdf = File('${sandbox.path}/doc.pdf')
+      ..writeAsBytesSync(utf8.encode('%PDF-1.7'));
+    final target = File('${sandbox.path}/linearized.pdf');
+    await expectLater(
+      engine.linearize(pdf, target),
+      throwsA(
+        isA<EngineException>().having(
+          (error) => error.message,
+          'message',
+          contains('не поддерживается на Android'),
+        ),
+      ),
+    );
+    expect(calls.where((call) => call.method == 'linearize'), isEmpty);
+    expect(target.existsSync(), isFalse);
+  });
+
+  test(
+    'fillFormWithReport читает отчёт о незаполненных полях из канала',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'cancel') return null;
+            if (call.method == 'fillForm') {
+              final args = (call.arguments as Map).cast<String, Object?>();
+              final target = File(args['target']! as String);
+              await target.writeAsBytes(utf8.encode('%PDF-1.7 filled'));
+              return <String, Object?>{
+                'filledFields': <String>['full_name'],
+                'unfilledFields': <String>['reference'],
+                'radioFields': <String>['color_pick'],
+              };
+            }
+            throw MissingPluginException('Нет метода ${call.method}');
+          });
+      final source = File('${sandbox.path}/form.pdf')
+        ..writeAsBytesSync(utf8.encode('%PDF-1.7'));
+      final target = File('${sandbox.path}/filled_report.pdf');
+      final report = await engine.fillFormWithReport(
+        source,
+        target,
+        const <String, String>{
+          'full_name': 'Иван',
+          'reference': 'HACK',
+          'color_pick': 'Purple',
+        },
+      );
+      expect(report.filledFields, <String>['full_name']);
+      expect(report.unfilledFields, <String>['reference']);
+      expect(report.radioFields, <String>['color_pick']);
+      expect(await target.exists(), isTrue);
+    },
+  );
+
   test('AcroForm fillForm и convertToPdfA передают аргументы', () async {
     final source = File('${sandbox.path}/form.pdf')
       ..writeAsBytesSync(utf8.encode('%PDF-1.7'));
@@ -521,6 +581,9 @@ void main() {
       expect(metadata.creationDate, 'D:20260101000000Z');
       expect(metadata.subject, isNull);
       expect(metadata.hasXmp, isTrue);
+      expect(metadata.pdfaPart, 2);
+      expect(metadata.pdfaConformance, 'b');
+      expect(metadata.hasPdfaMarker, isTrue);
       final readArgs =
           calls.lastWhere((c) => c.method == 'readMetadata').arguments as Map;
       expect(readArgs['path'], source.path);

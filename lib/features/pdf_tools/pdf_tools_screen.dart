@@ -377,7 +377,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
   String _printLayout = 'nUp';
   int _printPerSheet = 4;
   bool _printLandscape = false;
-  final TextEditingController _printDpi = TextEditingController(text: '96');
+  final TextEditingController _printDpi = TextEditingController(text: '200');
 
   // QR.
   String _qrSubmode = 'split';
@@ -1797,7 +1797,7 @@ class _PdfToolsScreenState extends ConsumerState<PdfToolsScreen> {
   Future<void> _actionPrint() async {
     final files = _requireFiles(1);
     final source = files.first;
-    final dpi = _readInt(_printDpi, 'pdf.diff.dpi', min: 36, max: 200);
+    final dpi = _readInt(_printDpi, 'pdf.diff.dpi', min: 72, max: 600);
     final layout = _printLayout == 'nUp'
         ? 'nUp'
         : _printLayout == 'booklet'

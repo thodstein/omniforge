@@ -126,7 +126,14 @@ void _validateQuality(int? quality) {
 Future<JobOutcome> _convert(JobRunContext context, ImageEngine engine) async {
   final source = await _requireSource(context);
   final bytesIn = await source.length();
-  final format = normalizeImageFormat(context.stringOption('format') ?? 'png');
+  final rawFormat = context.stringOption('format') ?? 'png';
+  final format = normalizeImageFormat(rawFormat);
+  if (!engine.canEncode(format)) {
+    throw EngineException(
+      'Формат «$rawFormat» не поддерживается движком изображений. '
+      'Доступны: ${engine.outputFormats.join(', ')}.',
+    );
+  }
   final width = context.intOption('width');
   final height = context.intOption('height');
   final quality = context.intOption('quality');
@@ -311,6 +318,15 @@ Future<JobOutcome> _updateMetadata(
 ) async {
   final source = await _requireSource(context);
   final bytesIn = await source.length();
+  final metadataExt = normalizeImageFormat(
+    _sourceExtension(source, fallback: '.jpg'),
+  );
+  if (metadataExt != 'jpg') {
+    throw EngineException(
+      'Редактирование EXIF поддерживается только для JPEG-файлов '
+      '(получен «${p.basename(source.path)}»).',
+    );
+  }
   String? rawText(String key) {
     if (!context.input.containsKey(key)) return null;
     final value = context.input[key];

@@ -190,7 +190,7 @@ void main() {
   testWidgets(
     'OCR-студия: пустое состояние, режимы, неактивная кнопка и Windows-захват',
     (tester) async {
-      _setSurface(tester, const Size(480, 2300));
+      _setSurface(tester, const Size(480, 3000));
       final h = (await tester.runAsync(_OcrHarness.create))!;
       await tester.pumpWidget(h.app(const OcrToolsScreen()));
       await _pumpAsync(tester);

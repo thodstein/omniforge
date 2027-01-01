@@ -294,6 +294,19 @@ void main() {
       expect(find.text('Статистика'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
+      // Свёрнутый вид: 4 KPI (обработано, с ошибкой, экономия, активные).
+      expect(
+        find.byKey(const ValueKey<String>('jobs-stat-total')),
+        findsNothing,
+      );
+      expect(_tileValue(tester, 'done'), '2');
+      expect(_tileValue(tester, 'failed'), '1');
+      expect(_tileValue(tester, 'active'), '2');
+      expect(_tileValue(tester, 'savings'), '60.0%');
+
+      // Разворот показывает полную таблицу из 12 показателей.
+      await tester.tap(find.byKey(const ValueKey<String>('jobs-stats-toggle')));
+      await tester.pump();
       expect(_tileValue(tester, 'done'), '2');
       expect(_tileValue(tester, 'total'), '7');
       expect(_tileValue(tester, 'failed'), '1');
@@ -339,6 +352,15 @@ void main() {
       expect(_tileValue(tester, 'out'), '5.0 КБ');
       expect(_tileValue(tester, 'avgDuration'), '3.0 с');
       expect(_tileValue(tester, 'success'), '37.5%');
+
+      // Повторное нажатие сворачивает карточку обратно к 4 KPI.
+      await tester.tap(find.byKey(const ValueKey<String>('jobs-stats-toggle')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('jobs-stat-total')),
+        findsNothing,
+      );
+      expect(_tileValue(tester, 'done'), '3');
     },
   );
 
@@ -352,10 +374,20 @@ void main() {
       });
 
       await tester.pumpWidget(h.app(const JobsScreen()));
-      await _waitForText(tester, 'Статистика появится после первых заданий.');
-      expect(find.text('Статистика'), findsOneWidget);
+      await _waitForText(tester, 'Задач пока нет');
+      // При нулевом числе заданий статистика скрыта целиком.
+      await _waitFor(
+        tester,
+        () => find.text('Статистика').evaluate().isEmpty,
+        reason: 'Статистика должна скрываться при нуле заданий',
+      );
+      expect(find.text('Статистика'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('jobs-stat-total')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('jobs-stats-toggle')),
         findsNothing,
       );
       expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -380,17 +412,23 @@ void main() {
       await _waitFor(
         tester,
         () => find
-            .byKey(const ValueKey<String>('jobs-stat-total'))
+            .byKey(const ValueKey<String>('jobs-stat-done'))
             .evaluate()
             .isNotEmpty,
         reason: 'Статистика не появилась после постановки задания в очередь',
       );
       await _waitFor(
         tester,
-        () =>
-            _tileValue(tester, 'done') == '1' &&
-            _tileValue(tester, 'total') == '1',
+        () => _tileValue(tester, 'done') == '1',
         reason: 'Статистика не обновилась после выполнения задания',
+      );
+      // Разворачиваем полную таблицу и проверяем все показатели.
+      await tester.tap(find.byKey(const ValueKey<String>('jobs-stats-toggle')));
+      await tester.pump();
+      await _waitFor(
+        tester,
+        () => _tileValue(tester, 'total') == '1',
+        reason: 'Полная статистика не показывает итог',
       );
       expect(_tileValue(tester, 'in'), '1000 Б');
       expect(_tileValue(tester, 'out'), '500 Б');

@@ -6503,6 +6503,400 @@ class OcrEntitiesCompanion extends UpdateCompanion<OcrEntityRow> {
   }
 }
 
+class $RecentFileEntriesTable extends RecentFileEntries
+    with TableInfo<$RecentFileEntriesTable, RecentFile> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $RecentFileEntriesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _pathMeta = const VerificationMeta('path');
+  @override
+  late final GeneratedColumn<String> path = GeneratedColumn<String>(
+    'path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'),
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sizeBytesMeta = const VerificationMeta(
+    'sizeBytes',
+  );
+  @override
+  late final GeneratedColumn<int> sizeBytes = GeneratedColumn<int>(
+    'size_bytes',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<String> kind = GeneratedColumn<String>(
+    'kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _addedAtMeta = const VerificationMeta(
+    'addedAt',
+  );
+  @override
+  late final GeneratedColumn<int> addedAt = GeneratedColumn<int>(
+    'added_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    path,
+    name,
+    sizeBytes,
+    kind,
+    addedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'recent_files';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<RecentFile> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('path')) {
+      context.handle(
+        _pathMeta,
+        path.isAcceptableOrUnknown(data['path']!, _pathMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pathMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('size_bytes')) {
+      context.handle(
+        _sizeBytesMeta,
+        sizeBytes.isAcceptableOrUnknown(data['size_bytes']!, _sizeBytesMeta),
+      );
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_kindMeta);
+    }
+    if (data.containsKey('added_at')) {
+      context.handle(
+        _addedAtMeta,
+        addedAt.isAcceptableOrUnknown(data['added_at']!, _addedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_addedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  RecentFile map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return RecentFile(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      path: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}path'],
+      )!,
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      sizeBytes: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}size_bytes'],
+      )!,
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}kind'],
+      )!,
+      addedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}added_at'],
+      )!,
+    );
+  }
+
+  @override
+  $RecentFileEntriesTable createAlias(String alias) {
+    return $RecentFileEntriesTable(attachedDatabase, alias);
+  }
+}
+
+class RecentFile extends DataClass implements Insertable<RecentFile> {
+  final int id;
+  final String path;
+  final String name;
+  final int sizeBytes;
+
+  /// Ключ вида файла (`dashboard.kind.pdf`, `dashboard.kind.image`, ...).
+  final String kind;
+  final int addedAt;
+  const RecentFile({
+    required this.id,
+    required this.path,
+    required this.name,
+    required this.sizeBytes,
+    required this.kind,
+    required this.addedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['path'] = Variable<String>(path);
+    map['name'] = Variable<String>(name);
+    map['size_bytes'] = Variable<int>(sizeBytes);
+    map['kind'] = Variable<String>(kind);
+    map['added_at'] = Variable<int>(addedAt);
+    return map;
+  }
+
+  RecentFileEntriesCompanion toCompanion(bool nullToAbsent) {
+    return RecentFileEntriesCompanion(
+      id: Value(id),
+      path: Value(path),
+      name: Value(name),
+      sizeBytes: Value(sizeBytes),
+      kind: Value(kind),
+      addedAt: Value(addedAt),
+    );
+  }
+
+  factory RecentFile.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return RecentFile(
+      id: serializer.fromJson<int>(json['id']),
+      path: serializer.fromJson<String>(json['path']),
+      name: serializer.fromJson<String>(json['name']),
+      sizeBytes: serializer.fromJson<int>(json['sizeBytes']),
+      kind: serializer.fromJson<String>(json['kind']),
+      addedAt: serializer.fromJson<int>(json['addedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'path': serializer.toJson<String>(path),
+      'name': serializer.toJson<String>(name),
+      'sizeBytes': serializer.toJson<int>(sizeBytes),
+      'kind': serializer.toJson<String>(kind),
+      'addedAt': serializer.toJson<int>(addedAt),
+    };
+  }
+
+  RecentFile copyWith({
+    int? id,
+    String? path,
+    String? name,
+    int? sizeBytes,
+    String? kind,
+    int? addedAt,
+  }) => RecentFile(
+    id: id ?? this.id,
+    path: path ?? this.path,
+    name: name ?? this.name,
+    sizeBytes: sizeBytes ?? this.sizeBytes,
+    kind: kind ?? this.kind,
+    addedAt: addedAt ?? this.addedAt,
+  );
+  RecentFile copyWithCompanion(RecentFileEntriesCompanion data) {
+    return RecentFile(
+      id: data.id.present ? data.id.value : this.id,
+      path: data.path.present ? data.path.value : this.path,
+      name: data.name.present ? data.name.value : this.name,
+      sizeBytes: data.sizeBytes.present ? data.sizeBytes.value : this.sizeBytes,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      addedAt: data.addedAt.present ? data.addedAt.value : this.addedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RecentFile(')
+          ..write('id: $id, ')
+          ..write('path: $path, ')
+          ..write('name: $name, ')
+          ..write('sizeBytes: $sizeBytes, ')
+          ..write('kind: $kind, ')
+          ..write('addedAt: $addedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, path, name, sizeBytes, kind, addedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RecentFile &&
+          other.id == this.id &&
+          other.path == this.path &&
+          other.name == this.name &&
+          other.sizeBytes == this.sizeBytes &&
+          other.kind == this.kind &&
+          other.addedAt == this.addedAt);
+}
+
+class RecentFileEntriesCompanion extends UpdateCompanion<RecentFile> {
+  final Value<int> id;
+  final Value<String> path;
+  final Value<String> name;
+  final Value<int> sizeBytes;
+  final Value<String> kind;
+  final Value<int> addedAt;
+  const RecentFileEntriesCompanion({
+    this.id = const Value.absent(),
+    this.path = const Value.absent(),
+    this.name = const Value.absent(),
+    this.sizeBytes = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.addedAt = const Value.absent(),
+  });
+  RecentFileEntriesCompanion.insert({
+    this.id = const Value.absent(),
+    required String path,
+    required String name,
+    this.sizeBytes = const Value.absent(),
+    required String kind,
+    required int addedAt,
+  }) : path = Value(path),
+       name = Value(name),
+       kind = Value(kind),
+       addedAt = Value(addedAt);
+  static Insertable<RecentFile> custom({
+    Expression<int>? id,
+    Expression<String>? path,
+    Expression<String>? name,
+    Expression<int>? sizeBytes,
+    Expression<String>? kind,
+    Expression<int>? addedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (path != null) 'path': path,
+      if (name != null) 'name': name,
+      if (sizeBytes != null) 'size_bytes': sizeBytes,
+      if (kind != null) 'kind': kind,
+      if (addedAt != null) 'added_at': addedAt,
+    });
+  }
+
+  RecentFileEntriesCompanion copyWith({
+    Value<int>? id,
+    Value<String>? path,
+    Value<String>? name,
+    Value<int>? sizeBytes,
+    Value<String>? kind,
+    Value<int>? addedAt,
+  }) {
+    return RecentFileEntriesCompanion(
+      id: id ?? this.id,
+      path: path ?? this.path,
+      name: name ?? this.name,
+      sizeBytes: sizeBytes ?? this.sizeBytes,
+      kind: kind ?? this.kind,
+      addedAt: addedAt ?? this.addedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (path.present) {
+      map['path'] = Variable<String>(path.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (sizeBytes.present) {
+      map['size_bytes'] = Variable<int>(sizeBytes.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<String>(kind.value);
+    }
+    if (addedAt.present) {
+      map['added_at'] = Variable<int>(addedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RecentFileEntriesCompanion(')
+          ..write('id: $id, ')
+          ..write('path: $path, ')
+          ..write('name: $name, ')
+          ..write('sizeBytes: $sizeBytes, ')
+          ..write('kind: $kind, ')
+          ..write('addedAt: $addedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -6522,6 +6916,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $OcrPagesTable ocrPages = $OcrPagesTable(this);
   late final $OcrBlocksTable ocrBlocks = $OcrBlocksTable(this);
   late final $OcrEntitiesTable ocrEntities = $OcrEntitiesTable(this);
+  late final $RecentFileEntriesTable recentFileEntries =
+      $RecentFileEntriesTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6540,6 +6936,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     ocrPages,
     ocrBlocks,
     ocrEntities,
+    recentFileEntries,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -11214,6 +11611,233 @@ typedef $$OcrEntitiesTableProcessedTableManager =
       OcrEntityRow,
       PrefetchHooks Function({bool docId})
     >;
+typedef $$RecentFileEntriesTableCreateCompanionBuilder =
+    RecentFileEntriesCompanion Function({
+      Value<int> id,
+      required String path,
+      required String name,
+      Value<int> sizeBytes,
+      required String kind,
+      required int addedAt,
+    });
+typedef $$RecentFileEntriesTableUpdateCompanionBuilder =
+    RecentFileEntriesCompanion Function({
+      Value<int> id,
+      Value<String> path,
+      Value<String> name,
+      Value<int> sizeBytes,
+      Value<String> kind,
+      Value<int> addedAt,
+    });
+
+class $$RecentFileEntriesTableFilterComposer
+    extends Composer<_$AppDatabase, $RecentFileEntriesTable> {
+  $$RecentFileEntriesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get sizeBytes => $composableBuilder(
+    column: $table.sizeBytes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get addedAt => $composableBuilder(
+    column: $table.addedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$RecentFileEntriesTableOrderingComposer
+    extends Composer<_$AppDatabase, $RecentFileEntriesTable> {
+  $$RecentFileEntriesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get sizeBytes => $composableBuilder(
+    column: $table.sizeBytes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get addedAt => $composableBuilder(
+    column: $table.addedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$RecentFileEntriesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $RecentFileEntriesTable> {
+  $$RecentFileEntriesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get path =>
+      $composableBuilder(column: $table.path, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<int> get sizeBytes =>
+      $composableBuilder(column: $table.sizeBytes, builder: (column) => column);
+
+  GeneratedColumn<String> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<int> get addedAt =>
+      $composableBuilder(column: $table.addedAt, builder: (column) => column);
+}
+
+class $$RecentFileEntriesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $RecentFileEntriesTable,
+          RecentFile,
+          $$RecentFileEntriesTableFilterComposer,
+          $$RecentFileEntriesTableOrderingComposer,
+          $$RecentFileEntriesTableAnnotationComposer,
+          $$RecentFileEntriesTableCreateCompanionBuilder,
+          $$RecentFileEntriesTableUpdateCompanionBuilder,
+          (
+            RecentFile,
+            BaseReferences<_$AppDatabase, $RecentFileEntriesTable, RecentFile>,
+          ),
+          RecentFile,
+          PrefetchHooks Function()
+        > {
+  $$RecentFileEntriesTableTableManager(
+    _$AppDatabase db,
+    $RecentFileEntriesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$RecentFileEntriesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$RecentFileEntriesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$RecentFileEntriesTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> path = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<int> sizeBytes = const Value.absent(),
+                Value<String> kind = const Value.absent(),
+                Value<int> addedAt = const Value.absent(),
+              }) => RecentFileEntriesCompanion(
+                id: id,
+                path: path,
+                name: name,
+                sizeBytes: sizeBytes,
+                kind: kind,
+                addedAt: addedAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String path,
+                required String name,
+                Value<int> sizeBytes = const Value.absent(),
+                required String kind,
+                required int addedAt,
+              }) => RecentFileEntriesCompanion.insert(
+                id: id,
+                path: path,
+                name: name,
+                sizeBytes: sizeBytes,
+                kind: kind,
+                addedAt: addedAt,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$RecentFileEntriesTable, RecentFile>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $RecentFileEntriesTable,
+                    RecentFile
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$RecentFileEntriesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $RecentFileEntriesTable,
+      RecentFile,
+      $$RecentFileEntriesTableFilterComposer,
+      $$RecentFileEntriesTableOrderingComposer,
+      $$RecentFileEntriesTableAnnotationComposer,
+      $$RecentFileEntriesTableCreateCompanionBuilder,
+      $$RecentFileEntriesTableUpdateCompanionBuilder,
+      (
+        RecentFile,
+        BaseReferences<_$AppDatabase, $RecentFileEntriesTable, RecentFile>,
+      ),
+      RecentFile,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -11243,4 +11867,6 @@ class $AppDatabaseManager {
       $$OcrBlocksTableTableManager(_db, _db.ocrBlocks);
   $$OcrEntitiesTableTableManager get ocrEntities =>
       $$OcrEntitiesTableTableManager(_db, _db.ocrEntities);
+  $$RecentFileEntriesTableTableManager get recentFileEntries =>
+      $$RecentFileEntriesTableTableManager(_db, _db.recentFileEntries);
 }

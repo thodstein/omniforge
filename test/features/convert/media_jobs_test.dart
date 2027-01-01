@@ -177,9 +177,19 @@ void main() {
       });
       final durationCall = lastMediaCall('trim');
       expect(durationCall['startMs'], 2000);
-      expect(durationCall['endMs'], 7000);
+      expect(durationCall['endMs'], 9000);
       expect(durationCall['streamCopy'], true);
-      expect(jobMetrics(byDuration)['end_ms'], 7000);
+      expect(jobMetrics(byDuration)['end_ms'], 9000);
+
+      final fractionalDuration = await h.runJob('media.trim', <String, Object?>{
+        'source': source.path,
+        'startSeconds': 1.5,
+        'durationSeconds': 2.25,
+      });
+      final fractionalCall = lastMediaCall('trim');
+      expect(fractionalCall['startMs'], 1500);
+      expect(fractionalCall['endMs'], 3750);
+      expect(jobMetrics(fractionalDuration)['end_ms'], 3750);
 
       final openEnded = await h.runJob('media.trim', <String, Object?>{
         'source': source.path,
@@ -217,13 +227,29 @@ void main() {
       expect(badEnd.status, JobStatus.failed);
       expect(badEnd.error ?? '', contains('позже начала'));
 
-      final badDuration = await h.runJob('media.trim', <String, Object?>{
+      final zeroDuration = await h.runJob('media.trim', <String, Object?>{
         'source': source.path,
         'startSeconds': 5,
-        'durationSeconds': 4,
+        'durationSeconds': 0,
       }, expectDone: false);
-      expect(badDuration.status, JobStatus.failed);
-      expect(badDuration.error ?? '', contains('позже начала'));
+      expect(zeroDuration.status, JobStatus.failed);
+      expect(zeroDuration.error ?? '', contains('больше нуля'));
+
+      final negativeDuration = await h.runJob('media.trim', <String, Object?>{
+        'source': source.path,
+        'startSeconds': 5,
+        'durationSeconds': -2,
+      }, expectDone: false);
+      expect(negativeDuration.status, JobStatus.failed);
+      expect(negativeDuration.error ?? '', contains('больше нуля'));
+
+      final negativeStart = await h.runJob('media.trim', <String, Object?>{
+        'source': source.path,
+        'startSeconds': -0.5,
+        'durationSeconds': 3,
+      }, expectDone: false);
+      expect(negativeStart.status, JobStatus.failed);
+      expect(negativeStart.error ?? '', contains('отрицательным'));
 
       h.media.failure = const MediaFormatException(
         'Формат не поддерживается тестом',

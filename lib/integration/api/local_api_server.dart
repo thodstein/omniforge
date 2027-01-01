@@ -194,6 +194,7 @@ class LocalApiServer {
   final Map<WebSocket, StreamSubscription<dynamic>> _wsSubscriptions =
       <WebSocket, StreamSubscription<dynamic>>{};
   final Map<String, DateTime> _lastUnauthorizedAuditAt = <String, DateTime>{};
+  final Map<String, DateTime> _lastInvalidPathAuditAt = <String, DateTime>{};
   Timer? _eventTimer;
   bool _queueListenerAttached = false;
   Map<String, ApiJobSnapshot>? _jobSnapshots;
@@ -314,6 +315,7 @@ class LocalApiServer {
     await _stopUploadMaintenance();
     _trustedUploadFiles.clear();
     _lastUnauthorizedAuditAt.clear();
+    _lastInvalidPathAuditAt.clear();
     Future<void>? serverCloseFuture;
     if (server != null) {
       try {
@@ -466,13 +468,15 @@ class LocalApiServer {
     final canonical = _canonicalizeRequestPath(request.uri);
     if (canonical == null) {
       final safePath = _safeAuditPath(request.uri.path);
-      await _recordAudit(
-        clientIp: clientIp,
-        interfaceName: clientInterface,
-        operation: '$method $safePath',
-        paths: const <String>[],
-        status: 400,
-      );
+      if (_shouldRecordInvalidPathAudit(clientIp)) {
+        await _recordAudit(
+          clientIp: clientIp,
+          interfaceName: clientInterface,
+          operation: '$method $safePath',
+          paths: const <String>[],
+          status: 400,
+        );
+      }
       await _safeWriteReply(
         request,
         _ApiReply.error(
@@ -942,11 +946,11 @@ class LocalApiServer {
     int offset = 0;
     if (offsetRaw != null && offsetRaw.trim().isNotEmpty) {
       final parsed = int.tryParse(offsetRaw.trim());
-      if (parsed == null || parsed < 0) {
+      if (parsed == null || parsed < 0 || parsed > 10000) {
         throw const ApiHttpException(
           400,
           'invalid_request',
-          'Параметр «offset» должен быть неотрицательным целым числом.',
+          'Параметр «offset» должен быть целым числом от 0 до 10000.',
         );
       }
       offset = parsed;
@@ -1416,6 +1420,15 @@ class LocalApiServer {
       auditPaths: auditPaths,
     );
     final isPdfSource = p.extension(sourcePath).toLowerCase() == '.pdf';
+    if (isPdfaTarget && body['target_size_kb'] != null) {
+      throw const ApiHttpException(
+        400,
+        'invalid_request',
+        'Параметр «target_size_kb» не поддерживается для target_format PDF/A: '
+            'сначала выполните конвертацию в PDF/A, затем сожмите файл '
+            'отдельным заданием.',
+      );
+    }
     if (isPdfaTarget) {
       final targetLevel = pdfaMatch.group(1);
       final explicitLevel = _parsePdfaLevel(body['pdfa_level'], 'pdfa_level');
@@ -1516,7 +1529,8 @@ class LocalApiServer {
       throw ApiHttpException(
         400,
         'invalid_request',
-        'Неизвестный пресет сжатия «$presetRaw» (screen, office, print).',
+        'Неизвестный пресет сжатия «$presetRaw» '
+            '(допустимо: screen, office, ebook, print, prepress).',
       );
     }
     int? targetBytes;
@@ -3099,16 +3113,38 @@ class LocalApiServer {
   /// Не более одной записи аудита о 401 на clientIp за ~5 секунд.
   static const Duration _unauthorizedAuditThrottle = Duration(seconds: 5);
 
-  bool _shouldRecordUnauthorizedAudit(String clientIp) {
+  /// Не более одной записи аудита о 400 `invalid_path` (до авторизации) на
+  /// clientIp за ~5 секунд.
+  static const Duration _invalidPathAuditThrottle = Duration(seconds: 5);
+
+  bool _shouldRecordUnauthorizedAudit(String clientIp) =>
+      _shouldRecordThrottledAudit(
+        _lastUnauthorizedAuditAt,
+        clientIp,
+        _unauthorizedAuditThrottle,
+      );
+
+  bool _shouldRecordInvalidPathAudit(String clientIp) =>
+      _shouldRecordThrottledAudit(
+        _lastInvalidPathAuditAt,
+        clientIp,
+        _invalidPathAuditThrottle,
+      );
+
+  bool _shouldRecordThrottledAudit(
+    Map<String, DateTime> lastByClient,
+    String clientIp,
+    Duration throttle,
+  ) {
     final now = _clock();
-    final last = _lastUnauthorizedAuditAt[clientIp];
+    final last = lastByClient[clientIp];
     if (last != null) {
       final age = now.difference(last);
-      if (!age.isNegative && age < _unauthorizedAuditThrottle) return false;
+      if (!age.isNegative && age < throttle) return false;
     }
-    _lastUnauthorizedAuditAt[clientIp] = now;
-    if (_lastUnauthorizedAuditAt.length > 128) {
-      _lastUnauthorizedAuditAt.removeWhere(
+    lastByClient[clientIp] = now;
+    if (lastByClient.length > 128) {
+      lastByClient.removeWhere(
         (_, timestamp) =>
             now.difference(timestamp) >= const Duration(minutes: 10) ||
             now.isBefore(timestamp),
@@ -3370,6 +3406,112 @@ class LocalApiServer {
       out[key] = normalized;
     }
 
+    Future<Object?> normalizeGraphPathValue(
+      Object? raw, {
+      required String field,
+      required String key,
+      required bool allowDirectory,
+    }) async {
+      if (raw == null) return null;
+      if (raw is String) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty) return raw;
+        if (_inlineGraphListPathKeys.contains(key)) {
+          final parts = _parseInlineGraphPathList(trimmed);
+          final normalized = <String>[];
+          for (var i = 0; i < parts.length; i++) {
+            normalized.add(
+              await existingPath(
+                parts[i],
+                '$field[$i]',
+                allowDirectory: allowDirectory,
+              ),
+            );
+          }
+          return normalized;
+        }
+        return existingPath(trimmed, field, allowDirectory: allowDirectory);
+      }
+      if (raw is List) {
+        final normalized = <String>[];
+        for (var i = 0; i < raw.length; i++) {
+          final item = raw[i];
+          if (item is! String) {
+            throw ApiHttpException(
+              400,
+              'invalid_request',
+              'Элемент «$field[$i]» должен быть строкой с путём.',
+            );
+          }
+          final trimmed = item.trim();
+          if (trimmed.isEmpty) continue;
+          normalized.add(
+            await existingPath(
+              trimmed,
+              '$field[$i]',
+              allowDirectory: allowDirectory,
+            ),
+          );
+        }
+        return normalized;
+      }
+      throw ApiHttpException(
+        400,
+        'invalid_request',
+        'Поле «$field» должно быть строкой или массивом строк с путями.',
+      );
+    }
+
+    Future<Object?> walkInlineGraph(
+      Object? value,
+      String field, {
+      String? operation,
+    }) async {
+      if (value is Map) {
+        final currentOperation = value['operation'] is String
+            ? (value['operation'] as String).trim()
+            : operation;
+        final normalized = <String, Object?>{};
+        for (final entry in value.entries) {
+          final key = '${entry.key}';
+          final childField = '$field.$key';
+          if (_isInlineGraphPathKey(key)) {
+            final rawValue = entry.value;
+            if (key == 'model' &&
+                rawValue is String &&
+                _isInlineModelAlias(rawValue)) {
+              normalized[key] = rawValue;
+              continue;
+            }
+            normalized[key] = await normalizeGraphPathValue(
+              rawValue,
+              field: childField,
+              key: key,
+              allowDirectory:
+                  key == 'inputs' && currentOperation == 'archive.create',
+            );
+          } else {
+            normalized[key] = await walkInlineGraph(
+              entry.value,
+              childField,
+              operation: currentOperation,
+            );
+          }
+        }
+        return normalized;
+      }
+      if (value is List) {
+        final normalized = <Object?>[];
+        for (var i = 0; i < value.length; i++) {
+          normalized.add(
+            await walkInlineGraph(value[i], '$field[$i]', operation: operation),
+          );
+        }
+        return normalized;
+      }
+      return value;
+    }
+
     if (out.containsKey('source') && out['source'] != null) {
       await normalizePath('source');
     }
@@ -3402,6 +3544,13 @@ class LocalApiServer {
         await normalizePath(key);
       }
     }
+    if (kind == 'ocr.recognize' ||
+        kind == 'ocr.searchablePdf' ||
+        kind == 'ocr.tables' ||
+        kind == 'ocr.requisites') {
+      await normalizePath('customModel');
+      await normalizePath('customKeys');
+    }
     for (final key in const <String>['outputDir', 'baseDir']) {
       if (!out.containsKey(key)) continue;
       final raw = out[key];
@@ -3411,6 +3560,64 @@ class LocalApiServer {
         out.remove(key);
       } else {
         out[key] = normalized;
+      }
+    }
+    if (kind == 'pipeline.run') {
+      final variables = out['variables'];
+      if (variables != null && variables is! Map) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «variables» должно быть объектом (JSON-объект).',
+        );
+      }
+      final outputDir = out['outputDir'];
+      if (outputDir is! String || outputDir.trim().isEmpty) {
+        throw const ApiHttpException(
+          400,
+          'invalid_request',
+          'Поле «outputDir» обязательно для запуска пайплайна (pipeline.run).',
+        );
+      }
+      final rawGraph = out['graph'];
+      if (rawGraph != null) {
+        Object? graphValue = rawGraph;
+        if (graphValue is String) {
+          final trimmed = graphValue.trim();
+          if (trimmed.isEmpty) {
+            throw const ApiHttpException(
+              400,
+              'invalid_request',
+              'Поле «graph» должно быть JSON-объектом графа.',
+            );
+          }
+          final Object? decoded;
+          try {
+            decoded = jsonDecode(trimmed);
+          } on FormatException catch (error) {
+            throw ApiHttpException(
+              400,
+              'invalid_request',
+              'Поле «graph» содержит некорректный JSON: ${error.message}',
+            );
+          }
+          if (decoded is! Map) {
+            throw const ApiHttpException(
+              400,
+              'invalid_request',
+              'Поле «graph» должно быть JSON-объектом графа.',
+            );
+          }
+          graphValue = decoded;
+        }
+        if (graphValue is! Map) {
+          throw const ApiHttpException(
+            400,
+            'invalid_request',
+            'Поле «graph» должно быть объектом графа.',
+          );
+        }
+        out['graph'] = await walkInlineGraph(graphValue, 'graph');
       }
     }
     return out;
@@ -3994,6 +4201,66 @@ class LocalApiServer {
       );
     }
   }
+}
+
+/// Ключи параметров узлов встроенного графа `pipeline.run`, значения которых
+/// являются путями к файлам и проверяются через allowlist `api.allowedRoots`.
+const Set<String> _inlineGraphPathKeys = <String>{
+  'source',
+  'sources',
+  'inputs',
+  'inputPaths',
+  'left',
+  'right',
+  'template',
+  'data',
+  'base',
+  'imagePath',
+  'iccPath',
+  'model',
+  'modelPath',
+  'customModel',
+  'customKeys',
+};
+
+/// Ключи путей, допускающие список (массив или многострочный текст).
+const Set<String> _inlineGraphListPathKeys = <String>{
+  'sources',
+  'inputs',
+  'inputPaths',
+};
+
+bool _isInlineGraphPathKey(String key) =>
+    _inlineGraphPathKeys.contains(key) ||
+    key.endsWith('Path') ||
+    key.endsWith('Paths');
+
+bool _isInlineModelAlias(String raw) {
+  final value = raw.trim().toLowerCase();
+  return value.isEmpty || value == 'small' || value == 'medium';
+}
+
+List<String> _parseInlineGraphPathList(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return const <String>[];
+  if (trimmed.startsWith('[')) {
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is List) {
+        return decoded
+            .map((item) => item == null ? '' : '$item'.trim())
+            .where((item) => item.isNotEmpty)
+            .toList(growable: false);
+      }
+    } on FormatException {
+      // Не JSON-массив — разбираем как многострочный список путей.
+    }
+  }
+  return trimmed
+      .split(RegExp(r'\r?\n'))
+      .map((item) => item.trim())
+      .where((item) => item.isNotEmpty)
+      .toList(growable: false);
 }
 
 /// Зарегистрированные обработчики заданий, разрешённые для универсального

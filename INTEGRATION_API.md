@@ -40,7 +40,7 @@ OmniForge проектируется не только как самостоят
 | :---- | :---- | :---- | :---- |
 | `POST` | `/api/v1/jobs/verify-signature` | Инспекция ЭП (.sig/.p7s/PDF) и проверка целостности | Путь к документу и (опционально) файлу откреплённой подписи, флаг apply\_stamp |
 | `POST` | `/api/v1/jobs/mail-merge` | Пакетная генерация PDF по шаблону и таблице данных | Путь к шаблону (docx/pdf), путь к xlsx/csv, маска имени файла |
-| `GET` | `/api/v1/search` | Полнотекстовый поиск по локальному индексу SQLite FTS5 | Query-параметры: q, category, date\_from, date\_to, limit |
+| `GET` | `/api/v1/search` | Полнотекстовый поиск по локальному индексу SQLite FTS5 | Query-параметры: q, date\_from, date\_to, limit (параметр `category` не поддерживается — 400 `unsupported_filter`) |
 | `POST` | `/api/v1/lan-drop/share` | Создание одноразовой локальной сессии Instant LAN Drop (QR) | Путь к файлу, TTL (сек), одноразовый PIN/токен |
 
 ### **Спецификация контрактов эндпоинтов**
@@ -196,7 +196,7 @@ omniforge-cli.exe ocr `
 # Пакетное исполнение именованного пайплайна
 omniforge-cli.exe pipeline `
   --preset "archive_doc_3mb" `
-  --input "C:\Scans\Batch01\*.jpg" `
+  --input "C:\Scans\Batch01\page-001.jpg" `
   --threads 4 `
   --json
 
@@ -204,15 +204,17 @@ omniforge-cli.exe pipeline `
 omniforge-cli.exe compress `
   --input "C:\Reports\Quarterly.pdf" `
   --max-size 2MB `
-  --out "C:\Reports\Quarterly_small.pdf" `
+  --out-dir "C:\Reports\Quarterly_small" `
   --json
 
-# Прямая конвертация документа в стандарт долгосрочного хранения PDF/A
+# Прямая конвертация PDF в стандарт долгосрочного хранения PDF/A
 omniforge-cli.exe convert `
-  --input "C:\Contracts\Draft.docx" `
+  --input "C:\Contracts\Draft.pdf" `
   --to pdfa `
   --pdfa-level 2b `
+  --out-dir "C:\Contracts\out" `
   --json
+# (для .docx сначала выполните convert --to pdf, затем convert --to pdfa)
 
 
 # Офлайн-транскрибация аудио/видео
@@ -227,8 +229,9 @@ omniforge-cli.exe transcribe `
 omniforge-cli.exe verify-sig `
   --input "contract.pdf" `
   --sig "contract.pdf.sig" `
-  --stamp-out "contract_stamped.pdf" `
+  --stamp-out "C:\Contracts\out\contract_stamped.pdf" `
   --json
+# имя результата — <имя>_stamp.pdf в каталоге из --stamp-out
 
 # Пакетная генерация документов по шаблону и реестру
 omniforge-cli.exe mail-merge `

@@ -673,4 +673,70 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'Утилиты: один заголовок без AppBar и отсутствие переполнений на 430/2.0',
+    (tester) async {
+      _setSurface(tester, const Size(430, 900));
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+
+      final screens = <({String title, Widget widget})>[
+        (title: 'Контрольные суммы', widget: const ChecksumToolScreen()),
+        (title: 'QR-коды', widget: const QrToolScreen()),
+        (
+          title: 'Текстовые инструменты',
+          widget: const TextToolsScreen(initialInput: 'Пример текста'),
+        ),
+      ];
+      for (final screen in screens) {
+        await tester.pumpWidget(_app(screen.widget));
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: screen.title);
+        expect(find.text(screen.title), findsOneWidget, reason: screen.title);
+        expect(find.byType(AppBar), findsNothing, reason: screen.title);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'Утилиты: на вложенном маршруте кнопка «Назад» и один заголовок',
+    (tester) async {
+      _setSurface(tester, const Size(900, 1000));
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  key: const ValueKey<String>('open-text-tools'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const TextToolsScreen(),
+                    ),
+                  ),
+                  child: const Text('Открыть'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('open-text-tools')));
+      await tester.pumpAndSettle();
+      expect(find.text('Текстовые инструменты'), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final back = find.byKey(const ValueKey<String>('utilities-back-button'));
+      expect(back, findsOneWidget);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.text('Текстовые инструменты'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('open-text-tools')),
+        findsOneWidget,
+      );
+    },
+  );
 }

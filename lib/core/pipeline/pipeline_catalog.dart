@@ -115,6 +115,7 @@ class PipelineOperationSpec {
     this.jobKind,
     this.multiOutput = false,
     this.passInputsList = false,
+    this.allowNoOutputs = false,
     this.validator,
   });
 
@@ -138,9 +139,16 @@ class PipelineOperationSpec {
   /// Операция может вернуть несколько файлов результата.
   final bool multiOutput;
 
-  /// Исполнитель дополнительно передаёт `inputs: [source]` (например,
-  /// `archive.create` принимает список путей, а не `source`).
+  /// Операция принимает список входов: исполнитель передаёт в `inputs` все
+  /// входящие файлы узла (fan-in), а не только текущий (например,
+  /// `image.stitch`, `image.contactSheet`, `spreadsheet.merge`,
+  /// `archive.create`). Явно заданный параметр `inputs` имеет приоритет.
   final bool passInputsList;
+
+  /// Операция может завершиться без файлов результата: пустой список
+  /// `outputs` не считается ошибкой (например, `pdf.metadata` в режиме
+  /// `readOnly: true` возвращает только метрики).
+  final bool allowNoOutputs;
 
   final PipelineParamsValidator? validator;
 
@@ -240,6 +248,10 @@ abstract final class PipelineCatalog {
         _ocrExtractRequisitesParam,
         _ocrIndexParam,
         _ocrDocxParam,
+        _ocrJsonlParam,
+        _ocrTxtPerFileParam,
+        _ocrForceParam,
+        _ocrSkipTextPagesParam,
         _ocrLayoutParam,
         _ocrIgnoreTopParam,
         _ocrIgnoreBottomParam,
@@ -266,6 +278,8 @@ abstract final class PipelineCatalog {
         _ocrPreprocessParam,
         _ocrExtractRequisitesParam,
         _ocrIndexParam,
+        _ocrForceParam,
+        _ocrSkipTextPagesParam,
         _ocrLayoutParam,
         _ocrIgnoreTopParam,
         _ocrIgnoreBottomParam,
@@ -288,6 +302,8 @@ abstract final class PipelineCatalog {
         _ocrTimeoutParam,
         _ocrDpiParam,
         _ocrPreprocessParam,
+        _ocrForceParam,
+        _ocrSkipTextPagesParam,
         _ocrLayoutParam,
         _ocrIgnoreTopParam,
         _ocrIgnoreBottomParam,
@@ -311,6 +327,8 @@ abstract final class PipelineCatalog {
         _ocrTimeoutParam,
         _ocrDpiParam,
         _ocrPreprocessParam,
+        _ocrForceParam,
+        _ocrSkipTextPagesParam,
         _ocrLayoutParam,
         _ocrIgnoreTopParam,
         _ocrIgnoreBottomParam,
@@ -525,23 +543,25 @@ abstract final class PipelineCatalog {
       title: 'Сравнить таблицы XLSX',
       description:
           'Сравнивает две книги XLSX (или CSV/TSV) по листам и сохраняет '
-          'отчёты в XLSX и CSV (*_diff.xlsx, *_diff.csv).',
+          'отчёты в XLSX и CSV (*_diff.xlsx, *_diff.csv). Если пути left/right '
+          'не заданы, берутся входящие файлы узла.',
       jobKind: 'spreadsheet.diff',
       multiOutput: true,
+      validator: _validateSpreadsheetDiff,
       params: <PipelineParamSpec>[
         PipelineParamSpec(
           key: 'left',
           label: 'Левый файл таблицы',
           kind: PipelineParamKind.string,
-          required: true,
-          description: 'Путь к XLSX, CSV или TSV.',
+          description:
+              'Путь к XLSX, CSV или TSV; пусто — первый входящий файл.',
         ),
         PipelineParamSpec(
           key: 'right',
           label: 'Правый файл таблицы',
           kind: PipelineParamKind.string,
-          required: true,
-          description: 'Путь к XLSX, CSV или TSV.',
+          description:
+              'Путь к XLSX, CSV или TSV; пусто — следующий входящий файл.',
         ),
       ],
     ),
@@ -554,6 +574,7 @@ abstract final class PipelineCatalog {
           'стратегии appendRows, separateSheets или replace.',
       jobKind: 'spreadsheet.merge',
       passInputsList: true,
+      validator: _validateSpreadsheetMerge,
       params: <PipelineParamSpec>[
         PipelineParamSpec(
           key: 'inputs',
@@ -561,7 +582,7 @@ abstract final class PipelineCatalog {
           kind: PipelineParamKind.multiline,
           description:
               'Пути к файлам (по одному в строке, не менее двух). '
-              'В пайплайне исполнитель передаёт входящие файлы.',
+              'Пусто — исполнитель передаёт все входящие файлы узла.',
         ),
         PipelineParamSpec(
           key: 'base',
@@ -1137,6 +1158,7 @@ abstract final class PipelineCatalog {
           'горизонтально (PNG).',
       jobKind: 'image.stitch',
       passInputsList: true,
+      validator: _validateImageStitch,
       params: <PipelineParamSpec>[
         PipelineParamSpec(
           key: 'inputs',
@@ -1144,7 +1166,7 @@ abstract final class PipelineCatalog {
           kind: PipelineParamKind.multiline,
           description:
               'Пути к изображениям (не менее двух, по одному в строке); '
-              'в пайплайне список передаётся исполнителем.',
+              'пусто — список передаётся исполнителем из входящих файлов.',
         ),
         PipelineParamSpec(
           key: 'horizontal',
@@ -1163,6 +1185,7 @@ abstract final class PipelineCatalog {
           '<base>_sheet.png).',
       jobKind: 'image.contactSheet',
       passInputsList: true,
+      validator: _validateImageContactSheet,
       params: <PipelineParamSpec>[
         PipelineParamSpec(
           key: 'inputs',
@@ -1170,7 +1193,7 @@ abstract final class PipelineCatalog {
           kind: PipelineParamKind.multiline,
           description:
               'Пути к изображениям (не менее двух, по одному в строке); '
-              'в пайплайне список передаётся исполнителем.',
+              'пусто — список передаётся исполнителем из входящих файлов.',
         ),
         PipelineParamSpec(
           key: 'columns',
@@ -1197,8 +1220,8 @@ abstract final class PipelineCatalog {
       nodeType: PipelineNodeTypes.transform,
       title: 'Сжать PDF',
       description:
-          'Сжатие по пресету (screen/office/print) или до точного целевого '
-          'размера targetBytes.',
+          'Сжатие по пресету (screen/office/ebook/print/prepress) или до '
+          'точного целевого размера targetBytes.',
       jobKind: 'pdf.compress',
       params: <PipelineParamSpec>[
         PipelineParamSpec(
@@ -1209,7 +1232,9 @@ abstract final class PipelineCatalog {
           options: <PipelineParamOption>[
             PipelineParamOption('screen', 'Экран (screen)'),
             PipelineParamOption('office', 'Офис (office)'),
+            PipelineParamOption('ebook', 'Электронная книга (ebook)'),
             PipelineParamOption('print', 'Печать (print)'),
+            PipelineParamOption('prepress', 'Допечатная подготовка (prepress)'),
           ],
         ),
         PipelineParamSpec(
@@ -1358,6 +1383,7 @@ abstract final class PipelineCatalog {
           'автор, тема, ключевые слова, создатель, даты; умеет полностью '
           'очищать метаданные и удалять вложенные файлы.',
       jobKind: 'pdf.metadata',
+      allowNoOutputs: true,
       params: <PipelineParamSpec>[
         PipelineParamSpec(
           key: 'title',
@@ -1517,7 +1543,8 @@ abstract final class PipelineCatalog {
       description:
           'Склеивает несколько PDF в один файл *_merged.pdf; офисные '
           'документы, книги, DjVu и изображения предварительно '
-          'конвертируются в PDF.',
+          'конвертируются в PDF. Если sources не заданы, берутся входящие '
+          'файлы узла.',
       jobKind: 'pdf.merge',
       validator: _validatePdfMerge,
       params: <PipelineParamSpec>[
@@ -1525,10 +1552,10 @@ abstract final class PipelineCatalog {
           key: 'sources',
           label: 'Исходные файлы',
           kind: PipelineParamKind.multiline,
-          required: true,
           description:
-              'Не менее двух путей (по одному в строке): PDF, офисные '
-              'документы, книги, DjVu или изображения.',
+              'Не менее двух путей (по одному в строке) или пусто — '
+              'используются входящие файлы узла: PDF, офисные документы, '
+              'книги, DjVu или изображения.',
         ),
       ],
     ),
@@ -1919,7 +1946,8 @@ abstract final class PipelineCatalog {
       title: 'Сравнить два PDF',
       description:
           'Сравнивает текст (отчёт *_diff_report.txt) и/или страницы визуально '
-          '(PNG различий по страницам).',
+          '(PNG различий по страницам). Если sources не заданы, берутся '
+          'входящие файлы узла.',
       jobKind: 'pdf.diff',
       multiOutput: true,
       validator: _validatePdfDiff,
@@ -1928,8 +1956,9 @@ abstract final class PipelineCatalog {
           key: 'sources',
           label: 'Два PDF-файла',
           kind: PipelineParamKind.multiline,
-          required: true,
-          description: 'Ровно два пути (по одному в строке).',
+          description:
+              'Ровно два пути (по одному в строке) или пусто — используются '
+              'входящие файлы узла.',
         ),
         PipelineParamSpec(
           key: 'mode',
@@ -1998,11 +2027,11 @@ abstract final class PipelineCatalog {
         ),
         PipelineParamSpec(
           key: 'dpi',
-          label: 'DPI рендера (36–200)',
+          label: 'DPI рендера (72–600)',
           kind: PipelineParamKind.integer,
-          defaultValue: 96,
-          min: 36,
-          max: 200,
+          defaultValue: 200,
+          min: 72,
+          max: 600,
         ),
         PipelineParamSpec(
           key: 'perSheet',
@@ -2326,7 +2355,7 @@ abstract final class PipelineCatalog {
       title: 'Обрезать медиа',
       description:
           'Вырезает фрагмент видео или аудио от startSeconds до endSeconds '
-          '(или durationSeconds); результат — *_trim.<ext>.',
+          'или длительностью durationSeconds; результат — *_trim.<ext>.',
       jobKind: 'media.trim',
       validator: _validateMediaTrim,
       params: <PipelineParamSpec>[
@@ -2346,10 +2375,10 @@ abstract final class PipelineCatalog {
         ),
         PipelineParamSpec(
           key: 'durationSeconds',
-          label: 'Конец фрагмента (альтернатива endSeconds), с',
+          label: 'Длительность фрагмента (альтернатива endSeconds), с',
           kind: PipelineParamKind.number,
           min: 0.001,
-          description: 'Используется, если endSeconds не задан.',
+          description: 'Длительность фрагмента (альтернатива endSeconds)',
         ),
         PipelineParamSpec(
           key: 'streamCopy',
@@ -2890,6 +2919,39 @@ const PipelineParamSpec _ocrDocxParam = PipelineParamSpec(
   description: 'Дополнительно сохранить распознанный текст в *_ocr.docx.',
 );
 
+const PipelineParamSpec _ocrForceParam = PipelineParamSpec(
+  key: 'forceOcr',
+  label: 'Распознавать все страницы',
+  kind: PipelineParamKind.boolean,
+  defaultValue: false,
+  description:
+      'Игнорировать текстовый слой PDF и выполнять OCR на всех страницах.',
+);
+
+const PipelineParamSpec _ocrSkipTextPagesParam = PipelineParamSpec(
+  key: 'skipPagesWithText',
+  label: 'Пропускать страницы с текстом',
+  kind: PipelineParamKind.boolean,
+  defaultValue: true,
+  description: 'Страницы с настоящим текстовым слоем не отправляются в OCR.',
+);
+
+const PipelineParamSpec _ocrJsonlParam = PipelineParamSpec(
+  key: 'jsonl',
+  label: 'Экспортировать JSONL',
+  kind: PipelineParamKind.boolean,
+  defaultValue: false,
+  description: 'Дополнительно сохранить блоки OCR в *_ocr.jsonl.',
+);
+
+const PipelineParamSpec _ocrTxtPerFileParam = PipelineParamSpec(
+  key: 'txtPerFile',
+  label: 'TXT по страницам',
+  kind: PipelineParamKind.boolean,
+  defaultValue: false,
+  description: 'Сохранить отдельный TXT для каждой страницы или изображения.',
+);
+
 const PipelineParamSpec _ocrLayoutParam = PipelineParamSpec(
   key: 'layout',
   label: 'Раскладка текста',
@@ -3219,9 +3281,10 @@ bool _hasNonEmptyText(Object? raw) {
 
 String? _validatePdfMerge(Map<String, Object?> params) {
   final sources = _parseTextLines(params['sources']);
+  if (sources.isEmpty) return null;
   if (sources.length < 2) {
     return 'Укажите не менее двух исходных файлов (sources) — по одному пути '
-        'в строке.';
+        'в строке, или оставьте поле пустым для использования входящих файлов.';
   }
   return null;
 }
@@ -3337,8 +3400,43 @@ String? _validatePdfFillForm(Map<String, Object?> params) {
 
 String? _validatePdfDiff(Map<String, Object?> params) {
   final sources = _parseTextLines(params['sources']);
+  if (sources.isEmpty) return null;
   if (sources.length != 2) {
-    return 'Для сравнения укажите ровно два PDF-файла (sources).';
+    return 'Для сравнения укажите ровно два PDF-файла (sources) или оставьте '
+        'поле пустым для использования входящих файлов.';
+  }
+  return null;
+}
+
+String? _validateExplicitInputsMinTwo(
+  Map<String, Object?> params,
+  String what,
+) {
+  final raw = params['inputs'];
+  if (raw == null) return null;
+  final items = _parseTextLines(raw);
+  if (items.isEmpty) return null;
+  if (items.length < 2) {
+    return 'Укажите не менее двух $what (inputs) или оставьте поле пустым — '
+        'файлы будут взяты из входящих.';
+  }
+  return null;
+}
+
+String? _validateImageStitch(Map<String, Object?> params) =>
+    _validateExplicitInputsMinTwo(params, 'изображений');
+
+String? _validateImageContactSheet(Map<String, Object?> params) =>
+    _validateExplicitInputsMinTwo(params, 'изображений');
+
+String? _validateSpreadsheetMerge(Map<String, Object?> params) =>
+    _validateExplicitInputsMinTwo(params, 'файлов таблиц');
+
+String? _validateSpreadsheetDiff(Map<String, Object?> params) {
+  final left = _stringOf(params['left']);
+  final right = _stringOf(params['right']);
+  if (left != null && right != null && left == right) {
+    return 'Левый и правый файлы сравнения не должны совпадать.';
   }
   return null;
 }
@@ -3445,11 +3543,13 @@ String? _validateMediaTrim(Map<String, Object?> params) {
   if (_isPresent(rawDuration)) {
     duration = _doubleOf(rawDuration);
     if (duration == null) return 'Длительность должна быть числом.';
-    if (duration < 0) return 'Длительность не может быть отрицательной.';
+    if (duration <= 0) return 'Длительность должна быть больше нуля.';
   }
-  final effectiveEnd = end ?? duration;
-  if (effectiveEnd != null && effectiveEnd <= start) {
+  if (end != null && end <= start) {
     return 'Конец обрезки должен быть позже начала.';
+  }
+  if (end != null && duration != null && start + duration > end) {
+    return 'Длительность выходит за конец фрагмента (endSeconds).';
   }
   return null;
 }

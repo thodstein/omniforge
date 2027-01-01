@@ -157,7 +157,7 @@ void main() {
           PipelinesCompanion.insert(
             id: 'p1',
             name: 'OCR в PDF',
-            graphJson: '{"nodes":[{"id":"in","type":"input","operation":"input.files"}],"edges":[]}',
+            graphJson: '{"nodes":[{"id":"in","type":"input","operation":"input.files"},{"id":"out","type":"output","operation":"output.save"}],"edges":[{"from":"in","to":"out"}]}',
             createdAt: DateTime.now().millisecondsSinceEpoch,
             updatedAt: DateTime.now().millisecondsSinceEpoch,
           ),
@@ -239,7 +239,7 @@ void main() {
           PipelinesCompanion.insert(
             id: 'p-import',
             name: 'Импортированный пайплайн',
-            graphJson: '{"nodes":[{"id":"in","type":"input","operation":"input.files"}],"edges":[]}',
+            graphJson: '{"nodes":[{"id":"in","type":"input","operation":"input.files"},{"id":"out","type":"output","operation":"output.save"}],"edges":[{"from":"in","to":"out"}]}',
             createdAt: now,
             updatedAt: now,
           ),
@@ -358,7 +358,7 @@ void main() {
               <String, Object?>{
                 'id': 'p-rollback-ui',
                 'name': 'Откат',
-                'graph_json': '{"nodes":[{"id":"in","type":"input","operation":"input.files"}],"edges":[]}',
+                'graph_json': '{"nodes":[{"id":"in","type":"input","operation":"input.files"},{"id":"out","type":"output","operation":"output.save"}],"edges":[{"from":"in","to":"out"}]}',
               },
             ],
             'watch_folders': 'oops',

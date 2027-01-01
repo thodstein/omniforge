@@ -29,6 +29,22 @@ void main() {
         () => PdfPrintLayout.sheetPixels(dpi: 10),
         throwsA(isA<ArgumentError>()),
       );
+      // Печатное качество по умолчанию — 200 DPI (72…600).
+      expect(PdfPrintLayout.defaultDpi, 200);
+      final defaultSheet = PdfPrintLayout.sheetPixels();
+      expect(defaultSheet.width, 1654);
+      expect(defaultSheet.height, 2339);
+      final high = PdfPrintLayout.sheetPixels(dpi: 600);
+      expect(high.width, 4961);
+      expect(high.height, 7016);
+      expect(
+        () => PdfPrintLayout.sheetPixels(dpi: 71),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(
+        () => PdfPrintLayout.sheetPixels(dpi: 601),
+        throwsA(isA<ArgumentError>()),
+      );
     });
 
     test('N-up 4: 5 страниц → 2 листа, пустая ячейка и цвета страниц', () {

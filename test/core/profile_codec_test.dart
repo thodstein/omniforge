@@ -8,7 +8,9 @@ import 'package:omniforge/core/storage/app_database.dart';
 import 'package:path/path.dart' as p;
 
 const String _graphJson =
-    '{"nodes":[{"id":"in","type":"input","operation":"input"}],"edges":[]}';
+    '{"nodes":[{"id":"in","type":"input","operation":"input.files"},'
+    '{"id":"out","type":"output","operation":"output.save"}],'
+    '"edges":[{"from":"in","to":"out"}]}';
 
 void main() {
   late Directory sandbox;
@@ -48,7 +50,7 @@ void main() {
       PipelinesCompanion.insert(
         id: 'p2',
         name: 'Сжатие',
-        graphJson: '{"nodes":[],"edges":[]}',
+        graphJson: _graphJson,
         createdAt: now - 4000,
         updatedAt: now - 2000,
       ),
@@ -478,7 +480,7 @@ void main() {
               <String, Object?>{
                 'id': 'p1',
                 'name': 'P1',
-                'graph_json': '{"nodes":[],"edges":[]}',
+                'graph_json': _graphJson,
               },
               <String, Object?>{
                 'id': 'bad-graph',
@@ -489,6 +491,13 @@ void main() {
                 'id': 'array-graph',
                 'name': 'Array',
                 'graph_json': '[]',
+              },
+              <String, Object?>{
+                'id': 'invalid-graph',
+                'name': 'Invalid',
+                'graph_json':
+                    '{"nodes":[{"id":"in","type":"input",'
+                    '"operation":"input.files"}],"edges":[]}',
               },
             ],
             'watch_folders': <Object?>[
@@ -522,6 +531,113 @@ void main() {
         expect(folders.single.extensionFilter, 'pdf');
         expect(folders.single.settleMs, 250);
         expect(folders.single.enabled, isFalse);
+      },
+    );
+
+    test(
+      'импорт пропускает невалидный граф пайплайна и не-объектный params_json',
+      () async {
+        final clean = AppDatabase.memory();
+        addTearDown(clean.close);
+        final result = await ProfileCodec.importProfileMap(
+          clean,
+          <String, Object?>{
+            'format': ProfileCodec.format,
+            'version': 1,
+            'pipelines': <Object?>[
+              <String, Object?>{
+                'id': 'valid',
+                'name': 'Валидный',
+                'graph_json': _graphJson,
+              },
+              <String, Object?>{
+                'id': 'no-output',
+                'name': 'Без выхода',
+                'graph_json':
+                    '{"nodes":[{"id":"in","type":"input",'
+                    '"operation":"input.files"}],"edges":[]}',
+              },
+              <String, Object?>{
+                'id': 'unknown-op',
+                'name': 'Неизвестная операция',
+                'graph_json':
+                    '{"nodes":[{"id":"in","type":"input",'
+                    '"operation":"input.files"},{"id":"t","type":"transform",'
+                    '"operation":"no.such.op"},{"id":"out","type":"output",'
+                    '"operation":"output.save"}],"edges":[{"from":"in",'
+                    '"to":"t"},{"from":"t","to":"out"}]}',
+              },
+            ],
+            'compression_profiles': <Object?>[
+              <String, Object?>{
+                'id': 'ok',
+                'name': 'OK',
+                'kind': 'pdf',
+                'params_json': '{"targetMb":5}',
+              },
+              <String, Object?>{
+                'id': 'bad-json',
+                'name': 'Bad JSON',
+                'kind': 'pdf',
+                'params_json': 'not-json',
+              },
+              <String, Object?>{
+                'id': 'bad-array',
+                'name': 'Array',
+                'kind': 'pdf',
+                'params_json': '[1,2]',
+              },
+            ],
+            'watch_folders': <Object?>[
+              <String, Object?>{
+                'id': 'w-invalid',
+                'source_dir': '/in',
+                'dest_dir': '/out',
+                'pipeline_id': 'no-output',
+              },
+            ],
+          },
+        );
+
+        expect(result.pipelinesImported, 1);
+        expect(result.compressionProfilesImported, 1);
+        expect(result.watchFoldersImported, 0);
+        expect(
+          result.warnings.any(
+            (warning) =>
+                warning.contains('no-output') &&
+                warning.contains('некорректный граф пайплайна'),
+          ),
+          isTrue,
+        );
+        expect(
+          result.warnings.any(
+            (warning) =>
+                warning.contains('unknown-op') &&
+                warning.contains('некорректный граф пайплайна'),
+          ),
+          isTrue,
+        );
+        expect(
+          result.warnings.any(
+            (warning) =>
+                warning.contains('bad-json') && warning.contains('params_json'),
+          ),
+          isTrue,
+        );
+        expect(
+          result.warnings.any(
+            (warning) =>
+                warning.contains('bad-array') &&
+                warning.contains('params_json'),
+          ),
+          isTrue,
+        );
+        final pipelines = await clean.listPipelines();
+        expect(pipelines.map((pipeline) => pipeline.id), <String>['valid']);
+        final profiles = await clean.listCompressionProfiles();
+        expect(profiles.map((profile) => profile.id), <String>['ok']);
+        expect(await clean.listWatchFolders(), isEmpty);
       },
     );
 

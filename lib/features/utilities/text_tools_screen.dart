@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/omni_components.dart';
 import 'utilities_common.dart';
 
 final RegExp _whitespaceRegExp = RegExp(r'\s+');
@@ -226,311 +228,270 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
-    final input = _inputController.text;
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.tr('utilities.textTools.title'))),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 940;
-            final horizontal = constraints.maxWidth < 600 ? 12.0 : 20.0;
-            final header = Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  l10n.tr('utilities.textTools.title'),
-                  style: theme.textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  l10n.tr('utilities.textTools.subtitle'),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            );
-            final statsCard = _buildStatsCard(l10n, input);
-            final inputCard = _buildInputCard(l10n);
-            final actionsCard = _buildActionsCard(l10n);
-            final outputCard = _buildOutputCard(l10n);
-            final leftColumn = Column(
-              children: <Widget>[
-                inputCard,
-                const SizedBox(height: 12),
-                actionsCard,
-              ],
-            );
-            final content = wide
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(child: leftColumn),
-                      const SizedBox(width: 16),
-                      Expanded(child: outputCard),
-                    ],
-                  )
-                : Column(
-                    children: <Widget>[
-                      leftColumn,
-                      const SizedBox(height: 12),
-                      outputCard,
-                    ],
-                  );
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1200),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      header,
-                      const SizedBox(height: 12),
-                      statsCard,
-                      const SizedBox(height: 12),
-                      content,
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+    return buildUtilitiesPage(
+      context: context,
+      title: l10n.tr('utilities.textTools.title'),
+      subtitle: l10n.tr('utilities.textTools.subtitle'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 940;
+          final statsCard = _buildStatsCard(l10n);
+          final inputCard = _buildInputCard(l10n);
+          final actionsCard = _buildActionsCard(l10n);
+          final outputCard = _buildOutputCard(l10n);
+          final leftColumn = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              inputCard,
+              const SizedBox(height: OmniSpace.md),
+              actionsCard,
+            ],
+          );
+          final content = wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Expanded(child: leftColumn),
+                    const SizedBox(width: OmniSpace.lg),
+                    Expanded(child: outputCard),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    leftColumn,
+                    const SizedBox(height: OmniSpace.md),
+                    outputCard,
+                  ],
+                );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              statsCard,
+              const SizedBox(height: OmniSpace.md),
+              content,
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _buildStatsCard(AppLocalizations l10n, String input) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              l10n.tr('utilities.textTools.statsTitle'),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                _StatTile(
-                  label: l10n.tr('utilities.textTools.statsChars'),
-                  value: '${_countChars(input)}',
-                  valueKey: const ValueKey<String>('texttools-stat-chars'),
+  Widget _buildStatsCard(AppLocalizations l10n) {
+    final theme = Theme.of(context);
+    final input = _inputController.text;
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            l10n.tr('utilities.textTools.statsTitle'),
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _StatTile(
+                label: l10n.tr('utilities.textTools.statsChars'),
+                value: '${_countChars(input)}',
+                valueKey: const ValueKey<String>('texttools-stat-chars'),
+              ),
+              _StatTile(
+                label: l10n.tr('utilities.textTools.statsCharsNoSpaces'),
+                value: '${_countCharsNoSpaces(input)}',
+                valueKey: const ValueKey<String>(
+                  'texttools-stat-chars-no-spaces',
                 ),
-                _StatTile(
-                  label: l10n.tr('utilities.textTools.statsCharsNoSpaces'),
-                  value: '${_countCharsNoSpaces(input)}',
-                  valueKey: const ValueKey<String>(
-                    'texttools-stat-chars-no-spaces',
-                  ),
-                ),
-                _StatTile(
-                  label: l10n.tr('utilities.textTools.statsWords'),
-                  value: '${_countWords(input)}',
-                  valueKey: const ValueKey<String>('texttools-stat-words'),
-                ),
-                _StatTile(
-                  label: l10n.tr('utilities.textTools.statsLines'),
-                  value: '${_countLines(input)}',
-                  valueKey: const ValueKey<String>('texttools-stat-lines'),
-                ),
-                _StatTile(
-                  label: l10n.tr('utilities.textTools.statsBytes'),
-                  value: '${_countUtf8Bytes(input)}',
-                  valueKey: const ValueKey<String>('texttools-stat-bytes'),
-                ),
-              ],
-            ),
-          ],
-        ),
+              ),
+              _StatTile(
+                label: l10n.tr('utilities.textTools.statsWords'),
+                value: '${_countWords(input)}',
+                valueKey: const ValueKey<String>('texttools-stat-words'),
+              ),
+              _StatTile(
+                label: l10n.tr('utilities.textTools.statsLines'),
+                value: '${_countLines(input)}',
+                valueKey: const ValueKey<String>('texttools-stat-lines'),
+              ),
+              _StatTile(
+                label: l10n.tr('utilities.textTools.statsBytes'),
+                value: '${_countUtf8Bytes(input)}',
+                valueKey: const ValueKey<String>('texttools-stat-bytes'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildInputCard(AppLocalizations l10n) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('texttools-paste'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: _pasteInput,
-                  icon: const Icon(Icons.content_paste_outlined),
-                  label: Text(l10n.tr('utilities.paste')),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('texttools-clear'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: _clearAll,
-                  icon: const Icon(Icons.clear_all_outlined),
-                  label: Text(l10n.tr('common.clear')),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('texttools-swap'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: _output.isEmpty ? null : _swap,
-                  icon: const Icon(Icons.swap_horiz_outlined),
-                  label: Text(l10n.tr('utilities.textTools.swap')),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey<String>('texttools-input'),
-              controller: _inputController,
-              maxLines: null,
-              minLines: 8,
-              keyboardType: TextInputType.multiline,
-              decoration: InputDecoration(
-                labelText: l10n.tr('utilities.textTools.inputLabel'),
-                hintText: l10n.tr('utilities.textTools.inputHint'),
-                border: const OutlineInputBorder(),
-                alignLabelWithHint: true,
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              UtilitiesActionButton(
+                key: const ValueKey<String>('texttools-paste'),
+                icon: Icons.content_paste_outlined,
+                label: l10n.tr('utilities.paste'),
+                onPressed: _pasteInput,
               ),
-              onChanged: (_) {
-                setState(() {
-                  _output = '';
-                  _error = null;
-                });
-              },
+              UtilitiesActionButton(
+                key: const ValueKey<String>('texttools-clear'),
+                icon: Icons.clear_all_outlined,
+                label: l10n.tr('common.clear'),
+                onPressed: _clearAll,
+              ),
+              UtilitiesActionButton(
+                key: const ValueKey<String>('texttools-swap'),
+                icon: Icons.swap_horiz_outlined,
+                label: l10n.tr('utilities.textTools.swap'),
+                onPressed: _output.isEmpty ? null : _swap,
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.md),
+          TextField(
+            key: const ValueKey<String>('texttools-input'),
+            controller: _inputController,
+            maxLines: null,
+            minLines: 8,
+            keyboardType: TextInputType.multiline,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.textTools.inputLabel'),
+              hintText: l10n.tr('utilities.textTools.inputHint'),
+              alignLabelWithHint: true,
             ),
-          ],
-        ),
+            onChanged: (_) {
+              setState(() {
+                _output = '';
+                _error = null;
+              });
+            },
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildActionsCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              l10n.tr('utilities.textTools.sectionCase'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                _actionButton(
-                  key: const ValueKey<String>('texttools-case-upper'),
-                  icon: Icons.text_increase,
-                  labelKey: 'utilities.textTools.caseUpper',
-                  onPressed: _upperCase,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-case-lower'),
-                  icon: Icons.text_decrease,
-                  labelKey: 'utilities.textTools.caseLower',
-                  onPressed: _lowerCase,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-case-title'),
-                  icon: Icons.title,
-                  labelKey: 'utilities.textTools.caseTitle',
-                  onPressed: _titleCaseAction,
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.tr('utilities.textTools.sectionCleanup'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                _actionButton(
-                  key: const ValueKey<String>('texttools-clean-empty-lines'),
-                  icon: Icons.format_line_spacing,
-                  labelKey: 'utilities.textTools.cleanupRemoveEmpty',
-                  onPressed: _removeEmptyLines,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-clean-trim-lines'),
-                  icon: Icons.vertical_align_center,
-                  labelKey: 'utilities.textTools.cleanupTrimLines',
-                  onPressed: _trimLines,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-clean-dedupe'),
-                  icon: Icons.filter_none_outlined,
-                  labelKey: 'utilities.textTools.cleanupDedupe',
-                  onPressed: _removeDuplicateLines,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-clean-sort'),
-                  icon: Icons.sort,
-                  labelKey: 'utilities.textTools.cleanupSort',
-                  onPressed: _sortLines,
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.tr('utilities.textTools.sectionEncoding'),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                _actionButton(
-                  key: const ValueKey<String>('texttools-base64-encode'),
-                  icon: Icons.lock_outline,
-                  labelKey: 'utilities.textTools.base64Encode',
-                  onPressed: _base64Encode,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-base64-decode'),
-                  icon: Icons.lock_open_outlined,
-                  labelKey: 'utilities.textTools.base64Decode',
-                  onPressed: _base64Decode,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-url-encode'),
-                  icon: Icons.link,
-                  labelKey: 'utilities.textTools.urlEncode',
-                  onPressed: _urlEncode,
-                ),
-                _actionButton(
-                  key: const ValueKey<String>('texttools-url-decode'),
-                  icon: Icons.link_off,
-                  labelKey: 'utilities.textTools.urlDecode',
-                  onPressed: _urlDecode,
-                ),
-              ],
-            ),
-          ],
-        ),
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            l10n.tr('utilities.textTools.sectionCase'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-case-upper'),
+                icon: Icons.text_increase,
+                labelKey: 'utilities.textTools.caseUpper',
+                onPressed: _upperCase,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-case-lower'),
+                icon: Icons.text_decrease,
+                labelKey: 'utilities.textTools.caseLower',
+                onPressed: _lowerCase,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-case-title'),
+                icon: Icons.title,
+                labelKey: 'utilities.textTools.caseTitle',
+                onPressed: _titleCaseAction,
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.textTools.sectionCleanup'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-clean-empty-lines'),
+                icon: Icons.format_line_spacing,
+                labelKey: 'utilities.textTools.cleanupRemoveEmpty',
+                onPressed: _removeEmptyLines,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-clean-trim-lines'),
+                icon: Icons.vertical_align_center,
+                labelKey: 'utilities.textTools.cleanupTrimLines',
+                onPressed: _trimLines,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-clean-dedupe'),
+                icon: Icons.filter_none_outlined,
+                labelKey: 'utilities.textTools.cleanupDedupe',
+                onPressed: _removeDuplicateLines,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-clean-sort'),
+                icon: Icons.sort,
+                labelKey: 'utilities.textTools.cleanupSort',
+                onPressed: _sortLines,
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.textTools.sectionEncoding'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-base64-encode'),
+                icon: Icons.lock_outline,
+                labelKey: 'utilities.textTools.base64Encode',
+                onPressed: _base64Encode,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-base64-decode'),
+                icon: Icons.lock_open_outlined,
+                labelKey: 'utilities.textTools.base64Decode',
+                onPressed: _base64Decode,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-url-encode'),
+                icon: Icons.link,
+                labelKey: 'utilities.textTools.urlEncode',
+                onPressed: _urlEncode,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-url-decode'),
+                icon: Icons.link_off,
+                labelKey: 'utilities.textTools.urlDecode',
+                onPressed: _urlDecode,
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -541,71 +502,65 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
     required String labelKey,
     required VoidCallback onPressed,
   }) {
-    return OutlinedButton.icon(
+    return UtilitiesActionButton(
       key: key,
-      style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+      icon: icon,
+      label: context.tr(labelKey),
       onPressed: onPressed,
-      icon: Icon(icon, size: 18),
-      label: Text(context.tr(labelKey)),
     );
   }
 
   Widget _buildOutputCard(AppLocalizations l10n) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Text(
-                  l10n.tr('utilities.textTools.outputTitle'),
-                  style: theme.textTheme.titleMedium,
-                ),
-                FilledButton.tonalIcon(
-                  key: const ValueKey<String>('texttools-copy'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: _output.isEmpty ? null : _copyOutput,
-                  icon: const Icon(Icons.copy_outlined),
-                  label: Text(l10n.tr('utilities.copy')),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (_error != null)
-              UtilitiesErrorBox(
-                key: const ValueKey<String>('texttools-error'),
-                message: _error!,
-              )
-            else if (_output.isEmpty)
-              UtilitiesPlaceholder(
-                key: const ValueKey<String>('texttools-output-empty'),
-                icon: Icons.text_snippet_outlined,
-                message: l10n.tr('utilities.textTools.outputEmpty'),
-              )
-            else
-              Container(
+    return SurfacePanel(
+      padding: const EdgeInsets.all(OmniSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: OmniSpace.md,
+            runSpacing: OmniSpace.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                l10n.tr('utilities.textTools.outputTitle'),
+                style: theme.textTheme.titleMedium,
+              ),
+              UtilitiesActionButton(
+                key: const ValueKey<String>('texttools-copy'),
+                tone: UtilitiesActionTone.filledTonal,
+                icon: Icons.copy_outlined,
+                label: l10n.tr('utilities.copy'),
+                onPressed: _output.isEmpty ? null : _copyOutput,
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.md),
+          if (_error != null)
+            UtilitiesErrorBox(
+              key: const ValueKey<String>('texttools-error'),
+              message: _error!,
+            )
+          else if (_output.isEmpty)
+            EmptyHint(
+              key: const ValueKey<String>('texttools-output-empty'),
+              icon: Icons.text_snippet_outlined,
+              title: l10n.tr('utilities.textTools.outputEmpty'),
+            )
+          else
+            SurfacePanel(
+              tone: SurfaceTone.subtle,
+              padding: const EdgeInsets.all(OmniSpace.md),
+              child: SizedBox(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(12),
-                ),
                 child: SelectableText(
                   _output,
                   key: const ValueKey<String>('texttools-output'),
                   style: theme.textTheme.bodyMedium,
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -625,25 +580,25 @@ class _StatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
+    return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 104),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            label,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+      child: SurfacePanel(
+        tone: SurfaceTone.subtle,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(value, key: valueKey, style: theme.textTheme.titleMedium),
-        ],
+            const SizedBox(height: 2),
+            Text(value, key: valueKey, style: theme.textTheme.titleMedium),
+          ],
+        ),
       ),
     );
   }

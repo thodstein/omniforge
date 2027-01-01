@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omniforge/core/content/format_catalog.dart';
 import 'package:omniforge/core/convert/conversion_registry.dart';
+import 'package:omniforge/engines/image/image_engine.dart';
 
 void main() {
   test('normalizeExtension и алиасы', () {
@@ -298,6 +300,17 @@ void main() {
       'ppm',
       'pgm',
       'pbm',
+      'svg',
+      'psd',
+      'xcf',
+      'raw',
+      'cr2',
+      'cr3',
+      'nef',
+      'arw',
+      'dng',
+      'orf',
+      'rw2',
     ];
     const targets = <String>[
       'jpg',
@@ -357,6 +370,116 @@ void main() {
       ConversionRegistry.outputExtensions,
       containsAll(<String>['avif', 'ico', 'jxl']),
     );
+  });
+
+  test(
+    'изображения: RAW/SVG/PSD/XCF читаются ImageMagick и дают image-цели',
+    () {
+      const rawAndVectorInputs = <String>[
+        'svg',
+        'psd',
+        'xcf',
+        'raw',
+        'cr2',
+        'cr3',
+        'nef',
+        'arw',
+        'dng',
+        'orf',
+        'rw2',
+      ];
+      const targets = <String>[
+        'jpg',
+        'png',
+        'webp',
+        'avif',
+        'tiff',
+        'bmp',
+        'gif',
+        'ico',
+        'jxl',
+      ];
+      for (final input in rawAndVectorInputs) {
+        expect(
+          kCommonImageExtensions,
+          contains(input),
+          reason: '$input должен поддерживаться ImageMagick как вход',
+        );
+        expect(
+          ConversionRegistry.inputExtensions,
+          contains(input),
+          reason: '$input должен быть во входных расширениях реестра',
+        );
+        for (final target in targets) {
+          final routes = ConversionRegistry.routesFor(input, target);
+          expect(routes, hasLength(1), reason: '$input→$target');
+          expect(routes.single.converterId, ConverterIds.image);
+          expect(routes.single.category, ConversionCategory.image);
+          expect(routes.single.priority, 10);
+        }
+      }
+    },
+  );
+
+  test('format_catalog: неархивные семейства покрыты ConversionRegistry', () {
+    for (final family in kFormatFamilies) {
+      // Архивы конвертируются заданиями archive.create/extract, а не
+      // конвертером convert.file, поэтому в ConversionRegistry их нет.
+      if (family.id == 'archives') continue;
+      for (final input in family.inputs) {
+        final normalized = ConversionRegistry.normalizeExtension(input);
+        expect(
+          ConversionRegistry.inputExtensions,
+          contains(normalized),
+          reason: '${family.id}: вход «$input» отсутствует в реестре',
+        );
+      }
+      for (final output in family.outputs) {
+        final normalized = ConversionRegistry.normalizeExtension(output);
+        expect(
+          ConversionRegistry.outputExtensions,
+          contains(normalized),
+          reason: '${family.id}: выход «$output» отсутствует в реестре',
+        );
+      }
+    }
+  });
+
+  test('format_catalog: изображения (кроме pdf) — цели image-конвертера', () {
+    final images = kFormatFamilies.singleWhere(
+      (family) => family.id == 'images',
+    );
+    const imageTargets = <String>{
+      'jpg',
+      'png',
+      'webp',
+      'avif',
+      'tiff',
+      'bmp',
+      'gif',
+      'ico',
+      'jxl',
+    };
+    for (final input in images.inputs) {
+      final normalized = ConversionRegistry.normalizeExtension(input);
+      expect(
+        ConversionRegistry.targetsFor(normalized),
+        containsAll(imageTargets.where((target) => target != normalized)),
+        reason: '$input → image-цели',
+      );
+    }
+    for (final output in images.outputs) {
+      final normalized = ConversionRegistry.normalizeExtension(output);
+      if (normalized == 'pdf') {
+        // PDF из растровых изображений делает чистый Dart image-pdf.
+        expect(
+          ConversionRegistry.routesFor('jpg', 'pdf').single.converterId,
+          ConverterIds.imagePdf,
+        );
+        continue;
+      }
+      expect(imageTargets, contains(normalized));
+    }
   });
 
   test('медиа: новые контейнеры и аудиоформаты FFmpeg', () {

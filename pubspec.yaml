@@ -75,11 +75,21 @@ flutter:
     - assets/icc/sRGB2014.icc
 
   fonts:
+    # Акцентная типографика (заголовки/дисплейные стили).
     - family: Montserrat
       fonts:
         - asset: assets/fonts/Montserrat-Regular.ttf
           weight: 400
         - asset: assets/fonts/Montserrat-Variable.ttf
+          weight: 700
+    # Основной UI-шрифт. В assets только 400 и 700: промежуточные
+    # w500/w600 из TextTheme отображаются ближайшим доступным начертанием
+    # (Flutter подбирает 400 для 500 и 700 для 600).
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Roboto-Bold.ttf
           weight: 700
 
 # Сборка sqlite3 3.x с шифрованием SQLCipher (используется PRAGMA key в AppDatabase).

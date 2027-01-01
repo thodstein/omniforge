@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
@@ -18,7 +17,12 @@ import '../../core/widgets/status_views.dart';
 import '../../integration/api/api_models.dart';
 import '../lan_drop/lan_drop_dialog.dart';
 import 'job_kind_labels.dart';
+import 'job_output_actions.dart';
+import 'job_result_sheet.dart';
 import 'job_stats_header.dart';
+
+export 'job_output_actions.dart'
+    show formatJobSizeChange, openJobOutputFile, revealJobOutput;
 
 /// Поток последних заданий из Drift (обновляется реактивно).
 final recentJobsProvider = StreamProvider<List<Job>>((ref) async* {
@@ -28,48 +32,15 @@ final recentJobsProvider = StreamProvider<List<Job>>((ref) async* {
 
 enum _JobsFilter { all, active, done, failed }
 
-enum _JobAction { cancel, retry, reveal, copyPaths, lanDrop }
-
-/// Открывает результат задания в системном файловом менеджере.
-///
-/// На Windows выделяет файл в Проводнике (`explorer.exe /select,`), если файл
-/// существует, иначе открывает его папку. На остальных платформах открывает
-/// родительскую папку через `url_launcher`.
-Future<void> revealJobOutput(String outputPath) async {
-  final file = File(outputPath);
-  final directory = file.parent;
-  final fileExists = await file.exists();
-  if (!await directory.exists()) {
-    throw FileSystemException('Папка результата не найдена', directory.path);
-  }
-  if (Platform.isWindows) {
-    final args = fileExists
-        ? <String>['/select,', outputPath]
-        : <String>[directory.path];
-    final result = await Process.run('explorer.exe', args);
-    if (result.exitCode != 0) {
-      AppLogger.debug(
-        'jobs',
-        'explorer.exe завершился с кодом ${result.exitCode}',
-      );
-    }
-    return;
-  }
-  final opened = await launchUrl(Uri.directory(directory.path));
-  if (!opened) {
-    throw FileSystemException('Не удалось открыть папку', directory.path);
-  }
-}
-
-/// Процент изменения размера файла: отрицательный — размер уменьшился
-/// (`−50%`), положительный — вырос (`+25%`).
-String formatJobSizeChange(int bytesIn, int bytesOut) {
-  if (bytesIn <= 0) return '0%';
-  final change = (bytesOut - bytesIn) / bytesIn * 100.0;
-  final rounded = change.round();
-  if (rounded == 0) return '0%';
-  if (rounded > 0) return '+$rounded%';
-  return '−${-rounded}%';
+enum _JobAction {
+  cancel,
+  retry,
+  reveal,
+  copyPaths,
+  copyError,
+  copyLogs,
+  lanDrop,
+  details,
 }
 
 /// Экран истории и очереди заданий.
@@ -82,13 +53,23 @@ class JobsScreen extends ConsumerStatefulWidget {
 
 class _JobsScreenState extends ConsumerState<JobsScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final Set<String> _selectedIds = <String>{};
   _JobsFilter _filter = _JobsFilter.all;
   String _query = '';
+  bool _batchBusy = false;
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _clearFinished(bool hasFinished) async {
@@ -113,21 +94,17 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final database = await ref.read(databaseProvider.future);
+    final database = ref.read(databaseProvider).asData?.value;
+    if (database == null) {
+      _showSnack(context.tr('common.dbNotReady'));
+      return;
+    }
     final removed = await database.deleteFinishedJobs();
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            context.tr(
-              'jobs.cleared',
-              params: <String, String>{'count': '$removed'},
-            ),
-          ),
-        ),
-      );
+    setState(_selectedIds.clear);
+    _showSnack(
+      context.tr('jobs.cleared', params: <String, String>{'count': '$removed'}),
+    );
   }
 
   bool _matchesFilter(Job job) {
@@ -164,11 +141,165 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
         .every(haystack.contains);
   }
 
+  bool _isActive(Job job) =>
+      job.status == JobStatus.queued ||
+      job.status == JobStatus.running ||
+      job.status == JobStatus.paused;
+
+  bool _canRetry(Job job) =>
+      job.status == JobStatus.failed ||
+      job.status == JobStatus.cancelled ||
+      job.status == JobStatus.done;
+
+  List<String> _outputsOf(Job job) => job.status == JobStatus.done
+      ? parseJobOutputJson(job.outputJson).outputs
+      : const <String>[];
+
+  void _toggleSelected(String id) {
+    setState(() {
+      if (!_selectedIds.add(id)) _selectedIds.remove(id);
+    });
+  }
+
+  void _selectAll(List<Job> jobs) {
+    setState(() {
+      _selectedIds
+        ..clear()
+        ..addAll(jobs.map((job) => job.id));
+    });
+  }
+
+  void _clearSelection() {
+    if (_selectedIds.isEmpty) return;
+    setState(_selectedIds.clear);
+  }
+
+  Map<String, Object?>? _decodeInput(Job job) {
+    try {
+      final decoded = jsonDecode(job.inputJson);
+      if (decoded is! Map) return null;
+      return decoded.map<String, Object?>(
+        (key, value) => MapEntry<String, Object?>('$key', value),
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<bool> _retryJob(Job job) async {
+    final input = _decodeInput(job);
+    if (input == null) return false;
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      await queue.enqueue(
+        JobRequest(
+          kind: job.kind,
+          input: input,
+          pipelineId: job.pipelineId,
+          priority: job.priority,
+        ),
+      );
+      return true;
+    } on Object catch (error) {
+      AppLogger.warn('jobs', 'Не удалось повторить задание ${job.id}: $error');
+      return false;
+    }
+  }
+
+  Future<void> _batchCancel(List<Job> jobs) async {
+    if (_batchBusy) return;
+    final l10n = AppLocalizations.of(context);
+    final targets = jobs.where(_isActive).toList(growable: false);
+    if (targets.isEmpty) return;
+    setState(() => _batchBusy = true);
+    var cancelled = 0;
+    try {
+      final queue = await ref.read(jobQueueProvider.future);
+      for (final job in targets) {
+        try {
+          await queue.cancel(job.id);
+          cancelled++;
+        } on Object catch (error) {
+          AppLogger.warn('jobs', 'Отмена ${job.id}: $error');
+        }
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        _showSnack(
+          l10n.tr(
+            'jobs.actionError',
+            params: <String, String>{'error': '$error'},
+          ),
+        );
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+    if (!mounted) return;
+    _showSnack(
+      l10n.tr(
+        'jobs.batch.cancelled',
+        params: <String, String>{'count': '$cancelled'},
+      ),
+    );
+  }
+
+  Future<void> _batchRetry(List<Job> jobs) async {
+    if (_batchBusy) return;
+    final l10n = AppLocalizations.of(context);
+    final targets = jobs.where(_canRetry).toList(growable: false);
+    if (targets.isEmpty) return;
+    setState(() => _batchBusy = true);
+    var requeued = 0;
+    try {
+      for (final job in targets) {
+        if (await _retryJob(job)) requeued++;
+      }
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+    if (!mounted) return;
+    _showSnack(
+      l10n.tr(
+        'jobs.batch.requeued',
+        params: <String, String>{'count': '$requeued'},
+      ),
+    );
+  }
+
+  Future<void> _batchCopyPaths(List<Job> jobs) async {
+    final l10n = AppLocalizations.of(context);
+    final paths = <String>[for (final job in jobs) ..._outputsOf(job)];
+    if (paths.isEmpty) {
+      _showSnack(l10n.tr('jobs.batch.noPaths'));
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: paths.join('\n')));
+      if (!mounted) return;
+      _showSnack(l10n.tr('jobs.pathsCopied'));
+    } on Object catch (error) {
+      if (!mounted) return;
+      _showSnack(
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context;
     final jobsAsync = ref.watch(recentJobsProvider);
     final jobs = jobsAsync.asData?.value ?? const <Job>[];
+    final knownIds = <String>{for (final job in jobs) job.id};
+    final selectedIds = _selectedIds.where(knownIds.contains).toSet();
+    final selectedJobs = jobs
+        .where((job) => selectedIds.contains(job.id))
+        .toList(growable: false);
     final hasFinished = jobs.any(
       (job) => JobStatus.finished.contains(job.status),
     );
@@ -204,7 +335,6 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
               ),
               const SizedBox(height: OmniSpace.md),
               const JobStatsHeader(),
-              const SizedBox(height: OmniSpace.md),
               SurfacePanel(
                 tone: SurfaceTone.subtle,
                 padding: const EdgeInsets.all(OmniSpace.md),
@@ -233,6 +363,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                     final filters = Wrap(
                       spacing: 6,
                       runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
                         for (final filter in _JobsFilter.values)
                           ChoiceChip(
@@ -244,12 +375,41 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                           ),
                       ],
                     );
+                    final selectionActions = Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        TextButton.icon(
+                          key: const ValueKey<String>('jobs-select-all'),
+                          onPressed: filtered.isEmpty
+                              ? null
+                              : () => _selectAll(filtered),
+                          icon: const Icon(Icons.checklist, size: 18),
+                          label: Text(l10n.tr('jobs.selection.selectAll')),
+                        ),
+                        if (selectedIds.isNotEmpty)
+                          TextButton.icon(
+                            key: const ValueKey<String>('jobs-clear-selection'),
+                            onPressed: _clearSelection,
+                            icon: const Icon(Icons.close, size: 18),
+                            label: Text(l10n.tr('jobs.selection.clear')),
+                          ),
+                      ],
+                    );
                     if (constraints.maxWidth >= 720) {
-                      return Row(
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Expanded(child: search),
-                          const SizedBox(width: OmniSpace.md),
-                          filters,
+                          Row(
+                            children: <Widget>[
+                              Expanded(child: search),
+                              const SizedBox(width: OmniSpace.md),
+                              filters,
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          selectionActions,
                         ],
                       );
                     }
@@ -259,11 +419,59 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                         search,
                         const SizedBox(height: OmniSpace.sm),
                         filters,
+                        const SizedBox(height: 4),
+                        selectionActions,
                       ],
                     );
                   },
                 ),
               ),
+              if (selectedIds.isNotEmpty) ...<Widget>[
+                const SizedBox(height: OmniSpace.sm),
+                SurfacePanel(
+                  key: const ValueKey<String>('jobs-selection-bar'),
+                  tone: SurfaceTone.subtle,
+                  padding: const EdgeInsets.all(OmniSpace.md),
+                  child: Wrap(
+                    spacing: OmniSpace.sm,
+                    runSpacing: OmniSpace.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      StatusPill(
+                        label: l10n.tr(
+                          'jobs.selection.selected',
+                          params: <String, String>{
+                            'count': '${selectedIds.length}',
+                          },
+                        ),
+                        tone: PillTone.primary,
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey<String>('jobs-batch-cancel'),
+                        onPressed: _batchBusy
+                            ? null
+                            : () => _batchCancel(selectedJobs),
+                        icon: const Icon(Icons.cancel_outlined, size: 18),
+                        label: Text(l10n.tr('jobs.selection.cancel')),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey<String>('jobs-batch-retry'),
+                        onPressed: _batchBusy
+                            ? null
+                            : () => _batchRetry(selectedJobs),
+                        icon: const Icon(Icons.replay, size: 18),
+                        label: Text(l10n.tr('jobs.selection.retry')),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey<String>('jobs-batch-copy-paths'),
+                        onPressed: () => _batchCopyPaths(selectedJobs),
+                        icon: const Icon(Icons.copy_all_outlined, size: 18),
+                        label: Text(l10n.tr('jobs.copyPaths')),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: OmniSpace.md),
               Expanded(
                 child: jobsAsync.when(
@@ -306,8 +514,15 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                       itemCount: filtered.length,
                       separatorBuilder: (_, _) =>
                           const SizedBox(height: OmniSpace.sm),
-                      itemBuilder: (context, index) =>
-                          _JobTile(job: filtered[index]),
+                      itemBuilder: (context, index) {
+                        final job = filtered[index];
+                        return _JobTile(
+                          key: ValueKey<String>('job-tile-${job.id}'),
+                          job: job,
+                          selected: selectedIds.contains(job.id),
+                          onToggleSelected: () => _toggleSelected(job.id),
+                        );
+                      },
                     );
                   },
                 ),
@@ -414,9 +629,16 @@ class _QueuePauseButtonState extends ConsumerState<_QueuePauseButton> {
 }
 
 class _JobTile extends ConsumerWidget {
-  const _JobTile({required this.job});
+  const _JobTile({
+    super.key,
+    required this.job,
+    required this.selected,
+    required this.onToggleSelected,
+  });
 
   final Job job;
+  final bool selected;
+  final VoidCallback onToggleSelected;
 
   IconData _statusIcon() {
     switch (job.status) {
@@ -472,6 +694,11 @@ class _JobTile extends ConsumerWidget {
       job.status == JobStatus.running ||
       job.status == JobStatus.paused;
 
+  bool get _canRetry =>
+      job.status == JobStatus.failed ||
+      job.status == JobStatus.cancelled ||
+      job.status == JobStatus.done;
+
   List<String> _outputs() => job.status == JobStatus.done
       ? parseJobOutputJson(job.outputJson).outputs
       : const <String>[];
@@ -492,170 +719,234 @@ class _JobTile extends ConsumerWidget {
     ];
     final kindLabel = localizedJobKind(job.kind, l10n);
     final eta = _etaLabel(l10n);
-    final canRetry =
-        job.status == JobStatus.failed ||
-        job.status == JobStatus.cancelled ||
-        job.status == JobStatus.done;
+    final hasError = job.error != null && job.error!.isNotEmpty;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: OmniSpace.lg - 2,
-          vertical: OmniSpace.md,
+        padding: const EdgeInsets.fromLTRB(
+          OmniSpace.xs,
+          OmniSpace.xs,
+          OmniSpace.xs,
+          OmniSpace.sm,
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            IconTile(icon: _statusIcon(), size: 40, tone: _statusTone()),
-            const SizedBox(width: OmniSpace.md),
+            Checkbox(
+              key: ValueKey<String>('job-select-${job.id}'),
+              value: selected,
+              onChanged: (_) => onToggleSelected(),
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+              semanticLabel: l10n.tr(
+                'jobs.selection.toggle',
+                params: <String, String>{'id': job.id},
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: IconTile(
+                icon: _statusIcon(),
+                size: 38,
+                tone: _statusTone(),
+              ),
+            ),
+            const SizedBox(width: OmniSpace.sm),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            kindLabel,
-                            style: theme.textTheme.titleSmall,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: OmniSpace.sm,
+                      runSpacing: OmniSpace.xs,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          kindLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall,
                         ),
-                      ),
-                      const SizedBox(width: OmniSpace.sm),
-                      StatusPill(label: l10n.tr(statusKey), tone: _pillTone()),
-                    ],
-                  ),
-                  const SizedBox(height: OmniSpace.xs),
-                  Text(
-                    '${detailsParts.join(' · ')} · ${job.id}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                        StatusPill(
+                          label: l10n.tr(statusKey),
+                          tone: _pillTone(),
+                        ),
+                      ],
                     ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (job.status == JobStatus.running) ...<Widget>[
-                    const SizedBox(height: OmniSpace.sm),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
-                      child: LinearProgressIndicator(
-                        value: job.progress > 0 ? job.progress : null,
-                      ),
-                    ),
-                    if (eta != null) ...<Widget>[
-                      const SizedBox(height: 4),
-                      Text(
-                        l10n.tr(
-                          'jobs.eta',
-                          params: <String, String>{'eta': eta},
-                        ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                  if (job.error != null && job.error!.isNotEmpty) ...<Widget>[
                     const SizedBox(height: OmniSpace.xs),
                     Text(
-                      l10n.tr(
-                        'jobs.error',
-                        params: <String, String>{'error': job.error!},
-                      ),
+                      '${detailsParts.join(' · ')} · ${job.id}',
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.error,
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: OmniSpace.xs),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (outputs.isNotEmpty)
-                  IconButton(
-                    tooltip: l10n.tr('lanDrop.sendAction'),
-                    icon: const Icon(Icons.qr_code_2),
-                    onPressed: () => _sendLanDrop(context, ref, outputs),
-                  ),
-                PopupMenuButton<_JobAction>(
-                  key: ValueKey<String>('job-actions-${job.id}'),
-                  tooltip: l10n.tr('jobs.actions'),
-                  onSelected: (action) =>
-                      _onAction(context, ref, action, outputs),
-                  itemBuilder: (menuContext) => <PopupMenuEntry<_JobAction>>[
-                    if (_isActive)
-                      PopupMenuItem<_JobAction>(
-                        value: _JobAction.cancel,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.cancel_outlined),
-                          title: Text(l10n.tr('jobs.cancel')),
+                    if (job.status == JobStatus.running) ...<Widget>[
+                      const SizedBox(height: OmniSpace.sm),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(OmniSpace.radiusSm),
+                        child: LinearProgressIndicator(
+                          value: job.progress > 0 ? job.progress : null,
                         ),
                       ),
-                    if (canRetry)
-                      PopupMenuItem<_JobAction>(
-                        value: _JobAction.retry,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.replay),
-                          title: Text(l10n.tr('jobs.retry')),
+                      if (eta != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.tr(
+                            'jobs.eta',
+                            params: <String, String>{'eta': eta},
+                          ),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    if (outputs.isNotEmpty)
-                      PopupMenuItem<_JobAction>(
-                        key: ValueKey<String>('job-open-folder-${job.id}'),
-                        value: _JobAction.reveal,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.folder_open_outlined),
-                          title: Text(l10n.tr('jobs.openFolder')),
+                      ],
+                    ],
+                    if (hasError) ...<Widget>[
+                      const SizedBox(height: OmniSpace.xs),
+                      Text(
+                        l10n.tr(
+                          'jobs.error',
+                          params: <String, String>{'error': job.error!},
                         ),
-                      ),
-                    if (outputs.isNotEmpty)
-                      PopupMenuItem<_JobAction>(
-                        value: _JobAction.copyPaths,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.copy_all_outlined),
-                          title: Text(l10n.tr('jobs.copyPaths')),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
                         ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    if (outputs.isNotEmpty)
-                      PopupMenuItem<_JobAction>(
-                        key: ValueKey<String>('job-lan-drop-${job.id}'),
-                        value: _JobAction.lanDrop,
-                        child: ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.qr_code_2),
-                          title: Text(l10n.tr('lanDrop.sendAction')),
-                        ),
-                      ),
+                    ],
                   ],
                 ),
-                IconButton(
-                  tooltip: l10n.tr('jobs.details'),
-                  icon: const Icon(Icons.info_outline),
-                  onPressed: () => _showDetails(context, ref, job),
+              ),
+            ),
+            _buildPrimaryAction(context, ref, outputs),
+            PopupMenuButton<_JobAction>(
+              key: ValueKey<String>('job-actions-${job.id}'),
+              tooltip: l10n.tr('jobs.actions'),
+              icon: const Icon(Icons.more_vert),
+              onSelected: (action) => _onAction(context, ref, action, outputs),
+              itemBuilder: (menuContext) => <PopupMenuEntry<_JobAction>>[
+                if (outputs.isNotEmpty)
+                  PopupMenuItem<_JobAction>(
+                    key: ValueKey<String>('job-open-folder-${job.id}'),
+                    value: _JobAction.reveal,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.folder_open_outlined),
+                      title: Text(l10n.tr('jobs.openFolder')),
+                    ),
+                  ),
+                if (outputs.isNotEmpty)
+                  PopupMenuItem<_JobAction>(
+                    key: ValueKey<String>('job-copy-paths-${job.id}'),
+                    value: _JobAction.copyPaths,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.copy_all_outlined),
+                      title: Text(l10n.tr('jobs.copyPaths')),
+                    ),
+                  ),
+                if (hasError)
+                  PopupMenuItem<_JobAction>(
+                    key: ValueKey<String>('job-copy-error-${job.id}'),
+                    value: _JobAction.copyError,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.copy_outlined),
+                      title: Text(l10n.tr('jobs.copyError')),
+                    ),
+                  ),
+                PopupMenuItem<_JobAction>(
+                  key: ValueKey<String>('job-copy-logs-${job.id}'),
+                  value: _JobAction.copyLogs,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long_outlined),
+                    title: Text(l10n.tr('jobs.copyLogs')),
+                  ),
+                ),
+                if (outputs.isNotEmpty)
+                  PopupMenuItem<_JobAction>(
+                    key: ValueKey<String>('job-lan-drop-${job.id}'),
+                    value: _JobAction.lanDrop,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.qr_code_2),
+                      title: Text(l10n.tr('lanDrop.sendAction')),
+                    ),
+                  ),
+                if (_canRetry)
+                  PopupMenuItem<_JobAction>(
+                    key: ValueKey<String>('job-retry-${job.id}'),
+                    value: _JobAction.retry,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.replay),
+                      title: Text(l10n.tr('jobs.retry')),
+                    ),
+                  ),
+                PopupMenuItem<_JobAction>(
+                  key: ValueKey<String>('job-details-${job.id}'),
+                  value: _JobAction.details,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.info_outline),
+                    title: Text(l10n.tr('jobs.details')),
+                  ),
                 ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildPrimaryAction(
+    BuildContext context,
+    WidgetRef ref,
+    List<String> outputs,
+  ) {
+    final l10n = AppLocalizations.of(context);
+    final key = ValueKey<String>('job-primary-${job.id}');
+    if (job.status == JobStatus.done && outputs.isNotEmpty) {
+      return IconButton(
+        key: key,
+        tooltip: l10n.tr('jobs.result.openAction'),
+        onPressed: () => showJobResultSheet(context, job),
+        icon: const Icon(Icons.article_outlined),
+      );
+    }
+    if (_isActive) {
+      return IconButton(
+        key: key,
+        tooltip: l10n.tr('jobs.cancel'),
+        onPressed: () => _cancel(context, ref),
+        icon: const Icon(Icons.cancel_outlined),
+      );
+    }
+    if (_canRetry && job.status != JobStatus.done) {
+      return IconButton(
+        key: key,
+        tooltip: l10n.tr('jobs.retry'),
+        onPressed: () => _retry(context, ref),
+        icon: const Icon(Icons.replay),
+      );
+    }
+    return IconButton(
+      key: key,
+      tooltip: l10n.tr('jobs.details'),
+      onPressed: () => _showDetails(context, ref),
+      icon: const Icon(Icons.info_outline),
     );
   }
 
@@ -687,8 +978,14 @@ class _JobTile extends ConsumerWidget {
         await _reveal(context, outputs);
       case _JobAction.copyPaths:
         await _copyPaths(context, outputs);
+      case _JobAction.copyError:
+        await _copyError(context);
+      case _JobAction.copyLogs:
+        await _copyLogs(context, ref);
       case _JobAction.lanDrop:
         await _sendLanDrop(context, ref, outputs);
+      case _JobAction.details:
+        await _showDetails(context, ref);
     }
   }
 
@@ -740,6 +1037,7 @@ class _JobTile extends ConsumerWidget {
         (key, value) => MapEntry<String, Object?>('$key', value),
       );
     } on Object {
+      if (!context.mounted) return;
       _showSnack(context, l10n.tr('jobs.retryInvalidInput'));
       return;
     }
@@ -789,6 +1087,59 @@ class _JobTile extends ConsumerWidget {
     }
   }
 
+  Future<void> _copyError(BuildContext context) async {
+    final l10n = AppLocalizations.of(context);
+    final error = job.error;
+    if (error == null || error.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: error));
+      if (!context.mounted) return;
+      _showSnack(context, l10n.tr('jobs.errorCopied'));
+    } on Object catch (copyError) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$copyError'},
+        ),
+      );
+    }
+  }
+
+  Future<void> _copyLogs(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      final database = ref.read(databaseProvider).asData?.value;
+      if (database == null) {
+        if (!context.mounted) return;
+        _showSnack(context, l10n.tr('common.dbNotReady'));
+        return;
+      }
+      final logs = await database.jobLogsFor(job.id);
+      if (!context.mounted) return;
+      if (logs.isEmpty) {
+        _showSnack(context, l10n.tr('jobs.noLogs'));
+        return;
+      }
+      final text = logs
+          .map((log) => '[${log.level}] ${log.message}')
+          .join('\n');
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!context.mounted) return;
+      _showSnack(context, l10n.tr('jobs.logsCopied'));
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      _showSnack(
+        context,
+        l10n.tr(
+          'jobs.actionError',
+          params: <String, String>{'error': '$error'},
+        ),
+      );
+    }
+  }
+
   void _showSnack(BuildContext context, String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -815,12 +1166,13 @@ class _JobTile extends ConsumerWidget {
     await showLanDropDialog(context, files: files);
   }
 
-  Future<void> _showDetails(
-    BuildContext context,
-    WidgetRef ref,
-    Job job,
-  ) async {
-    final database = await ref.read(databaseProvider.future);
+  Future<void> _showDetails(BuildContext context, WidgetRef ref) async {
+    final database = ref.read(databaseProvider).asData?.value;
+    if (database == null) {
+      if (!context.mounted) return;
+      _showSnack(context, AppLocalizations.of(context).tr('common.dbNotReady'));
+      return;
+    }
     final logs = await database.jobLogsFor(job.id);
     if (!context.mounted) return;
     final l10n = AppLocalizations.of(context);
@@ -844,7 +1196,7 @@ class _JobTile extends ConsumerWidget {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
+                    maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.7,
                   ),
                   child: ListView(
                     shrinkWrap: true,

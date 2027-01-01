@@ -479,4 +479,90 @@ void main() {
       );
     });
   });
+
+  group('вертикальные колонки', () {
+    test(
+      'detectVerticalColumns: справа налево, внутри колонки сверху вниз',
+      () {
+        final blocks = <OcrTextBlock>[
+          _block('右', left: 320, top: 40, right: 348, bottom: 120),
+          _block('上', left: 320, top: 145, right: 348, bottom: 225),
+          _block('中', left: 100, top: 145, right: 128, bottom: 225),
+          _block('左', left: 100, top: 40, right: 128, bottom: 120),
+        ];
+        final columns = TextLayoutEngine.detectVerticalColumns(blocks);
+        expect(columns, isNotNull);
+        expect(columns, hasLength(2));
+        expect(columns![0].map((block) => block.text).toList(), <String>[
+          '右',
+          '上',
+        ]);
+        expect(columns[1].map((block) => block.text).toList(), <String>[
+          '左',
+          '中',
+        ]);
+      },
+    );
+
+    test('reflow автоматически читает вертикальные колонки справа налево', () {
+      final page = _page(<OcrTextBlock>[
+        _block('一二', left: 320, top: 40, right: 348, bottom: 160),
+        _block('三四', left: 100, top: 40, right: 128, bottom: 160),
+      ]);
+      expect(TextLayoutEngine.reflow(page), '一二\n三四');
+      expect(
+        TextLayoutEngine.reflowWithMode(page, OcrTextLayoutMode.singlePara),
+        '一二\n三四',
+      );
+    });
+
+    test(
+      'вертикальные колонки из слов разделяются пробелом внутри колонки',
+      () {
+        final page = _page(<OcrTextBlock>[
+          _block('Правая первая', left: 330, top: 40, right: 360, bottom: 160),
+          _block('Правая вторая', left: 330, top: 180, right: 360, bottom: 300),
+          _block('Левая первая', left: 60, top: 40, right: 90, bottom: 160),
+          _block('Левая вторая', left: 60, top: 180, right: 90, bottom: 300),
+        ]);
+        expect(
+          TextLayoutEngine.reflow(page),
+          'Правая первая Правая вторая\nЛевая первая Левая вторая',
+        );
+      },
+    );
+
+    test('горизонтальный текст не принимается за вертикальные колонки', () {
+      final page = _page(<OcrTextBlock>[
+        _block('Левая колонка', left: 40, top: 40, right: 300, bottom: 65),
+        _block('Правая колонка', left: 400, top: 40, right: 660, bottom: 65),
+      ]);
+      expect(TextLayoutEngine.detectVerticalColumns(page.blocks), isNull);
+      expect(TextLayoutEngine.reflow(page), 'Левая колонка Правая колонка');
+    });
+
+    test(
+      'смешанные блоки (меньше 80% вытянутых) не считаются вертикальными',
+      () {
+        final blocks = <OcrTextBlock>[
+          _block('Вертикальный', left: 320, top: 40, right: 348, bottom: 200),
+          _block(
+            'Горизонтальный блок',
+            left: 40,
+            top: 40,
+            right: 280,
+            bottom: 65,
+          ),
+          _block(
+            'Ещё горизонтальный',
+            left: 40,
+            top: 90,
+            right: 280,
+            bottom: 115,
+          ),
+        ];
+        expect(TextLayoutEngine.detectVerticalColumns(blocks), isNull);
+      },
+    );
+  });
 }

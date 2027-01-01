@@ -133,14 +133,23 @@ Future<JobOutcome> _mediaTrim(JobRunContext context, MediaEngine engine) async {
     'durationSeconds',
     label: 'durationSeconds',
   );
-  if (durationSeconds != null && durationSeconds < 0) {
+  if (durationSeconds != null && durationSeconds <= 0) {
     throw const EngineException(
-      'Длительность (durationSeconds) не может быть отрицательной.',
+      'Длительность (durationSeconds) должна быть больше нуля.',
     );
   }
-  final effectiveEnd = endSeconds ?? durationSeconds;
-  if (effectiveEnd != null && effectiveEnd <= startSeconds) {
-    throw const EngineException('Конец обрезки должен быть позже начала.');
+  double? effectiveEndSeconds;
+  if (endSeconds != null) {
+    if (endSeconds <= startSeconds) {
+      throw const EngineException('Конец обрезки должен быть позже начала.');
+    }
+    effectiveEndSeconds = endSeconds;
+  } else if (durationSeconds != null) {
+    // durationSeconds — длительность фрагмента от startSeconds, а не конец.
+    effectiveEndSeconds = startSeconds + durationSeconds;
+  }
+  if (effectiveEndSeconds != null && !effectiveEndSeconds.isFinite) {
+    throw const EngineException('Конец обрезки должен быть конечным числом.');
   }
   final streamCopy = context.boolOption('streamCopy', fallback: true);
   final sourceExt = _sourceExtension(source);
@@ -153,7 +162,9 @@ Future<JobOutcome> _mediaTrim(JobRunContext context, MediaEngine engine) async {
   );
   await staged.parent.create(recursive: true);
   final start = _secondsToDuration(startSeconds);
-  final end = effectiveEnd == null ? null : _secondsToDuration(effectiveEnd);
+  final end = effectiveEndSeconds == null
+      ? null
+      : _secondsToDuration(effectiveEndSeconds);
   context.log(
     'info',
     'Обрезка ${p.basename(source.path)}: ${start.inMilliseconds}–'

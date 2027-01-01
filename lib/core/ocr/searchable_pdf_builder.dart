@@ -31,6 +31,33 @@ class SearchablePdfPage {
   final List<OcrTextBlock> blocks;
 }
 
+/// Страница PDF-оверлея с невидимым текстовым слоем (без обязательного
+/// растрового фона).
+///
+/// Если [jpegBytes] не задано, создаётся пустая страница размера
+/// [pageWidthPt] × [pageHeightPt] (нужна для наложения невидимого текста на
+/// исходные страницы PDF без растеризации либо для пустых страниц-заглушек).
+/// Если [jpegBytes] задано, JPEG рисуется на всю страницу как `/DCTDecode`
+/// (полнорастровый режим). Координаты блоков [blocks] заданы в пикселях
+/// [pixelWidth] × [pixelHeight] и масштабируются в пункты страницы.
+class SearchablePdfOverlayPage {
+  const SearchablePdfOverlayPage({
+    required this.pageWidthPt,
+    required this.pageHeightPt,
+    required this.pixelWidth,
+    required this.pixelHeight,
+    required this.blocks,
+    this.jpegBytes,
+  });
+
+  final Uint8List? jpegBytes;
+  final int pixelWidth;
+  final int pixelHeight;
+  final double pageWidthPt;
+  final double pageHeightPt;
+  final List<OcrTextBlock> blocks;
+}
+
 /// Результат сборки PDF с невидимым текстовым слоем.
 class SearchablePdfResult {
   const SearchablePdfResult({
@@ -54,6 +81,11 @@ class SearchablePdfResult {
 /// Сборка PDF, где каждая страница — JPEG-изображение и невидимый слой
 /// текста OCR (`PdfTextRenderingMode.invisible`, режим 3 Tr) со шрифтом
 /// Roboto (кириллица и латиница). Текст извлекается поиском/копированием.
+///
+/// [buildOverlay] собирает PDF-оверлей без обязательного растрового фона:
+/// страницы могут быть пустыми или содержать только невидимый текст, что
+/// позволяет накладывать текстовый слой на исходный PDF (`PdfEngine.overlay`)
+/// без растеризации цифровых страниц.
 abstract final class SearchablePdfBuilder {
   static const String _fontAsset = 'assets/fonts/Roboto-Regular.ttf';
 
@@ -75,9 +107,58 @@ abstract final class SearchablePdfBuilder {
     if (pages.isEmpty) {
       throw ArgumentError.value(pages, 'pages', 'Нужна хотя бы одна страница');
     }
+    final overlayPages = <SearchablePdfOverlayPage>[];
     for (var i = 0; i < pages.length; i++) {
-      _validatePage(pages[i], i);
+      final page = pages[i];
+      _validateGeometry(
+        page.pixelWidth,
+        page.pixelHeight,
+        page.pageWidthPt,
+        page.pageHeightPt,
+        i,
+      );
+      _validateJpeg(page.jpegBytes, i);
+      overlayPages.add(
+        SearchablePdfOverlayPage(
+          jpegBytes: page.jpegBytes,
+          pixelWidth: page.pixelWidth,
+          pixelHeight: page.pixelHeight,
+          pageWidthPt: page.pageWidthPt,
+          pageHeightPt: page.pageHeightPt,
+          blocks: page.blocks,
+        ),
+      );
     }
+    return _build(overlayPages);
+  }
+
+  /// Собирает PDF-оверлей: для каждой страницы рисует JPEG (если задан) и
+  /// невидимый текстовый слой. Страницы без [SearchablePdfOverlayPage.jpegBytes]
+  /// остаются пустыми (для сохранения исходных цифровых страниц PDF).
+  static Future<SearchablePdfResult> buildOverlay({
+    required List<SearchablePdfOverlayPage> pages,
+  }) async {
+    if (pages.isEmpty) {
+      throw ArgumentError.value(pages, 'pages', 'Нужна хотя бы одна страница');
+    }
+    for (var i = 0; i < pages.length; i++) {
+      final page = pages[i];
+      _validateGeometry(
+        page.pixelWidth,
+        page.pixelHeight,
+        page.pageWidthPt,
+        page.pageHeightPt,
+        i,
+      );
+      final jpeg = page.jpegBytes;
+      if (jpeg != null) _validateJpeg(jpeg, i);
+    }
+    return _build(pages);
+  }
+
+  static Future<SearchablePdfResult> _build(
+    List<SearchablePdfOverlayPage> pages,
+  ) async {
     final fontData = await PdfFonts.loader(_fontAsset);
     if (fontData.lengthInBytes <= 0) {
       throw StateError(
@@ -95,8 +176,11 @@ abstract final class SearchablePdfBuilder {
         pageFormat: PdfPageFormat(page.pageWidthPt, page.pageHeightPt),
       );
       final graphics = pdfPage.getGraphics();
-      final image = PdfImage.file(document, bytes: page.jpegBytes);
-      graphics.drawImage(image, 0, 0, page.pageWidthPt, page.pageHeightPt);
+      final jpeg = page.jpegBytes;
+      if (jpeg != null) {
+        final image = PdfImage.file(document, bytes: jpeg);
+        graphics.drawImage(image, 0, 0, page.pageWidthPt, page.pageHeightPt);
+      }
       final scaleX = page.pageWidthPt / page.pixelWidth;
       final scaleY = page.pageHeightPt / page.pixelHeight;
       for (final block in page.blocks) {
@@ -125,23 +209,32 @@ abstract final class SearchablePdfBuilder {
     );
   }
 
-  static void _validatePage(SearchablePdfPage page, int index) {
+  static void _validateGeometry(
+    int pixelWidth,
+    int pixelHeight,
+    double pageWidthPt,
+    double pageHeightPt,
+    int index,
+  ) {
     final number = index + 1;
-    if (page.pixelWidth <= 0 || page.pixelHeight <= 0) {
+    if (pixelWidth <= 0 || pixelHeight <= 0) {
       throw ArgumentError(
         'Страница $number: размер изображения должен быть положительным.',
       );
     }
-    if (!page.pageWidthPt.isFinite ||
-        !page.pageHeightPt.isFinite ||
-        page.pageWidthPt <= 0 ||
-        page.pageHeightPt <= 0) {
+    if (!pageWidthPt.isFinite ||
+        !pageHeightPt.isFinite ||
+        pageWidthPt <= 0 ||
+        pageHeightPt <= 0) {
       throw ArgumentError(
         'Страница $number: размер страницы в пунктах должен быть '
         'положительным конечным числом.',
       );
     }
-    final bytes = page.jpegBytes;
+  }
+
+  static void _validateJpeg(Uint8List bytes, int index) {
+    final number = index + 1;
     if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) {
       throw ArgumentError(
         'Страница $number: ожидается JPEG-изображение (сигнатура FF D8).',
@@ -155,7 +248,7 @@ abstract final class SearchablePdfBuilder {
     required PdfGraphics graphics,
     required PdfTtfFont font,
     required OcrTextBlock block,
-    required SearchablePdfPage page,
+    required SearchablePdfOverlayPage page,
     required double scaleX,
     required double scaleY,
   }) {

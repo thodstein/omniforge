@@ -33,7 +33,7 @@ Map<String, Object?> _manifest({
   Map<String, Object?>? assets,
 }) {
   return <String, Object?>{
-    'format': 1,
+    'format': 2,
     'version': version,
     'build': build,
     'release_tag': tag,
@@ -170,6 +170,129 @@ void main() {
       expect(
         UpdateManifest.fromJson(_manifest(version: 'bad')).parsedVersion,
         isNull,
+      );
+    });
+
+    test('отклоняет неподдерживаемый формат манифеста', () {
+      expect(
+        () => UpdateManifest.fromJson(<String, dynamic>{
+          ..._manifest(),
+          'format': 1,
+        }),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('неподдерживаемый формат'),
+          ),
+        ),
+      );
+      expect(
+        () => UpdateManifest.fromJson(<String, dynamic>{
+          ..._manifest(),
+          'assets': <Object?>[],
+        }),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('assets'),
+          ),
+        ),
+      );
+    });
+
+    test('требует корректные размер, SHA-256, имя файла и URL ассета', () {
+      final bytes = utf8.encode('payload');
+      Map<String, Object?> manifestWithAsset(Map<String, Object?> asset) =>
+          _manifest(assets: <String, Object?>{'windows': asset});
+
+      final validAsset = _asset(bytes: bytes, fileName: 'file.zip');
+      expect(
+        UpdateManifest.fromJson(manifestWithAsset(validAsset)).assets.keys,
+        <String>['windows'],
+      );
+
+      final cases = <String, Map<String, Object?>>{
+        'нулевой размер': <String, Object?>{...validAsset, 'size': 0},
+        'отрицательный размер': <String, Object?>{...validAsset, 'size': -1},
+        'короткий SHA-256': <String, Object?>{...validAsset, 'sha256': 'abc'},
+        'не HEX SHA-256': <String, Object?>{...validAsset, 'sha256': 'z' * 64},
+        'пустое имя файла': <String, Object?>{...validAsset, 'file_name': ''},
+        'путь в имени файла': <String, Object?>{
+          ...validAsset,
+          'file_name': '../evil.zip',
+        },
+        'некорректная ссылка': <String, Object?>{
+          ...validAsset,
+          'url': 'ftp://example.com/file.zip',
+        },
+        'некорректное зеркало': <String, Object?>{
+          ...validAsset,
+          'mirrors': <String>['not a url'],
+        },
+        'нет источников': <String, Object?>{
+          ...validAsset,
+          'url': '',
+          'mirrors': <String>[],
+        },
+      };
+      for (final entry in cases.entries) {
+        expect(
+          () => UpdateManifest.fromJson(manifestWithAsset(entry.value)),
+          throwsFormatException,
+          reason: entry.key,
+        );
+      }
+    });
+
+    test('требует корректные поля и SHA-256 каждой части chunked-ассета', () {
+      final partBytes = utf8.encode('part');
+      final part = <String, Object?>{
+        'file_name': 'file.zip.part01',
+        'size': partBytes.length,
+        'sha256': sha256.convert(partBytes).toString(),
+        'urls': <String>['https://cdn.example/file.zip.part01'],
+      };
+      final assetBytes = utf8.encode('whole');
+      Map<String, Object?> manifestWithParts(List<Object?> parts) => _manifest(
+        assets: <String, Object?>{
+          'windows': <String, Object?>{
+            ..._asset(bytes: assetBytes, fileName: 'file.zip'),
+            'parts': parts,
+          },
+        },
+      );
+      expect(
+        UpdateManifest.fromJson(manifestWithParts(<Object?>[part]))
+            .assets['windows']!
+            .parts,
+        hasLength(1),
+      );
+      final badParts = <String, Map<String, Object?>>{
+        'нулевой размер части': <String, Object?>{...part, 'size': 0},
+        'неверный SHA части': <String, Object?>{...part, 'sha256': '0' * 63},
+        'путь в имени части': <String, Object?>{
+          ...part,
+          'file_name': '../part01',
+        },
+        'некорректный URL части': <String, Object?>{
+          ...part,
+          'urls': <String>['file:///tmp/part'],
+        },
+      };
+      for (final entry in badParts.entries) {
+        expect(
+          () => UpdateManifest.fromJson(
+            manifestWithParts(<Object?>[entry.value]),
+          ),
+          throwsFormatException,
+          reason: entry.key,
+        );
+      }
+      expect(
+        () => UpdateManifest.fromJson(manifestWithParts(<Object?>['oops'])),
+        throwsFormatException,
       );
     });
 
@@ -508,12 +631,7 @@ void main() {
       final emptyManifest = UpdateManifest.fromJson(
         _manifest(
           assets: <String, Object?>{
-            'windows': _asset(
-              bytes: const <int>[],
-              fileName: 'file.zip',
-              url: primary,
-              sizeOverride: 0,
-            ),
+            'windows': _asset(bytes: bytes, fileName: 'file.zip', url: primary),
           },
         ),
       );
@@ -529,18 +647,22 @@ void main() {
         ),
       );
 
-      final noUrl = UpdateManifest.fromJson(
-        _manifest(
-          assets: <String, Object?>{
-            'windows': const <String, Object?>{
-              'file_name': 'file.zip',
-              'size': 0,
-              'sha256': '',
-              'url': '',
-              'mirrors': <String>[],
-            },
-          },
-        ),
+      final noUrl = UpdateManifest(
+        format: 2,
+        version: '0.2.0',
+        build: 4,
+        releaseTag: 'auto-latest',
+        releasedAt: '2026-12-26T12:00:00Z',
+        notes: 'Test notes',
+        assets: <String, UpdateAsset>{
+          'windows': UpdateAsset(
+            fileName: 'file.zip',
+            size: 1,
+            sha256: 'a' * 64,
+            url: '',
+            mirrors: const <String>[],
+          ),
+        },
       );
       await expectLater(
         serviceWith(emptyClient).downloadAndInstall(noUrl),
@@ -781,6 +903,200 @@ void main() {
           .where((f) => p.basename(f.path).startsWith('omni_'))
           .toList();
       expect(leftovers, isEmpty);
+    });
+
+    test('всегда проверяет размер и SHA-256, даже если поля пусты', () async {
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return http.Response.bytes(bytes, 200);
+      });
+      UpdateManifest directManifest(UpdateAsset asset) => UpdateManifest(
+        format: 2,
+        version: '0.2.0',
+        build: 4,
+        releaseTag: 'auto-latest',
+        releasedAt: '2026-12-26T12:00:00Z',
+        notes: '',
+        assets: <String, UpdateAsset>{'windows': asset},
+      );
+
+      await expectLater(
+        serviceWith(client).downloadAndInstall(
+          directManifest(
+            UpdateAsset(
+              fileName: 'file.zip',
+              size: bytes.length,
+              sha256: '',
+              url: primary,
+            ),
+          ),
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('SHA-256'),
+          ),
+        ),
+      );
+      await expectLater(
+        serviceWith(client).downloadAndInstall(
+          directManifest(
+            UpdateAsset(
+              fileName: 'file.zip',
+              size: 0,
+              sha256: sha256.convert(bytes).toString(),
+              url: primary,
+            ),
+          ),
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('размер'),
+          ),
+        ),
+      );
+      final chunked = directManifest(
+        UpdateAsset(
+          fileName: 'big.zip',
+          size: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+          url: primary,
+          parts: <UpdateAssetPart>[
+            UpdateAssetPart(
+              fileName: 'big.zip.part01',
+              size: bytes.length,
+              sha256: '',
+              urls: const <String>[primary],
+            ),
+          ],
+        ),
+      );
+      await expectLater(
+        serviceWith(client).downloadAndInstall(chunked),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('SHA-256'),
+          ),
+        ),
+      );
+      expect(requests, 0);
+    });
+
+    test('usedMirror отражает фактически использованный URL, включая chunked', () async {
+      const mirror = 'https://mirror.example/file.zip';
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      final noPrimaryManifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(
+              bytes: bytes,
+              fileName: 'file.zip',
+              url: '',
+              mirrors: const <String>[mirror],
+            ),
+          },
+        ),
+      );
+      final mirrorClient = MockClient((request) async {
+        if (request.url.toString() == mirror) {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('', 404);
+      });
+      final mirrorOutcome = await serviceWith(mirrorClient)
+          .downloadAndInstall(noPrimaryManifest);
+      expect(mirrorOutcome.sourceUrl, mirror);
+      expect(mirrorOutcome.usedMirror, isTrue);
+
+      final chunkedManifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': <String, Object?>{
+              'file_name': 'one.bin',
+              'size': bytes.length,
+              'sha256': sha256.convert(bytes).toString(),
+              'url': primary,
+              'parts': <Map<String, Object?>>[
+                <String, Object?>{
+                  'file_name': 'one.bin.part01',
+                  'size': bytes.length,
+                  'sha256': sha256.convert(bytes).toString(),
+                  'urls': <String>[primary],
+                },
+              ],
+            },
+          },
+        ),
+      );
+      final primaryClient = MockClient((request) async {
+        if (request.url.toString() == primary) {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('', 404);
+      });
+      final chunkedOutcome = await serviceWith(primaryClient)
+          .downloadAndInstall(chunkedManifest);
+      expect(chunkedOutcome.usedMirror, isFalse);
+      expect(chunkedOutcome.install.installed, isTrue);
+    });
+
+    test('удаляет собственный временный каталог при downloadDir == null', () async {
+      Set<String> updateTempDirs() => Directory.systemTemp
+          .listSync()
+          .whereType<Directory>()
+          .map((dir) => p.basename(dir.path))
+          .where((name) => name.startsWith('omniforge_update_'))
+          .toSet();
+      UpdateService service(MockClient client) => UpdateService(
+        client: client,
+        currentVersion: current,
+        manifestUrls: const <String>[
+          'https://raw.example/omniforge_update.json',
+        ],
+        mirrorTemplates: const <String>['https://proxy.example/{url}'],
+        installer: _FakeInstaller(),
+        platformKey: 'windows',
+        downloadDir: null,
+        timeout: const Duration(seconds: 5),
+        manifestTimeout: const Duration(seconds: 2),
+      );
+      const primary =
+          'https://github.com/thodstein/omniforge/releases/download/auto-latest/file.zip';
+      final manifest = UpdateManifest.fromJson(
+        _manifest(
+          assets: <String, Object?>{
+            'windows': _asset(bytes: bytes, fileName: 'file.zip', url: primary),
+          },
+        ),
+      );
+      final before = updateTempDirs();
+      final okClient = MockClient((request) async {
+        if (request.url.toString() == primary) {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('', 404);
+      });
+      final outcome = await service(okClient).downloadAndInstall(manifest);
+      expect(outcome.install.installed, isTrue);
+      expect(updateTempDirs().difference(before), isEmpty);
+
+      final failClient = MockClient(
+        (request) async => http.Response('down', 500),
+      );
+      await expectLater(
+        service(failClient).downloadAndInstall(manifest),
+        throwsA(isA<UpdateException>()),
+      );
+      expect(updateTempDirs().difference(before), isEmpty);
     });
   });
 }

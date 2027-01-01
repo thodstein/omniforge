@@ -74,6 +74,23 @@ img.Image _gradientPixels(int width, int height) {
   return image;
 }
 
+/// JPEG 4×2 (слева красный, справа синий) с EXIF Orientation=6: после
+/// применения ориентации кадр прямой 2×4 (сверху красный, снизу синий).
+List<int> _exifOrientedJpeg() {
+  final image = img.Image(width: 4, height: 2, numChannels: 3);
+  for (var y = 0; y < 2; y++) {
+    for (var x = 0; x < 4; x++) {
+      if (x < 2) {
+        image.setPixelRgb(x, y, 255, 0, 0);
+      } else {
+        image.setPixelRgb(x, y, 0, 0, 255);
+      }
+    }
+  }
+  image.exif.imageIfd.orientation = 6;
+  return img.encodeJpg(image, quality: 100);
+}
+
 Map<String, Object?> _metricsOf(Job job) {
   final decoded = jsonDecode(job.outputJson!) as Map<String, dynamic>;
   return (decoded['metrics'] as Map<String, dynamic>).cast<String, Object?>();
@@ -219,23 +236,41 @@ void main() {
       expect(tempManager.rootDir.listSync(), isEmpty);
     });
 
-    test('валидация параметров: качество и целевой размер', () async {
-      final source = await makeImage('pic.png');
-      final badQuality = await enqueue('image.convert', <String, Object?>{
-        'source': source.path,
-        'quality': 150,
-      });
-      final badJob = await _awaitFinished(database, badQuality);
-      expect(badJob.status, JobStatus.failed);
-      expect(badJob.error, contains('Качество должно быть'));
+    test(
+      'валидация параметров: качество, формат движка и целевой размер',
+      () async {
+        final source = await makeImage('pic.png');
+        final badQuality = await enqueue('image.convert', <String, Object?>{
+          'source': source.path,
+          'quality': 150,
+        });
+        final badJob = await _awaitFinished(database, badQuality);
+        expect(badJob.status, JobStatus.failed);
+        expect(badJob.error, contains('Качество должно быть'));
 
-      final noSize = await enqueue('image.toSize', <String, Object?>{
-        'source': source.path,
-      });
-      final noSizeJob = await _awaitFinished(database, noSize);
-      expect(noSizeJob.status, JobStatus.failed);
-      expect(noSizeJob.error, contains('maxBytes'));
-    });
+        final callsBefore = engine.calls.length;
+        final badFormat = await enqueue('image.convert', <String, Object?>{
+          'source': source.path,
+          'format': 'bmp',
+        });
+        final badFormatJob = await _awaitFinished(database, badFormat);
+        expect(badFormatJob.status, JobStatus.failed);
+        expect(badFormatJob.error, contains('не поддерживается'));
+        expect(badFormatJob.error, contains('jpg, png, webp'));
+        expect(engine.calls.length, callsBefore);
+        expect(
+          inputDir.listSync().map((entity) => p.basename(entity.path)).toList(),
+          <String>['pic.png'],
+        );
+
+        final noSize = await enqueue('image.toSize', <String, Object?>{
+          'source': source.path,
+        });
+        final noSizeJob = await _awaitFinished(database, noSize);
+        expect(noSizeJob.status, JobStatus.failed);
+        expect(noSizeJob.error, contains('maxBytes'));
+      },
+    );
   });
 
   group('удаление и редактирование метаданных', () {
@@ -292,6 +327,32 @@ void main() {
         expect(call['removeGps'], isFalse);
       },
     );
+
+    test('updateMetadata: не-JPEG отклоняется до вызова движка', () async {
+      final png = await makeImage('pic.png');
+      final before = engine.calls.length;
+      final pngId = await enqueue('image.updateMetadata', <String, Object?>{
+        'source': png.path,
+        'description': 'Описание',
+      });
+      final pngJob = await _awaitFinished(database, pngId);
+      expect(pngJob.status, JobStatus.failed);
+      expect(pngJob.error, contains('только для JPEG'));
+      expect(engine.calls.length, before);
+      expect(tempManager.rootDir.listSync(), isEmpty);
+
+      final jpeg = await makeImage('photo.jpeg');
+      final jpegId = await enqueue('image.updateMetadata', <String, Object?>{
+        'source': jpeg.path,
+        'description': 'Описание',
+      });
+      final jpegJob = await _awaitFinished(database, jpegId);
+      expect(jpegJob.status, JobStatus.done, reason: jpegJob.error);
+      final call = engine.calls.lastWhere(
+        (c) => c['operation'] == 'updateMetadata',
+      );
+      expect(call['description'], 'Описание');
+    });
 
     test(
       'updateMetadata: удаление GPS и ошибки неполных/пустых изменений',
@@ -711,6 +772,45 @@ void main() {
       expect(tempManager.rootDir.listSync(), isEmpty);
     });
 
+    test(
+      'EXIF Orientation=6: фрагменты прямые (2×4 → две части 2×2)',
+      () async {
+        final source = await makeImage(
+          'oriented.jpg',
+          bytes: _exifOrientedJpeg(),
+        );
+        final id = await enqueue('image.split', <String, Object?>{
+          'source': source.path,
+          'rows': 2,
+          'columns': 1,
+          'format': 'png',
+        });
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.done, reason: job.error);
+        final outputs = outputsFromJobOutput(job.outputJson);
+        expect(outputs.map((path) => p.basename(path)).toList(), <String>[
+          'oriented_split_r1_c1.png',
+          'oriented_split_r2_c1.png',
+        ]);
+        final top = img.decodeImage(await File(outputs[0]).readAsBytes())!;
+        final bottom = img.decodeImage(await File(outputs[1]).readAsBytes())!;
+        expect(top.width, 2);
+        expect(top.height, 2);
+        expect(bottom.width, 2);
+        expect(bottom.height, 2);
+        final topRgb = _rgbAt(top, 0, 0);
+        final bottomRgb = _rgbAt(bottom, 0, 0);
+        expect(topRgb[0], greaterThan(180));
+        expect(topRgb[2], lessThan(80));
+        expect(bottomRgb[2], greaterThan(180));
+        expect(bottomRgb[0], lessThan(80));
+        final metrics = _metricsOf(job);
+        expect(metrics['source_width'], 2);
+        expect(metrics['source_height'], 4);
+        expect(metrics['tile_sizes'], <String>['2x2', '2x2']);
+      },
+    );
+
     test('jpg + quality: расширение и валидный JPEG', () async {
       final source = await makeImage(
         'photo.png',
@@ -920,6 +1020,36 @@ void main() {
         expect(pixel.r, pixel.g);
         expect(pixel.g, pixel.b);
         expect(tempManager.rootDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'EXIF Orientation=6: коррекция применяется к прямому кадру 2×4',
+      () async {
+        final source = await makeImage(
+          'oriented.jpg',
+          bytes: _exifOrientedJpeg(),
+        );
+        final id = await enqueue('image.adjust', <String, Object?>{
+          'source': source.path,
+          'preset': 'grayscale',
+          'format': 'png',
+        });
+        final job = await _awaitFinished(database, id);
+        expect(job.status, JobStatus.done, reason: job.error);
+        final output = outputsFromJobOutput(job.outputJson).single;
+        expect(p.basename(output), 'oriented_adjusted.png');
+        final decoded = img.decodeImage(await File(output).readAsBytes())!;
+        expect(decoded.width, 2);
+        expect(decoded.height, 4);
+        final top = _rgbAt(decoded, 0, 0);
+        final bottom = _rgbAt(decoded, 0, 3);
+        expect(top[0], greaterThan(bottom[0] + 20));
+        expect(top[1], top[0]);
+        expect(top[2], top[0]);
+        final metrics = _metricsOf(job);
+        expect(metrics['width'], 2);
+        expect(metrics['height'], 4);
       },
     );
 

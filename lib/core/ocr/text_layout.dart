@@ -219,6 +219,19 @@ class TextLayoutEngine {
         .where((block) => block.text.trim().isNotEmpty)
         .toList(growable: false);
     if (blocks.isEmpty) return '';
+    final verticalColumns = detectVerticalColumns(blocks);
+    if (verticalColumns != null) {
+      return verticalColumns
+          .map(
+            (column) => _joinWithWordSeparator(
+              column
+                  .map((block) => _normalizeLayoutFragment(block.text))
+                  .where((text) => text.isNotEmpty),
+            ),
+          )
+          .where((text) => text.isNotEmpty)
+          .join('\n');
+    }
     final lines = _buildLines(blocks);
     if (lines.isEmpty) return '';
     final resultBlocks = <_ReflowBlock>[];
@@ -678,6 +691,94 @@ class TextLayoutEngine {
 
   static bool _isLetterOrDigit(int rune) {
     return _isLetter(rune) || (rune >= 0x30 && rune <= 0x39);
+  }
+
+  /* ------------------------------------------------ вертикальные колонки */
+
+  /// Минимальное отношение высоты блока к ширине для вертикального текста.
+  static const double _verticalBlockAspect = 1.5;
+
+  /// Минимальная доля вытянутых по вертикали блоков на странице.
+  static const double _verticalBlockRatio = 0.8;
+
+  /// Определяет вертикальные колонки текста (вертикальная письменность):
+  /// блоки вытянуты по вертикали (высота ≥ 1,5 ширины), колонки читаются
+  /// справа налево, внутри колонки — сверху вниз.
+  ///
+  /// Возвращает колонки в порядке чтения (справа налево) либо `null`, если
+  /// страница не выглядит вертикальной. Эвристика: не менее 2 непустых
+  /// блоков, не менее 80% блоков вытянуты по вертикали и найдено не менее
+  /// 2 горизонтально разделённых колонок. Горизонтальные блоки (ширина
+  /// больше высоты) никогда не считаются вертикальными, поэтому обычный
+  /// текст обрабатывается прежним конвейером.
+  static List<List<OcrTextBlock>>? detectVerticalColumns(
+    List<OcrTextBlock> blocks,
+  ) {
+    final valid = <OcrTextBlock>[];
+    for (final block in blocks) {
+      if (block.text.trim().isEmpty) continue;
+      if (!block.left.isFinite ||
+          !block.right.isFinite ||
+          !block.top.isFinite ||
+          !block.bottom.isFinite) {
+        continue;
+      }
+      final width = (block.right - block.left).abs();
+      final height = (block.bottom - block.top).abs();
+      if (width <= 0 || height <= 0) continue;
+      valid.add(block);
+    }
+    if (valid.length < 2) return null;
+    var tallCount = 0;
+    for (final block in valid) {
+      final width = (block.right - block.left).abs();
+      final height = (block.bottom - block.top).abs();
+      if (height >= width * _verticalBlockAspect) tallCount++;
+    }
+    if (tallCount / valid.length < _verticalBlockRatio) return null;
+    final sorted = List<OcrTextBlock>.of(valid)
+      ..sort((a, b) {
+        final byCenterX = b.centerX.compareTo(a.centerX);
+        if (byCenterX != 0) return byCenterX;
+        return a.top.compareTo(b.top);
+      });
+    final columns = <_VerticalColumn>[];
+    for (final block in sorted) {
+      final left = math.min(block.left, block.right);
+      final right = math.max(block.left, block.right);
+      _VerticalColumn? best;
+      var bestOverlap = 0.0;
+      for (final column in columns) {
+        final overlap =
+            math.min(right, column.right) - math.max(left, column.left);
+        if (overlap <= 0) continue;
+        final minWidth = math.min(right - left, column.width);
+        if (minWidth <= 0) continue;
+        final ratio = overlap / minWidth;
+        if (ratio >= 0.5 && ratio > bestOverlap) {
+          bestOverlap = ratio;
+          best = column;
+        }
+      }
+      if (best != null) {
+        best.add(block);
+      } else {
+        columns.add(_VerticalColumn(block));
+      }
+    }
+    if (columns.length < 2) return null;
+    columns.sort((a, b) => b.centerX.compareTo(a.centerX));
+    final result = <List<OcrTextBlock>>[];
+    for (final column in columns) {
+      final ordered = List<OcrTextBlock>.of(column.blocks)
+        ..sort((a, b) {
+          final byTop = a.top.compareTo(b.top);
+          if (byTop != 0) return byTop;
+          return a.left.compareTo(b.left);
+        });
+      result.add(List<OcrTextBlock>.unmodifiable(ordered));
+    }
+    return result;
   }
 
   /* ------------------------------------------------ режимы раскладки Umi */
@@ -1329,6 +1430,25 @@ class _Pt {
 
   final double x;
   final double y;
+}
+
+class _VerticalColumn {
+  _VerticalColumn(OcrTextBlock first) {
+    add(first);
+  }
+
+  final List<OcrTextBlock> blocks = <OcrTextBlock>[];
+  double left = double.infinity;
+  double right = double.negativeInfinity;
+
+  double get width => right - left;
+  double get centerX => (left + right) / 2;
+
+  void add(OcrTextBlock block) {
+    blocks.add(block);
+    left = math.min(left, math.min(block.left, block.right));
+    right = math.max(right, math.max(block.left, block.right));
+  }
 }
 
 class _PositionedBlock {

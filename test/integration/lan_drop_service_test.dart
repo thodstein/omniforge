@@ -460,4 +460,150 @@ void main() {
       expect((await _request(plain.urls.single)).statusCode, 200);
     },
   );
+
+  test(
+    'HTTPS: недоступный/истёкший контекст — явная ошибка без отката на HTTP',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'omniforge_lan_drop_tls_fail_',
+      );
+      final file = File(p.join(temp.path, 'secret.txt'));
+      await file.writeAsBytes(utf8.encode('секрет'), flush: true);
+
+      final expired = LanDropService(
+        bindAddress: InternetAddress.loopbackIPv4,
+        tlsRequired: true,
+        tlsContextLoader: () async =>
+            throw const LanDropTlsUnavailableException(
+              'HTTPS для LAN Drop включён, но срок действия сертификата истёк. '
+              'Обновите сертификат в настройках HTTPS.',
+            ),
+      );
+      final noLoader = LanDropService(
+        bindAddress: InternetAddress.loopbackIPv4,
+        tlsRequired: true,
+      );
+      final nullContext = LanDropService(
+        bindAddress: InternetAddress.loopbackIPv4,
+        tlsRequired: true,
+        tlsContextLoader: () async => null,
+      );
+      final loaderError = LanDropService(
+        bindAddress: InternetAddress.loopbackIPv4,
+        tlsRequired: true,
+        tlsContextLoader: () async => throw StateError('битый PEM'),
+      );
+      addTearDown(() async {
+        await expired.dispose();
+        await noLoader.dispose();
+        await nullContext.dispose();
+        await loaderError.dispose();
+        if (await temp.exists()) await temp.delete(recursive: true);
+      });
+
+      await expectLater(
+        expired.shareFiles([file]),
+        throwsA(
+          isA<LanDropException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('сертификат'), contains('истёк')),
+          ),
+        ),
+      );
+      expect(expired.isRunning, isFalse);
+      expect(expired.sessions, isEmpty);
+
+      await expectLater(
+        noLoader.shareFiles([file]),
+        throwsA(
+          isA<LanDropException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('HTTPS'), contains('не настроен')),
+          ),
+        ),
+      );
+      expect(noLoader.isRunning, isFalse);
+
+      await expectLater(
+        nullContext.shareFiles([file]),
+        throwsA(
+          isA<LanDropException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('HTTPS'), contains('недоступен или истёк')),
+          ),
+        ),
+      );
+      expect(nullContext.isRunning, isFalse);
+      expect(nullContext.sessions, isEmpty);
+
+      await expectLater(
+        loaderError.shareFiles([file]),
+        throwsA(
+          isA<LanDropException>().having(
+            (error) => error.message,
+            'message',
+            allOf(
+              contains('Не удалось подготовить HTTPS'),
+              contains('битый PEM'),
+            ),
+          ),
+        ),
+      );
+      expect(loaderError.isRunning, isFalse);
+    },
+  );
+
+  test('HTTPS: ошибка обновления сертификата не создаёт HTTP-сессию и не ломает TLS-сервер', () async {
+    final temp = await Directory.systemTemp.createTemp(
+      'omniforge_lan_drop_tls_switch_fail_',
+    );
+    final cert = await generateApiTlsCertificate();
+    var tlsBroken = false;
+    final service = LanDropService(
+      bindAddress: InternetAddress.loopbackIPv4,
+      tlsContextLoader: () async {
+        if (tlsBroken) {
+          throw const LanDropTlsUnavailableException(
+            'HTTPS для LAN Drop включён, но TLS-сертификат недоступен или '
+            'истёк. Переход на HTTP без шифрования не выполняется.',
+          );
+        }
+        return cert.toServerContext();
+      },
+    );
+    addTearDown(() async {
+      await service.dispose();
+      if (await temp.exists()) await temp.delete(recursive: true);
+    });
+    final file = File(p.join(temp.path, 'secret.txt'));
+    await file.writeAsBytes(utf8.encode('секрет'), flush: true);
+
+    final session = await service.shareFiles([file], maxDownloads: 2);
+    expect(service.isTls, isTrue);
+    expect(session.urls.single, startsWith('https://127.0.0.1:'));
+
+    tlsBroken = true;
+    service.invalidateTls();
+    await expectLater(
+      service.shareFiles([file], maxDownloads: 2),
+      throwsA(
+        isA<LanDropException>().having(
+          (error) => error.message,
+          'message',
+          contains('Переход на HTTP без шифрования не выполняется'),
+        ),
+      ),
+    );
+    // Новых сессий нет, сервер не переключился на HTTP.
+    expect(service.sessions, hasLength(1));
+    expect(service.sessions.single.token, session.token);
+    expect(service.isTls, isTrue);
+    expect(
+      service.sessions.single.urls.single,
+      startsWith('https://127.0.0.1:'),
+    );
+  });
 }

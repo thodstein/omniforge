@@ -353,9 +353,21 @@ void main() {
       );
       await _waitForText(tester, 'PDF: сжатие');
       await _waitForText(tester, 'OCR: распознавание');
-      expect(find.byTooltip('Отправить на телефон / ПК'), findsOneWidget);
 
-      await _tapAsync(tester, find.byTooltip('Отправить на телефон / ПК'));
+      // LAN Drop находится в меню действий задания (у задания с результатом).
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('job-actions-job-done')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('job-lan-drop-job-done')),
+        findsOneWidget,
+      );
+      await _tapAsync(
+        tester,
+        find.byKey(const ValueKey<String>('job-lan-drop-job-done')),
+      );
       await tester.pump();
       await _waitForText(tester, 'http://127.0.0.1:');
       expect(find.text('Передача на телефон / ПК'), findsOneWidget);
