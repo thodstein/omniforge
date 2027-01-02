@@ -1912,6 +1912,16 @@ ListView в `pipelines_test`, `TextEditingController` в диалоге скри
 (`--timeout=120s`), ложный секрет в `mcp_server_test`, `lib/core/pdf/pdf_timestamp.dart` в allowlist
 аудита сетевых импортёров.
 
+**CI и релиз `auto-latest` build 30 (push `87c3449`, run
+[53232751213](https://github.com/thodstein/omniforge/actions/runs/53232751213), 2027-01-02T01:58:54Z →
+02:11:50Z, success за 12m56s):** Guards & harness checks 39 с; Flutter analyze & tests 439 с (Linux);
+Windows x64 359 с (release с `OmniForgeShellExt.dll`, AOT CLI, ZIP **26 321 459 Б**, установщик
+`OmniForge-setup-0.1.0.exe` **20 244 528 Б**); Android 632 с (universal APK **261 368 500 Б**, `arm64-v8a`
+**111 109 268 Б**, `armeabi-v7a` **99 983 108 Б**, `x86_64` **122 512 518 Б**, AAB **233 145 160 Б**, JVM-тесты,
+`apksigner`); Publish 130 с. Манифест `updates/omniforge_update.json`: build 30, version 0.1.0, `released_at`
+2027-01-02T02:09:56Z; SHA-256 Windows `2be6bf79…`, universal APK `d833ef84…`, arm64 `b3ad6379…`, armv7
+`8c5f383d…`; `Publish Dependencies` не перезапускался (пакеты `deps-latest`/ветка `deps` не менялись).
+
 **Что осталось из объёма девятого прохода**
 
 - UI-режимы для новых заданий не добавлены в экраны `ocr_tools_screen` (штрихкоды/книги/история/визуальный
