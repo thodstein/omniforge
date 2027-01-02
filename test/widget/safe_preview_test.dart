@@ -6,6 +6,8 @@ import 'package:archive/archive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:omniforge/core/l10n/app_localizations.dart';
+import 'package:omniforge/core/markdown/markdown_converter.dart';
 import 'package:omniforge/core/providers.dart';
 import 'package:omniforge/core/storage/app_paths.dart';
 import 'package:omniforge/engines/base_engine.dart';
@@ -83,6 +85,62 @@ String _buildEml() {
       '\r\n'
       '${base64.encode(utf8.encode('attachment data'))}\r\n'
       '--mix-boundary--\r\n';
+}
+
+Uint8List _buildXlsx() {
+  return MarkdownConverter.toXlsx(
+    '# Отчёт\n\n| Товар | Цена |\n| --- | --- |\n| Хлеб | 42 |\n',
+  );
+}
+
+Uint8List _buildOdt() {
+  const content = '''<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+ xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+ <office:body><office:text>
+   <text:h text:outline-level="1">Заголовок ODT</text:h>
+   <text:p>Текст из ODT-документа</text:p>
+ </office:text></office:body>
+</office:document-content>''';
+  final archive = Archive()
+    ..add(ArchiveFile.bytes('content.xml', utf8.encode(content)));
+  return ZipEncoder().encodeBytes(archive);
+}
+
+List<int> _buildRtf() {
+  final source =
+      r"{\rtf1\ansi\ansicpg1251\deff0"
+      r"\pard \'cf\'f0\'e8\'e2\'e5\'f2 \'e8\'e7 RTF\par}";
+  return latin1.encode(source);
+}
+
+Uint8List _buildEpub() {
+  const container =
+      '<?xml version="1.0" encoding="UTF-8"?>'
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+      '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+      'media-type="application/oebps-package+xml"/></rootfiles></container>';
+  const opf =
+      '<?xml version="1.0" encoding="UTF-8"?>'
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+      '<dc:title>Книга EPUB</dc:title></metadata>'
+      '<manifest><item id="ch1" href="ch1.xhtml" '
+      'media-type="application/xhtml+xml"/></manifest>'
+      '<spine><itemref idref="ch1"/></spine></package>';
+  const chapter =
+      '<?xml version="1.0" encoding="UTF-8"?>'
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+      '<h1>Глава книги</h1><p>Текст главы EPUB.</p>'
+      '<script>alert("bad")</script></body></html>';
+  final archive = Archive()
+    ..add(ArchiveFile.bytes('mimetype', utf8.encode('application/epub+zip')))
+    ..add(ArchiveFile.bytes('META-INF/container.xml', utf8.encode(container)))
+    ..add(ArchiveFile.bytes('OEBPS/content.opf', utf8.encode(opf)))
+    ..add(ArchiveFile.bytes('OEBPS/ch1.xhtml', utf8.encode(chapter)));
+  return ZipEncoder().encodeBytes(archive);
 }
 
 class _PreviewHarness {
@@ -374,6 +432,80 @@ void main() {
       await h.dispose(tester);
     },
   );
+
+  testWidgets(
+    'Безопасный просмотр XLSX, ODT и RTF: извлечённый текст и подписи видов',
+    (tester) async {
+      _setSurface(tester, const Size(800, 1600));
+      final h = (await tester.runAsync(_PreviewHarness.create))!;
+      addTearDown(() async {
+        await h.dispose(tester);
+      });
+      final l10n = const AppLocalizations(Locale('ru'));
+
+      final xlsx = File(p.join(h.sandbox.path, 'report.xlsx'));
+      final odt = File(p.join(h.sandbox.path, 'doc.odt'));
+      final rtf = File(p.join(h.sandbox.path, 'letter.rtf'));
+      await tester.runAsync(() async {
+        await xlsx.writeAsBytes(_buildXlsx(), flush: true);
+        await odt.writeAsBytes(_buildOdt(), flush: true);
+        await rtf.writeAsBytes(_buildRtf(), flush: true);
+      });
+
+      await tester.pumpWidget(
+        h.app(SafePreviewScreen(key: UniqueKey(), initialFile: xlsx.path)),
+      );
+      await _waitForText(tester, 'Хлеб');
+      expect(_hasText(l10n.tr('preview.kind.xlsx')), isTrue);
+      expect(_hasText('42'), isTrue);
+
+      await tester.pumpWidget(
+        h.app(SafePreviewScreen(key: UniqueKey(), initialFile: odt.path)),
+      );
+      await _waitForText(tester, 'Текст из ODT-документа');
+      expect(_hasText(l10n.tr('preview.kind.odf')), isTrue);
+
+      await tester.pumpWidget(
+        h.app(SafePreviewScreen(key: UniqueKey(), initialFile: rtf.path)),
+      );
+      await _waitForText(tester, 'Привет из RTF');
+      expect(_hasText(l10n.tr('preview.kind.rtf')), isTrue);
+      await h.dispose(tester);
+    },
+  );
+
+  testWidgets('Безопасный просмотр EPUB и ошибки повреждённых XLSX/ODT/RTF', (
+    tester,
+  ) async {
+    _setSurface(tester, const Size(800, 1600));
+    final h = (await tester.runAsync(_PreviewHarness.create))!;
+    addTearDown(() async {
+      await h.dispose(tester);
+    });
+    final l10n = const AppLocalizations(Locale('ru'));
+
+    final epub = File(p.join(h.sandbox.path, 'book.epub'));
+    final badXlsx = File(p.join(h.sandbox.path, 'broken.xlsx'));
+    await tester.runAsync(() async {
+      await epub.writeAsBytes(_buildEpub(), flush: true);
+      await badXlsx.writeAsString('это не архив', flush: true);
+    });
+
+    await tester.pumpWidget(
+      h.app(SafePreviewScreen(key: UniqueKey(), initialFile: epub.path)),
+    );
+    await _waitForText(tester, 'Текст главы EPUB.');
+    expect(_hasText(l10n.tr('preview.kind.epub')), isTrue);
+    expect(_hasText('Книга EPUB'), isTrue);
+    expect(_hasText('alert'), isFalse);
+
+    await tester.pumpWidget(
+      h.app(SafePreviewScreen(key: UniqueKey(), initialFile: badXlsx.path)),
+    );
+    await _waitForText(tester, 'Недопустимый XLSX');
+    expect(find.text('Повторить'), findsOneWidget);
+    await h.dispose(tester);
+  });
 
   testWidgets(
     'Хаб инструментов: карточка «Безопасный просмотр» открывает экран',

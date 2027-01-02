@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../../core/text/text_studio.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/omni_components.dart';
 import 'utilities_common.dart';
@@ -13,7 +14,8 @@ final RegExp _wordsRegExp = RegExp(r'\S+');
 final RegExp _lineBreakRegExp = RegExp(r'\r\n|\r|\n');
 
 /// Экран «Текстовые инструменты»: офлайн-статистика, преобразование регистра,
-/// очистка строк, Base64 и URL-кодирование. Все операции выполняются локально.
+/// очистка строк, Base64/URL-кодирование, регулярные выражения, форматирование
+/// JSON/YAML/XML и построчное сравнение текстов. Всё выполняется локально.
 class TextToolsScreen extends StatefulWidget {
   const TextToolsScreen({super.key, this.initialInput = ''});
 
@@ -26,8 +28,16 @@ class TextToolsScreen extends StatefulWidget {
 
 class _TextToolsScreenState extends State<TextToolsScreen> {
   late final TextEditingController _inputController;
+  final TextEditingController _regexPatternController = TextEditingController();
+  final TextEditingController _regexReplacementController =
+      TextEditingController();
+  final TextEditingController _diffController = TextEditingController();
   String _output = '';
   String? _error;
+  String? _diffStats;
+  bool _regexIgnoreCase = false;
+  bool _regexMultiline = false;
+  bool _regexDotAll = false;
 
   @override
   void initState() {
@@ -38,6 +48,9 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
   @override
   void dispose() {
     _inputController.dispose();
+    _regexPatternController.dispose();
+    _regexReplacementController.dispose();
+    _diffController.dispose();
     super.dispose();
   }
 
@@ -52,6 +65,7 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
     setState(() {
       _output = result;
       _error = null;
+      _diffStats = null;
     });
   }
 
@@ -59,6 +73,7 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
     setState(() {
       _output = '';
       _error = message;
+      _diffStats = null;
     });
   }
 
@@ -155,6 +170,7 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
     setState(() {
       _output = input;
       _error = null;
+      _diffStats = null;
     });
   }
 
@@ -163,6 +179,7 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
     setState(() {
       _output = '';
       _error = null;
+      _diffStats = null;
     });
   }
 
@@ -210,6 +227,120 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
         ),
       );
     }
+  }
+
+  void _regexFind() {
+    final l10n = AppLocalizations.of(context);
+    try {
+      final matches = TextStudio.regexFindAll(
+        _inputController.text,
+        _regexPatternController.text,
+        caseSensitive: !_regexIgnoreCase,
+        multiline: _regexMultiline,
+        dotAll: _regexDotAll,
+      );
+      if (matches.isEmpty) {
+        _applyResult(l10n.tr('utilities.textTools.regexNoMatches'));
+        return;
+      }
+      final buffer = StringBuffer();
+      for (var i = 0; i < matches.length; i++) {
+        final match = matches[i];
+        if (i > 0) buffer.writeln();
+        buffer.write('${i + 1}. [${match.offset}..${match.end}] ${match.text}');
+        final parts = <String>[];
+        for (var group = 0; group < match.groups.length; group++) {
+          final value = match.groups[group];
+          if (value != null) parts.add('${group + 1}=$value');
+        }
+        for (final entry in match.namedGroups.entries) {
+          final value = entry.value;
+          if (value != null) parts.add('${entry.key}=$value');
+        }
+        if (parts.isNotEmpty) buffer.write(' | ${parts.join(', ')}');
+      }
+      _applyResult(buffer.toString());
+    } on Object catch (error) {
+      _applyRegexError(l10n, error);
+    }
+  }
+
+  void _regexReplace() {
+    final l10n = AppLocalizations.of(context);
+    try {
+      _applyResult(
+        TextStudio.regexReplace(
+          _inputController.text,
+          _regexPatternController.text,
+          _regexReplacementController.text,
+          caseSensitive: !_regexIgnoreCase,
+          multiline: _regexMultiline,
+          dotAll: _regexDotAll,
+        ),
+      );
+    } on Object catch (error) {
+      _applyRegexError(l10n, error);
+    }
+  }
+
+  void _applyRegexError(AppLocalizations l10n, Object error) {
+    _applyError(
+      l10n.tr(
+        'utilities.textTools.regexError',
+        params: <String, String>{'error': describeObjectError(l10n, error)},
+      ),
+    );
+  }
+
+  void _runParseTransform(
+    String Function(String) transform, {
+    String? successMessage,
+  }) {
+    final l10n = AppLocalizations.of(context);
+    try {
+      final result = transform(_inputController.text);
+      _applyResult(successMessage ?? result);
+    } on Object catch (error) {
+      _applyError(
+        l10n.tr(
+          'utilities.textTools.parseError',
+          params: <String, String>{'error': describeObjectError(l10n, error)},
+        ),
+      );
+    }
+  }
+
+  void _validateParse(
+    void Function(String) validate,
+    String successMessageKey,
+  ) {
+    final l10n = AppLocalizations.of(context);
+    _runParseTransform((input) {
+      validate(input);
+      return '';
+    }, successMessage: l10n.tr(successMessageKey));
+  }
+
+  void _runDiff() {
+    final l10n = AppLocalizations.of(context);
+    final result = TextStudio.diffLines(
+      _inputController.text,
+      _diffController.text,
+    );
+    final stats = l10n.tr(
+      'utilities.textTools.diffStats',
+      params: <String, String>{
+        'added': '${result.added}',
+        'removed': '${result.removed}',
+        'changed': '${result.changed}',
+        'unchanged': '${result.unchanged}',
+      },
+    );
+    setState(() {
+      _output = TextStudio.formatDiff(result);
+      _error = null;
+      _diffStats = stats;
+    });
   }
 
   int _countChars(String text) => text.runes.length;
@@ -375,6 +506,7 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
               setState(() {
                 _output = '';
                 _error = null;
+                _diffStats = null;
               });
             },
           ),
@@ -491,6 +623,179 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
               ),
             ],
           ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.textTools.sectionRegex'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          TextField(
+            key: const ValueKey<String>('texttools-regex-pattern'),
+            controller: _regexPatternController,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.textTools.regexPatternLabel'),
+              hintText: l10n.tr('utilities.textTools.regexPatternHint'),
+            ),
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          TextField(
+            key: const ValueKey<String>('texttools-regex-replacement'),
+            controller: _regexReplacementController,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.textTools.regexReplacementLabel'),
+              hintText: l10n.tr('utilities.textTools.regexReplacementHint'),
+            ),
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              FilterChip(
+                key: const ValueKey<String>('texttools-regex-ignore-case'),
+                label: Text(l10n.tr('utilities.textTools.regexIgnoreCase')),
+                selected: _regexIgnoreCase,
+                onSelected: (value) => setState(() => _regexIgnoreCase = value),
+              ),
+              FilterChip(
+                key: const ValueKey<String>('texttools-regex-multiline'),
+                label: Text(l10n.tr('utilities.textTools.regexMultiline')),
+                selected: _regexMultiline,
+                onSelected: (value) => setState(() => _regexMultiline = value),
+              ),
+              FilterChip(
+                key: const ValueKey<String>('texttools-regex-dotall'),
+                label: Text(l10n.tr('utilities.textTools.regexDotAll')),
+                selected: _regexDotAll,
+                onSelected: (value) => setState(() => _regexDotAll = value),
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-regex-find'),
+                icon: Icons.search,
+                labelKey: 'utilities.textTools.regexFind',
+                onPressed: _regexFind,
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-regex-replace'),
+                icon: Icons.find_replace,
+                labelKey: 'utilities.textTools.regexReplace',
+                onPressed: _regexReplace,
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.textTools.sectionParse'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-json-pretty'),
+                icon: Icons.format_align_left,
+                labelKey: 'utilities.textTools.parseJsonPretty',
+                onPressed: () => _runParseTransform(TextStudio.jsonPretty),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-json-minify'),
+                icon: Icons.compress,
+                labelKey: 'utilities.textTools.parseJsonMinify',
+                onPressed: () => _runParseTransform(TextStudio.jsonMinify),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-json-validate'),
+                icon: Icons.rule,
+                labelKey: 'utilities.textTools.parseJsonValidate',
+                onPressed: () => _validateParse(
+                  TextStudio.jsonValidate,
+                  'utilities.textTools.parseValidJson',
+                ),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-yaml-pretty'),
+                icon: Icons.format_list_bulleted,
+                labelKey: 'utilities.textTools.parseYamlPretty',
+                onPressed: () => _runParseTransform(TextStudio.yamlPretty),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-yaml-validate'),
+                icon: Icons.fact_check_outlined,
+                labelKey: 'utilities.textTools.parseYamlValidate',
+                onPressed: () => _validateParse(
+                  TextStudio.yamlValidate,
+                  'utilities.textTools.parseValidYaml',
+                ),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-xml-pretty'),
+                icon: Icons.code,
+                labelKey: 'utilities.textTools.parseXmlPretty',
+                onPressed: () => _runParseTransform(TextStudio.xmlPretty),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-xml-validate'),
+                icon: Icons.verified_outlined,
+                labelKey: 'utilities.textTools.parseXmlValidate',
+                onPressed: () => _validateParse(
+                  TextStudio.xmlValidate,
+                  'utilities.textTools.parseValidXml',
+                ),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-json-to-yaml'),
+                icon: Icons.swap_vert,
+                labelKey: 'utilities.textTools.parseJsonToYaml',
+                onPressed: () => _runParseTransform(TextStudio.jsonToYaml),
+              ),
+              _actionButton(
+                key: const ValueKey<String>('texttools-parse-yaml-to-json'),
+                icon: Icons.swap_horiz,
+                labelKey: 'utilities.textTools.parseYamlToJson',
+                onPressed: () => _runParseTransform(TextStudio.yamlToJson),
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpace.lg),
+          Text(
+            l10n.tr('utilities.textTools.sectionDiff'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          TextField(
+            key: const ValueKey<String>('texttools-diff-input'),
+            controller: _diffController,
+            maxLines: null,
+            minLines: 4,
+            keyboardType: TextInputType.multiline,
+            decoration: InputDecoration(
+              labelText: l10n.tr('utilities.textTools.diffInputLabel'),
+              hintText: l10n.tr('utilities.textTools.diffInputHint'),
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: OmniSpace.sm),
+          Wrap(
+            spacing: OmniSpace.sm,
+            runSpacing: OmniSpace.sm,
+            children: <Widget>[
+              _actionButton(
+                key: const ValueKey<String>('texttools-diff-run'),
+                icon: Icons.compare_arrows,
+                labelKey: 'utilities.textTools.diffRun',
+                onPressed: _runDiff,
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -536,6 +841,17 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
             ],
           ),
           const SizedBox(height: OmniSpace.md),
+          if (_diffStats != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: OmniSpace.sm),
+              child: Text(
+                _diffStats!,
+                key: const ValueKey<String>('texttools-diff-stats'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
           if (_error != null)
             UtilitiesErrorBox(
               key: const ValueKey<String>('texttools-error'),
@@ -556,7 +872,9 @@ class _TextToolsScreenState extends State<TextToolsScreen> {
                 child: SelectableText(
                   _output,
                   key: const ValueKey<String>('texttools-output'),
-                  style: theme.textTheme.bodyMedium,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontFamily: _diffStats == null ? null : AppTheme.monoFont,
+                  ),
                 ),
               ),
             ),

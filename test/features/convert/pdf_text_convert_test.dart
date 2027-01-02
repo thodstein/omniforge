@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:archive/archive.dart';
 import 'package:omniforge/core/jobs/job_queue.dart';
+import 'package:omniforge/core/markdown/markdown.dart';
 import 'package:omniforge/core/process/cancellation.dart';
 import 'package:omniforge/core/process/temp_file_manager.dart';
 import 'package:omniforge/core/storage/app_database.dart';
@@ -224,6 +226,75 @@ void main() {
     expect(html, isNot(contains('<строка>')));
     expect(engine.lastPassword, 'secret-password');
     expect(jobMetrics(job)['converter'], 'pdf-text');
+    h.expectTempCleaned();
+  });
+
+  test(
+    'convert.file: PDF → DOCX (Markdown → OOXML, текст и заголовок)',
+    () async {
+      final job = await h.runJob('convert.file', <String, Object?>{
+        'source': source.path,
+        'targetFormat': 'docx',
+      });
+      final output = File(jobOutputs(job).single);
+      expect(p.basename(output.path), 'report.docx');
+      final bytes = await output.readAsBytes();
+      expect(String.fromCharCodes(bytes.sublist(0, 2)), 'PK');
+      final markdown = DocxToMarkdown.convert(bytes);
+      expect(markdown, contains('Вторая строка'));
+      expect(markdown, contains('Третья строка'));
+      expect(jobMetrics(job)['converter'], 'pdf-text');
+      expect(jobMetrics(job)['output_format'], 'docx');
+      h.expectTempCleaned();
+    },
+  );
+
+  test('convert.file: PDF → EPUB (контейнер EPUB и текст страниц)', () async {
+    final job = await h.runJob('convert.file', <String, Object?>{
+      'source': source.path,
+      'targetFormat': 'epub',
+    });
+    final output = File(jobOutputs(job).single);
+    expect(p.basename(output.path), 'report.epub');
+    final archive = ZipDecoder().decodeBytes(await output.readAsBytes());
+    final files = archive.files.where((file) => file.isFile).toList();
+    final names = files.map((file) => file.name).toList();
+    expect(names, contains('META-INF/container.xml'));
+    final content = files
+        .map(
+          (file) => utf8.decode(
+            file.readBytes() ?? const <int>[],
+            allowMalformed: true,
+          ),
+        )
+        .join('\n');
+    expect(content, contains('Третья строка'));
+    expect(content, contains('Вторая строка'));
+    expect(jobMetrics(job)['converter'], 'pdf-text');
+    expect(jobMetrics(job)['output_format'], 'epub');
+    h.expectTempCleaned();
+  });
+
+  test('convert.file: PDF → XLSX (лист на страницу, строки текста)', () async {
+    final job = await h.runJob('convert.file', <String, Object?>{
+      'source': source.path,
+      'targetFormat': 'xlsx',
+    });
+    final output = File(jobOutputs(job).single);
+    expect(p.basename(output.path), 'report.xlsx');
+    final bytes = await output.readAsBytes();
+    final archive = ZipDecoder().decodeBytes(bytes);
+    String entry(String name) =>
+        utf8.decode(archive.findFile(name)!.readBytes()!, allowMalformed: true);
+    final workbook = entry('xl/workbook.xml');
+    expect(workbook, contains('Страница 1'));
+    expect(workbook, contains('Страница 2'));
+    expect(entry('xl/worksheets/sheet1.xml'), contains('Вторая строка'));
+    expect(entry('xl/worksheets/sheet2.xml'), contains('Третья строка'));
+    final markdown = MarkdownConverter.fromXlsx(bytes);
+    expect(markdown, contains('Третья строка'));
+    expect(jobMetrics(job)['converter'], 'pdf-text');
+    expect(jobMetrics(job)['output_format'], 'xlsx');
     h.expectTempCleaned();
   });
 

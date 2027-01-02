@@ -76,8 +76,11 @@ class _OmniForgeAppState extends ConsumerState<OmniForgeApp> {
       navigatorKey: _navigatorKey,
       title: 'OmniForge',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
+      theme: AppTheme.light(accentId: settings.accentId),
+      darkTheme: AppTheme.dark(
+        accentId: settings.accentId,
+        amoled: settings.amoledDark,
+      ),
       themeMode: settings.themeMode,
       locale: Locale(settings.languageCode),
       supportedLocales: AppLocalizations.supportedLocales,

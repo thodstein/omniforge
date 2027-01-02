@@ -1,16 +1,26 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
 import '../../core/error/app_exception.dart';
+import '../../core/image/cube_lut.dart';
+import '../../core/image/filter_library.dart';
 import '../../core/image/image_adjustments.dart';
+import '../../core/image/image_collage.dart';
+import '../../core/image/image_compare.dart';
+import '../../core/image/image_curves.dart';
 import '../../core/image/image_encoding.dart';
 import '../../core/image/image_grid_splitter.dart';
+import '../../core/image/image_id_photo.dart';
+import '../../core/image/image_pixel_utils.dart';
+import '../../core/image/image_privacy.dart';
+import '../../core/image/image_watermark.dart';
 import '../../core/image/jpeg_exif_editor.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
-import '../../engines/image/image_engine.dart';
+import '../../engines/image/imagemagick_engine.dart';
 
 /// Регистрирует обработчики заданий обработки изображений в очереди.
 void registerImageJobHandlers(JobQueueService queue, ImageEngine engine) {
@@ -50,6 +60,20 @@ void registerImageJobHandlers(JobQueueService queue, ImageEngine engine) {
   );
   queue.registerHandler('image.split', (context) => _split(context));
   queue.registerHandler('image.adjust', (context) => _adjust(context));
+  queue.registerHandler(
+    'image.watermark',
+    (context) => _watermark(context, engine),
+  );
+  queue.registerHandler('image.collage', (context) => _collage(context));
+  queue.registerHandler('image.compare', (context) => _compare(context));
+  queue.registerHandler('image.curves', (context) => _curves(context));
+  queue.registerHandler('image.lut', (context) => _lut(context));
+  queue.registerHandler('image.filter', (context) => _filter(context));
+  queue.registerHandler(
+    'image.privacyRedact',
+    (context) => _privacyRedact(context),
+  );
+  queue.registerHandler('image.idPhoto', (context) => _idPhoto(context));
 }
 
 Future<File> _requireSource(JobRunContext context) async {
@@ -1228,6 +1252,845 @@ Future<JobOutcome> _adjust(JobRunContext context) async {
       'gamma': gamma,
       'exposure': exposure,
       'hue': hue,
+    },
+  );
+}
+
+int? _optionalIntOption(JobRunContext context, String key, String label) {
+  final raw = context.input[key];
+  if (raw == null) return null;
+  if (raw is int) return raw;
+  if (raw is num) {
+    if (!raw.isFinite || raw != raw.roundToDouble()) {
+      throw EngineException('Параметр «$label» должен быть целым числом.');
+    }
+    return raw.toInt();
+  }
+  final text = '$raw'.trim();
+  if (text.isEmpty) return null;
+  final parsed = int.tryParse(text);
+  if (parsed == null) {
+    throw EngineException('Параметр «$label» должен быть целым числом.');
+  }
+  return parsed;
+}
+
+/// Кодирует [image] в формат [resolved], пишет во временный каталог задания и
+/// атомарно коммитит результат с суффиксом [suffix].
+Future<String> _encodeAndCommit(
+  JobRunContext context, {
+  required File source,
+  required img.Image image,
+  required ResolvedImageFormat resolved,
+  required String suffix,
+  required int? quality,
+}) async {
+  final bytes = encodeImageOutput(
+    image,
+    format: resolved.format,
+    quality: quality,
+  );
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.${resolved.extension}',
+    suffix: suffix,
+  );
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '${suffix}_staged.${resolved.extension}',
+    ),
+  );
+  await staged.writeAsBytes(bytes, flush: true);
+  context.cancel.throwIfCancelled();
+  return _commitResult(context, staged: staged, targetPath: targetPath);
+}
+
+Future<JobOutcome> _watermark(JobRunContext context, ImageEngine engine) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final text = context.stringOption('text');
+  final watermarkImagePath = context.stringOption('watermarkImage');
+  if (text == null && watermarkImagePath == null) {
+    throw const EngineException(
+      'Укажите текст (text) или файл изображения (watermarkImage) '
+      'для водяного знака.',
+    );
+  }
+  File? watermarkFile;
+  if (watermarkImagePath != null) {
+    watermarkFile = File(watermarkImagePath);
+    if (!await watermarkFile.exists()) {
+      throw EngineException(
+        'Файл изображения водяного знака не найден: $watermarkImagePath',
+      );
+    }
+  }
+  final options = ImageWatermark.validateOptions(
+    position: context.stringOption('position'),
+    opacity: _optionalNumberOption(context, 'opacity', 'Прозрачность'),
+    scale: _optionalNumberOption(context, 'scale', 'Масштаб'),
+    rotation: _optionalNumberOption(context, 'rotation', 'Поворот'),
+    margin: _optionalIntOption(context, 'margin', 'Отступ'),
+  );
+  final fontSize = ImageWatermark.validateFontSize(
+    _optionalIntOption(context, 'fontSize', 'Размер шрифта'),
+  );
+  final color = parseHexColor(
+    context.input['color'],
+    label: 'Цвет',
+    fallback: rgbWhite,
+  );
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final resolved = resolveImageOutputFormat(
+    sourceExtension: _sourceExtension(source, fallback: ''),
+    requested: formatRaw,
+  );
+  final layers = <String>[
+    if (text != null) 'текст',
+    if (watermarkFile != null) 'изображение',
+  ];
+  context.log(
+    'info',
+    'Водяной знак ${p.basename(source.path)}: ${layers.join(' + ')}, '
+        'позиция ${watermarkPositionName(options.position)}, '
+        'прозрачность ${options.opacity.round()}%',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final base = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  var result = base;
+  if (text != null) {
+    context.progress(0.2, stage: 'Подготовка текста');
+    final label = await _renderWatermarkTextLayer(
+      context,
+      engine,
+      text: text,
+      fontSize: fontSize,
+      color: color,
+    );
+    context.cancel.throwIfCancelled();
+    context.progress(0.45, stage: 'Наложение текста');
+    final layer = ImageWatermark.prepareTextLayer(base, label, options);
+    result = ImageWatermark.apply(result, layer, options);
+    context.cancel.throwIfCancelled();
+  }
+  if (watermarkFile != null) {
+    context.progress(0.6, stage: 'Подготовка изображения знака');
+    final watermarkImage = decodeImageBytes(await watermarkFile.readAsBytes());
+    context.cancel.throwIfCancelled();
+    context.progress(0.75, stage: 'Наложение знака');
+    final layer = ImageWatermark.prepareImageLayer(
+      base,
+      watermarkImage,
+      options,
+    );
+    result = ImageWatermark.apply(result, layer, options);
+    context.cancel.throwIfCancelled();
+  }
+  context.progress(0.9, stage: 'Сохранение результата');
+  final committed = await _encodeAndCommit(
+    context,
+    source: source,
+    image: result,
+    resolved: resolved,
+    suffix: '_watermark',
+    quality: quality,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'position': watermarkPositionName(options.position),
+      'opacity': options.opacity,
+      'scale': options.scale,
+      'rotation': options.rotation,
+      'font_size': text != null ? fontSize : null,
+      'margin': options.margin,
+      'color': color.hex,
+      'has_text': text != null,
+      'has_image': watermarkFile != null,
+      'width': result.width,
+      'height': result.height,
+      'format': resolved.format,
+      'extension': resolved.extension,
+      'quality': quality,
+    },
+  );
+}
+
+Future<img.Image> _renderWatermarkTextLayer(
+  JobRunContext context,
+  ImageEngine engine, {
+  required String text,
+  required int fontSize,
+  required RgbColor color,
+}) async {
+  if (engine is ImageMagickEngine && engine.isInstalled) {
+    final fontPath = resolveWatermarkFontPath();
+    if (fontPath != null) {
+      final labelFile = File(
+        context.workspace.resolveInside(
+          context.workspace.outputDir,
+          'watermark_label.png',
+        ),
+      );
+      await engine.renderTextLabel(
+        labelFile,
+        text: text,
+        fontPath: fontPath,
+        fontSize: fontSize,
+        colorHex: color.hex,
+        cancel: context.cancel,
+      );
+      context.cancel.throwIfCancelled();
+      return decodeImageBytes(await labelFile.readAsBytes());
+    }
+    if (ImageWatermark.isAsciiText(text)) {
+      return ImageWatermark.renderAsciiTextLayer(
+        text,
+        fontSize: fontSize,
+        color: color,
+      );
+    }
+    throw const EngineException(
+      'Не найден TTF-шрифт с поддержкой кириллицы для ImageMagick '
+      '(assets/fonts/Roboto-Regular.ttf). Задайте переменную окружения '
+      'OMNIFORGE_WATERMARK_FONT или используйте изображение водяного знака.',
+    );
+  }
+  if (!ImageWatermark.isAsciiText(text)) {
+    throw const EngineException(
+      'Текстовый водяной знак с кириллицей требует ImageMagick '
+      '(engines/magick.exe) и TTF-шрифт. Установите движок '
+      '(scripts/fetch_engines.ps1) или задайте watermarkImage.',
+    );
+  }
+  return ImageWatermark.renderAsciiTextLayer(
+    text,
+    fontSize: fontSize,
+    color: color,
+  );
+}
+
+Future<JobOutcome> _collage(JobRunContext context) async {
+  final inputs = await _requireInputs(context, minCount: 1);
+  var bytesIn = 0;
+  for (final input in inputs) {
+    bytesIn += await input.length();
+  }
+  final columns =
+      _optionalIntOption(context, 'columns', 'Число колонок') ??
+      ImageCollage.defaultColumns;
+  checkIntRange(
+    columns,
+    ImageCollage.minColumns,
+    ImageCollage.maxColumns,
+    'Число колонок',
+  );
+  final spacing =
+      _optionalIntOption(context, 'spacing', 'Отступ') ??
+      ImageCollage.defaultSpacing;
+  checkIntRange(
+    spacing,
+    ImageCollage.minSpacing,
+    ImageCollage.maxSpacing,
+    'Отступ',
+  );
+  final cellSize =
+      _optionalIntOption(context, 'cellSize', 'Размер ячейки') ??
+      ImageCollage.defaultCellSize;
+  checkIntRange(
+    cellSize,
+    ImageCollage.minCellSize,
+    ImageCollage.maxCellSize,
+    'Размер ячейки',
+  );
+  final background = parseHexColor(
+    context.input['background'],
+    label: 'Фон',
+    fallback: rgbWhite,
+  );
+  final fit = ImageCollage.normalizeFit(context.input['fit']);
+  final formatRaw = context.stringOption('format') ?? 'jpg';
+  final format = normalizeImageExtension(formatRaw);
+  if (!kSelectableImageOutputFormats.contains(format)) {
+    throw EngineException(
+      'Формат «$formatRaw» не поддерживается. Доступны: jpg, png, webp.',
+    );
+  }
+  final quality = _optionalQuality(context) ?? defaultImageEncodeQuality;
+  context.log(
+    'info',
+    'Коллаж: ${inputs.length} изображений, колонок $columns, '
+        'ячейка $cellSize px, отступ $spacing px ($fit), '
+        'фон ${background.hex}',
+  );
+  context.progress(0.05, stage: 'Чтение изображений');
+  final images = <img.Image>[];
+  for (var i = 0; i < inputs.length; i++) {
+    context.cancel.throwIfCancelled();
+    images.add(decodeImageBytes(await inputs[i].readAsBytes()));
+    context.progress(
+      0.05 + 0.55 * ((i + 1) / inputs.length),
+      stage: 'Чтение изображения ${i + 1}/${inputs.length}',
+    );
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.7, stage: 'Сборка коллажа');
+  final result = ImageCollage.compose(
+    images,
+    columns: columns,
+    spacing: spacing,
+    background: background,
+    cellSize: cellSize,
+    fit: fit,
+  );
+  final rows = ImageCollage.rowsFor(inputs.length, columns);
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final targetPath = planOutputPath(
+    sourcePath: inputs.first.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.$format',
+    suffix: '_collage',
+  );
+  final encoded = encodeImageOutput(result, format: format, quality: quality);
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'collage_staged.$format',
+    ),
+  );
+  await staged.writeAsBytes(encoded, flush: true);
+  context.cancel.throwIfCancelled();
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'inputs': inputs.length,
+      'columns': columns,
+      'rows': rows,
+      'tile_w': cellSize,
+      'tile_h': cellSize,
+      'width': result.width,
+      'height': result.height,
+      'spacing': spacing,
+      'cell_size': cellSize,
+      'fit': fit,
+      'background': background.hex,
+      'format': format,
+      'quality': quality,
+    },
+  );
+}
+
+Future<JobOutcome> _compare(JobRunContext context) async {
+  final rawInputs = context.input['inputs'];
+  final files = <File>[];
+  if (rawInputs is List) {
+    for (final item in rawInputs) {
+      final path = '$item'.trim();
+      if (path.isNotEmpty) files.add(File(path));
+    }
+    if (files.length != 2) {
+      throw EngineException(
+        'Для сравнения нужно ровно 2 изображения '
+        '(передано ${files.length}).',
+      );
+    }
+  } else {
+    final sourcePath = context.sourcePath;
+    if (sourcePath == null) {
+      throw const EngineException('Не указан первый файл сравнения (source).');
+    }
+    files.add(File(sourcePath));
+    final comparePath = context.stringOption('compareWith');
+    if (comparePath == null) {
+      throw const EngineException(
+        'Укажите второй файл (compareWith) или список inputs из двух '
+        'изображений.',
+      );
+    }
+    files.add(File(comparePath));
+  }
+  for (final file in files) {
+    if (!await file.exists()) {
+      throw EngineException('Исходный файл не найден: ${file.path}');
+    }
+  }
+  final mode = parseImageCompareMode(context.stringOption('mode'));
+  final tolerance =
+      _optionalIntOption(context, 'tolerance', 'Порог различий') ?? 0;
+  checkIntRange(tolerance, 0, 255, 'Порог различий');
+  var bytesIn = 0;
+  for (final file in files) {
+    bytesIn += await file.length();
+  }
+  context.log(
+    'info',
+    'Сравнение ${p.basename(files[0].path)} и ${p.basename(files[1].path)} '
+        '(${imageCompareModeName(mode)})',
+  );
+  context.progress(0.05, stage: 'Чтение изображений');
+  final first = decodeImageBytes(await files[0].readAsBytes());
+  final second = decodeImageBytes(await files[1].readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.4, stage: 'Сравнение');
+  final result = ImageCompare.compare(
+    first,
+    second,
+    mode: mode,
+    tolerance: tolerance,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.8, stage: 'Сохранение результата');
+  final suffix = mode == ImageCompareMode.difference ? '_diff' : '_compare';
+  final targetPath = planOutputPath(
+    sourcePath: files[0].path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.png',
+    suffix: suffix,
+  );
+  final encoded = encodeImageOutput(result.output, format: 'png');
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'compare_staged.png',
+    ),
+  );
+  await staged.writeAsBytes(encoded, flush: true);
+  context.cancel.throwIfCancelled();
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final bytesOut = await File(committed).length();
+  context.log(
+    'info',
+    'Различий: ${result.differentPixels} px '
+        '(${result.differentPercent.toStringAsFixed(2)}%), '
+        'средняя разница ${result.meanAbsDiff.toStringAsFixed(2)}',
+  );
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'mode': imageCompareModeName(mode),
+      'width': result.width,
+      'height': result.height,
+      'different_pixels': result.differentPixels,
+      'different_percent': result.differentPercent,
+      'mean_abs_diff': result.meanAbsDiff,
+      'max_abs_diff': result.maxAbsDiff,
+      'tolerance': tolerance,
+      'source_width_a': result.sourceWidthA,
+      'source_height_a': result.sourceHeightA,
+      'source_width_b': result.sourceWidthB,
+      'source_height_b': result.sourceHeightB,
+      'output_width': result.output.width,
+      'output_height': result.output.height,
+    },
+  );
+}
+
+Future<JobOutcome> _curves(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final channel = ImageCurves.normalizeChannel(context.input['channel']);
+  final points = ImageCurves.parsePoints(context.input['points']);
+  final black =
+      _optionalNumberOption(context, 'black', 'Чёрная точка') ??
+      ImageCurves.defaultBlack;
+  final white =
+      _optionalNumberOption(context, 'white', 'Белая точка') ??
+      ImageCurves.defaultWhite;
+  final gamma =
+      _optionalNumberOption(context, 'gamma', 'Гамма') ??
+      ImageCurves.defaultGamma;
+  ImageCurves.validateLevels(black: black, white: white, gamma: gamma);
+  final identity =
+      points == null &&
+      black == ImageCurves.defaultBlack &&
+      white == ImageCurves.defaultWhite &&
+      gamma == ImageCurves.defaultGamma;
+  if (identity) {
+    throw const EngineException(
+      'Не заданы параметры кривых: укажите points, black/white или gamma.',
+    );
+  }
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final resolved = resolveImageOutputFormat(
+    sourceExtension: _sourceExtension(source, fallback: ''),
+    requested: formatRaw,
+  );
+  context.log(
+    'info',
+    'Кривые ${p.basename(source.path)}: канал $channel, '
+        'точек ${points?.length ?? 0}, гамма ${formatRangeNumber(gamma)}',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final decoded = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.35, stage: 'Применение кривых');
+  final result = ImageCurves.apply(
+    decoded,
+    channel: channel,
+    points: points,
+    black: black,
+    white: white,
+    gamma: gamma,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final committed = await _encodeAndCommit(
+    context,
+    source: source,
+    image: result,
+    resolved: resolved,
+    suffix: '_curves',
+    quality: quality,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'channel': channel,
+      'points': ImageCurves.formatPoints(points),
+      'points_count': points?.length ?? 0,
+      'black': black,
+      'white': white,
+      'gamma': gamma,
+      'width': result.width,
+      'height': result.height,
+      'format': resolved.format,
+      'extension': resolved.extension,
+      'quality': quality,
+    },
+  );
+}
+
+Future<JobOutcome> _lut(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final lutPath = context.stringOption('lutPath');
+  if (lutPath == null) {
+    throw const EngineException('Не указан путь к файлу LUT (lutPath).');
+  }
+  if (await FileSystemEntity.isDirectory(lutPath)) {
+    throw EngineException('Путь LUT указывает на каталог, а не файл: $lutPath');
+  }
+  final lutFile = File(lutPath);
+  if (!await lutFile.exists()) {
+    throw EngineException('Файл LUT не найден: $lutPath');
+  }
+  final lutBytes = await lutFile.length();
+  if (lutBytes > CubeLut.maxFileBytes) {
+    throw EngineException(
+      'Файл LUT слишком большой: $lutBytes Б (лимит 16 МБ).',
+    );
+  }
+  final intensity =
+      _optionalNumberOption(context, 'intensity', 'Интенсивность') ?? 100;
+  checkDoubleRange(intensity, 0, 100, 'Интенсивность');
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final resolved = resolveImageOutputFormat(
+    sourceExtension: _sourceExtension(source, fallback: ''),
+    requested: formatRaw,
+  );
+  context.log(
+    'info',
+    'LUT ${p.basename(lutPath)} → ${p.basename(source.path)} '
+        '(интенсивность ${formatRangeNumber(intensity)}%)',
+  );
+  context.progress(0.1, stage: 'Чтение LUT');
+  final lut = CubeLut.parseBytes(await lutFile.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.3, stage: 'Чтение изображения');
+  final decoded = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.5, stage: 'Применение LUT ${lut.size}³');
+  final result = lut.apply(decoded, intensity: intensity / 100);
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final committed = await _encodeAndCommit(
+    context,
+    source: source,
+    image: result,
+    resolved: resolved,
+    suffix: '_lut',
+    quality: quality,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'lut_size': lut.size,
+      'intensity': intensity,
+      'title': lut.title,
+      'width': result.width,
+      'height': result.height,
+      'format': resolved.format,
+      'extension': resolved.extension,
+      'quality': quality,
+    },
+  );
+}
+
+Future<JobOutcome> _filter(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final presetRaw = context.stringOption('preset');
+  if (presetRaw == null) {
+    throw const EngineException('Не указан фильтр (preset).');
+  }
+  final preset = ImageFilterLibrary.normalizePreset(presetRaw);
+  final strength =
+      _optionalIntOption(context, 'strength', 'Сила эффекта') ?? 100;
+  checkIntRange(strength, 0, 100, 'Сила эффекта');
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final resolved = resolveImageOutputFormat(
+    sourceExtension: _sourceExtension(source, fallback: ''),
+    requested: formatRaw,
+  );
+  context.log(
+    'info',
+    'Фильтр ${p.basename(source.path)}: $preset '
+        '(${ImageFilterLibrary.presetTitles[preset] ?? preset}), '
+        'сила $strength%',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final decoded = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.35, stage: 'Применение фильтра');
+  final result = ImageFilterLibrary.apply(
+    decoded,
+    preset: preset,
+    strength: strength,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final committed = await _encodeAndCommit(
+    context,
+    source: source,
+    image: result,
+    resolved: resolved,
+    suffix: '_$preset',
+    quality: quality,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'preset': preset,
+      'preset_title': ImageFilterLibrary.presetTitles[preset],
+      'strength': strength,
+      'width': result.width,
+      'height': result.height,
+      'format': resolved.format,
+      'extension': resolved.extension,
+      'quality': quality,
+    },
+  );
+}
+
+Future<JobOutcome> _privacyRedact(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final regions = parsePrivacyRegions(context.input['regions']);
+  if (regions.isEmpty) {
+    throw const EngineException('Не заданы области приватности (regions).');
+  }
+  final formatRaw = context.stringOption('format') ?? 'keep';
+  final quality = _optionalQuality(context);
+  final resolved = resolveImageOutputFormat(
+    sourceExtension: _sourceExtension(source, fallback: ''),
+    requested: formatRaw,
+  );
+  final modes = regions
+      .map((region) => privacyModeName(region.mode))
+      .toList(growable: false);
+  final modeCounts = <String, int>{};
+  for (final mode in modes) {
+    modeCounts[mode] = (modeCounts[mode] ?? 0) + 1;
+  }
+  context.log(
+    'info',
+    'Редакция приватности ${p.basename(source.path)}: '
+        'областей ${regions.length} '
+        '(${modeCounts.entries.map((entry) => '${entry.key}: ${entry.value}').join(', ')})',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final decoded = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.35, stage: 'Редакция областей');
+  final result = ImagePrivacyRedactor.apply(decoded, regions);
+  context.cancel.throwIfCancelled();
+  context.progress(0.85, stage: 'Сохранение результата');
+  final committed = await _encodeAndCommit(
+    context,
+    source: source,
+    image: result,
+    resolved: resolved,
+    suffix: '_redacted',
+    quality: quality,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'regions': regions.length,
+      'modes': modes,
+      'mode_counts': modeCounts,
+      'width': result.width,
+      'height': result.height,
+      'format': resolved.format,
+      'extension': resolved.extension,
+      'quality': quality,
+    },
+  );
+}
+
+Future<JobOutcome> _idPhoto(JobRunContext context) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final preset = IdPhotoPreset.parse(context.input['preset']);
+  final dpi =
+      _optionalIntOption(context, 'dpi', 'DPI') ?? IdPhotoMaker.defaultDpi;
+  checkIntRange(dpi, IdPhotoMaker.minDpi, IdPhotoMaker.maxDpi, 'DPI');
+  final offsetX = _optionalNumberOption(context, 'offsetX', 'Сдвиг по X') ?? 0;
+  final offsetY = _optionalNumberOption(context, 'offsetY', 'Сдвиг по Y') ?? 0;
+  checkDoubleRange(
+    offsetX,
+    IdPhotoMaker.minOffset,
+    IdPhotoMaker.maxOffset,
+    'Сдвиг по X',
+  );
+  checkDoubleRange(
+    offsetY,
+    IdPhotoMaker.minOffset,
+    IdPhotoMaker.maxOffset,
+    'Сдвиг по Y',
+  );
+  final backgroundRaw = context.input['background'];
+  final backgroundText = backgroundRaw == null ? '' : '$backgroundRaw'.trim();
+  if (backgroundText.isNotEmpty) {
+    throw const EngineException(
+      'Замена фона (background) не поддерживается: маттинг отсутствует. '
+      'Уберите параметр background.',
+    );
+  }
+  final formatRaw = context.stringOption('format') ?? 'jpg';
+  final format = normalizeImageExtension(formatRaw);
+  if (!kSelectableImageOutputFormats.contains(format)) {
+    throw EngineException(
+      'Формат «$formatRaw» не поддерживается. Доступны: jpg, png, webp.',
+    );
+  }
+  final quality =
+      _optionalIntOption(context, 'quality', 'Качество') ??
+      IdPhotoMaker.defaultQuality;
+  checkIntRange(
+    quality,
+    IdPhotoMaker.minQuality,
+    IdPhotoMaker.maxQuality,
+    'Качество',
+  );
+  context.log(
+    'info',
+    'Фото на документ ${p.basename(source.path)}: пресет ${preset.id} '
+        '(${preset.title}), $dpi DPI',
+  );
+  context.progress(0.05, stage: 'Чтение изображения');
+  final decoded = decodeImageBytes(await source.readAsBytes());
+  context.cancel.throwIfCancelled();
+  context.progress(0.4, stage: 'Кадрирование и масштабирование');
+  final result = IdPhotoMaker.compose(
+    decoded,
+    preset: preset,
+    dpi: dpi,
+    offsetX: offsetX,
+    offsetY: offsetY,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.8, stage: 'Сохранение результата');
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.$format',
+    suffix: '_idphoto',
+  );
+  final encoded = encodeImageOutput(
+    result.image,
+    format: format,
+    quality: quality,
+  );
+  final staged = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'idphoto_staged.$format',
+    ),
+  );
+  await staged.writeAsBytes(encoded, flush: true);
+  context.cancel.throwIfCancelled();
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'preset': preset.id,
+      'preset_title': preset.title,
+      'width': result.width,
+      'height': result.height,
+      'dpi': dpi,
+      'offset_x': result.offsetX,
+      'offset_y': result.offsetY,
+      'crop_x': result.cropX,
+      'crop_y': result.cropY,
+      'crop_width': result.cropWidth,
+      'crop_height': result.cropHeight,
+      'source_width': result.sourceWidth,
+      'source_height': result.sourceHeight,
+      'format': format,
+      'quality': quality,
     },
   );
 }

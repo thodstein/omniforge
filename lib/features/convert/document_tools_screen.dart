@@ -83,6 +83,23 @@ class _ValidationError implements Exception {
   final String message;
 }
 
+/// Целевые форматы пакетной конвертации ZIP-архивов (`convert.zip`).
+const List<String> kZipConvertTargets = <String>[
+  'pdf',
+  'docx',
+  'md',
+  'txt',
+  'html',
+  'epub',
+  'xlsx',
+  'csv',
+  'json',
+  'jpg',
+  'png',
+  'webp',
+  'mp3',
+];
+
 typedef _Engines = ({
   DocumentConvertEngine libreOffice,
   DocumentConvertEngine pandoc,
@@ -131,6 +148,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
   String? _outputDir;
 
   String? _convertTarget;
+  String? _setAllTarget;
   bool _convertStripMetadata = false;
   bool _convertGrayscale = false;
   bool _convertAutoOrient = true;
@@ -181,6 +199,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         added++;
       }
     }
+    if (added > 0) _setAllTarget = null;
     return added;
   }
 
@@ -213,7 +232,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       switch (_mode) {
         case DocumentToolMode.convert:
           type = FileType.custom;
-          allowed = ConversionRegistry.inputExtensions;
+          allowed = <String>[...ConversionRegistry.inputExtensions, 'zip'];
         case DocumentToolMode.mail:
           type = FileType.custom;
           allowed = const <String>['eml', 'msg'];
@@ -298,6 +317,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       _files.clear();
       _fileKeys.clear();
       _renamePlan = null;
+      _setAllTarget = null;
     });
   }
 
@@ -306,6 +326,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
       _files.remove(path);
       _fileKeys.remove(_keyFor(path));
       _renamePlan = null;
+      _setAllTarget = null;
     });
   }
 
@@ -432,10 +453,19 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
 
   /* -------------------------------------------------- цели конвертации */
 
+  bool _isZipPath(String path) =>
+      ConversionRegistry.extensionOfPath(path) == 'zip';
+
+  bool get _hasZipFiles => _files.any(_isZipPath);
+
+  bool get _hasRegularFiles => _files.any((path) => !_isZipPath(path));
+
   List<String> _commonConvertTargets() {
     if (_files.isEmpty) return const <String>[];
+    final regular = _files.where((path) => !_isZipPath(path)).toList();
+    if (regular.isEmpty) return const <String>[];
     Set<String>? common;
-    for (final path in _files) {
+    for (final path in regular) {
       final ext = ConversionRegistry.extensionOfPath(path);
       final targets = ConversionRegistry.targetsFor(ext).toSet();
       common = common == null ? targets : common.intersection(targets);
@@ -443,12 +473,48 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     }
     if (common == null || common.isEmpty) return const <String>[];
     final ordered = ConversionRegistry.targetsFor(
-      ConversionRegistry.extensionOfPath(_files.first),
+      ConversionRegistry.extensionOfPath(regular.first),
     );
     return <String>[
       for (final target in ordered)
         if (common.contains(target)) target,
     ];
+  }
+
+  /// Все целевые форматы, доступные хотя бы одному выбранному файлу (для
+  /// пакетной панели «Применить ко всем»).
+  List<String> _allConvertTargets() {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final path in _files) {
+      if (_isZipPath(path)) {
+        for (final target in kZipConvertTargets) {
+          if (seen.add(target)) result.add(target);
+        }
+        continue;
+      }
+      final ext = ConversionRegistry.extensionOfPath(path);
+      for (final target in ConversionRegistry.targetsFor(ext)) {
+        if (seen.add(target)) result.add(target);
+      }
+    }
+    return result;
+  }
+
+  /// Целевые форматы основного селектора: общие цели обычных файлов,
+  /// фиксированный набор для ZIP-режима или выбранная пакетная цель.
+  List<String> _convertTargets() {
+    if (_files.isEmpty) return const <String>[];
+    final hasZip = _hasZipFiles;
+    final hasRegular = _hasRegularFiles;
+    if (hasZip && hasRegular) return const <String>[];
+    final base = hasZip ? kZipConvertTargets : _commonConvertTargets();
+    final chosen = _convertTarget;
+    if (chosen == null || base.contains(chosen)) return base;
+    if (!hasZip && _allConvertTargets().contains(chosen)) {
+      return <String>[chosen, ...base];
+    }
+    return base;
   }
 
   String? _effectiveConvertTarget(List<String> targets) {
@@ -535,7 +601,38 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
     }
     switch (_mode) {
       case DocumentToolMode.convert:
-        final targets = _commonConvertTargets();
+        final hasZip = _hasZipFiles;
+        final hasRegular = _hasRegularFiles;
+        if (hasZip && hasRegular) {
+          throw _ValidationError(l10n.tr('convert.zip.mixed'));
+        }
+        if (hasZip) {
+          final targets = _convertTargets();
+          if (targets.isEmpty) {
+            throw _ValidationError(l10n.tr('convert.noCommonTargets'));
+          }
+          final target = _effectiveConvertTarget(targets)!;
+          if (!kZipConvertTargets.contains(target)) {
+            throw _ValidationError(
+              l10n.tr(
+                'convert.zip.invalidTarget',
+                params: <String, String>{'target': target.toUpperCase()},
+              ),
+            );
+          }
+          return <JobRequest>[
+            for (final path in _files)
+              JobRequest(
+                kind: 'convert.zip',
+                input: <String, Object?>{
+                  'source': path,
+                  'targetFormat': target,
+                  ..._outputInput(),
+                },
+              ),
+          ];
+        }
+        final targets = _convertTargets();
         if (targets.isEmpty) {
           throw _ValidationError(l10n.tr('convert.noCommonTargets'));
         }
@@ -874,6 +971,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
           ..clear()
           ..addAll(_files.map(_keyFor));
         _renamePlan = null;
+        _setAllTarget = null;
       });
       _showSnack(
         l10n.tr(
@@ -1109,6 +1207,8 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         return Icons.data_object;
       case 'txt':
         return Icons.text_snippet_outlined;
+      case 'zip':
+        return Icons.folder_zip_outlined;
       default:
         return Icons.insert_drive_file_outlined;
     }
@@ -1129,11 +1229,15 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
 
     switch (_mode) {
       case DocumentToolMode.convert:
-        final targets = _commonConvertTargets();
-        final target = _effectiveConvertTarget(targets);
+        final hasZip = _hasZipFiles;
+        final hasRegular = _hasRegularFiles;
+        final mixedZip = hasZip && hasRegular;
+        final allTargets = _allConvertTargets();
+        final targets = _convertTargets();
+        final target = mixedZip ? null : _effectiveConvertTarget(targets);
         final missingFiles = <String>[];
         final requiredNames = <String>{};
-        if (target != null) {
+        if (target != null && !hasZip) {
           for (final path in _files) {
             final ext = ConversionRegistry.extensionOfPath(path);
             final route = _availableRoute(ext, target, engines);
@@ -1147,6 +1251,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         }
         canRun =
             baseCanRun &&
+            !mixedZip &&
             targets.isNotEmpty &&
             target != null &&
             missingFiles.isEmpty;
@@ -1154,6 +1259,17 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
         if (_files.isEmpty) {
           fields.add(
             Text(l10n.tr('convert.selectFilesForTargets'), style: hintStyle),
+          );
+        } else if (mixedZip) {
+          fields.add(
+            _NoticeBanner(
+              key: const ValueKey<String>('document-tools-zip-mixed'),
+              icon: Icons.info_outline,
+              background: theme.colorScheme.secondaryContainer,
+              foreground: theme.colorScheme.onSecondaryContainer,
+              title: l10n.tr('convert.zip.mixedTitle'),
+              message: l10n.tr('convert.zip.mixed'),
+            ),
           );
         } else if (target == null) {
           fields.add(
@@ -1176,45 +1292,63 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
               onChanged: (value) => setState(() => _convertTarget = value),
             ),
           );
-          final converters = _selectedConvertersLabel(
-            activeTarget,
-            engines,
-            l10n,
-          );
-          if (converters.isNotEmpty) {
-            fields.add(
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  l10n.tr(
-                    'convert.converterHint',
-                    params: <String, String>{'converter': converters},
-                  ),
-                  style: hintStyle,
-                ),
-              ),
-            );
-          }
-          if (missingFiles.isNotEmpty) {
-            final names = requiredNames.isEmpty
-                ? l10n.tr('convert.converter.unknown')
-                : requiredNames.join(', ');
+          if (hasZip) {
             fields.add(const SizedBox(height: 12));
             fields.add(
               _NoticeBanner(
-                icon: Icons.warning_amber_rounded,
-                background: theme.colorScheme.errorContainer,
-                foreground: theme.colorScheme.onErrorContainer,
-                title: l10n.tr('convert.engineUnavailable'),
-                message:
-                    '${l10n.tr('convert.routeUnavailable', params: <String, String>{'file': p.basename(missingFiles.first), 'target': activeTarget.toUpperCase(), 'converters': names})} '
-                    '${l10n.tr('convert.engineUnavailableHint')}',
+                key: const ValueKey<String>('document-tools-zip-hint'),
+                icon: Icons.folder_zip_outlined,
+                background: theme.colorScheme.secondaryContainer,
+                foreground: theme.colorScheme.onSecondaryContainer,
+                title: l10n.tr('convert.zip.title'),
+                message: l10n.tr('convert.zip.hint'),
               ),
             );
-          } else if (_isImageConvert(activeTarget, engines)) {
-            fields.add(const SizedBox(height: 16));
-            fields.addAll(_buildImageConvertOptions(l10n, theme));
+          } else {
+            final converters = _selectedConvertersLabel(
+              activeTarget,
+              engines,
+              l10n,
+            );
+            if (converters.isNotEmpty) {
+              fields.add(
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    l10n.tr(
+                      'convert.converterHint',
+                      params: <String, String>{'converter': converters},
+                    ),
+                    style: hintStyle,
+                  ),
+                ),
+              );
+            }
+            if (missingFiles.isNotEmpty) {
+              final names = requiredNames.isEmpty
+                  ? l10n.tr('convert.converter.unknown')
+                  : requiredNames.join(', ');
+              fields.add(const SizedBox(height: 12));
+              fields.add(
+                _NoticeBanner(
+                  icon: Icons.warning_amber_rounded,
+                  background: theme.colorScheme.errorContainer,
+                  foreground: theme.colorScheme.onErrorContainer,
+                  title: l10n.tr('convert.engineUnavailable'),
+                  message:
+                      '${l10n.tr('convert.routeUnavailable', params: <String, String>{'file': p.basename(missingFiles.first), 'target': activeTarget.toUpperCase(), 'converters': names})} '
+                      '${l10n.tr('convert.engineUnavailableHint')}',
+                ),
+              );
+            } else if (_isImageConvert(activeTarget, engines)) {
+              fields.add(const SizedBox(height: 16));
+              fields.addAll(_buildImageConvertOptions(l10n, theme));
+            }
           }
+        }
+        if (_files.length >= 2 && !mixedZip && allTargets.isNotEmpty) {
+          fields.add(const SizedBox(height: 16));
+          fields.add(_buildBatchPanel(l10n, theme, target, allTargets));
         }
         fields.add(const SizedBox(height: 12));
         fields.add(Text(l10n.tr('convert.hint.convert'), style: hintStyle));
@@ -1464,6 +1598,82 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
             : (value) => setState(() => _convertAutoOrient = value),
       ),
     ];
+  }
+
+  Widget _buildBatchPanel(
+    AppLocalizations l10n,
+    ThemeData theme,
+    String? currentTarget,
+    List<String> allTargets,
+  ) {
+    final selected = _setAllTarget != null && allTargets.contains(_setAllTarget)
+        ? _setAllTarget!
+        : (currentTarget != null && allTargets.contains(currentTarget)
+              ? currentTarget
+              : allTargets.first);
+    final hintStyle = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              SizedBox(
+                width: 220,
+                child: DropdownButtonFormField<String>(
+                  key: const ValueKey<String>('document-tools-set-all-target'),
+                  initialValue: selected,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: l10n.tr('convert.setAll.title'),
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: <DropdownMenuItem<String>>[
+                    for (final item in allTargets)
+                      DropdownMenuItem<String>(
+                        value: item,
+                        child: Text(
+                          item.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _processing
+                      ? null
+                      : (value) => setState(() => _setAllTarget = value),
+                ),
+              ),
+              FilledButton.tonalIcon(
+                key: const ValueKey<String>('document-tools-set-all-apply'),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                onPressed: _processing
+                    ? null
+                    : () => setState(() {
+                        _convertTarget = selected;
+                        _setAllTarget = selected;
+                      }),
+                icon: const Icon(Icons.done_all),
+                label: Text(l10n.tr('convert.setAll.apply')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(l10n.tr('convert.setAll.hint'), style: hintStyle),
+        ],
+      ),
+    );
   }
 
   Widget _buildRunButton(AppLocalizations l10n, bool canRun, String label) {
@@ -1721,6 +1931,7 @@ class _DocumentToolsScreenState extends ConsumerState<DocumentToolsScreen> {
 
 class _NoticeBanner extends StatelessWidget {
   const _NoticeBanner({
+    super.key,
     required this.icon,
     required this.background,
     required this.foreground,

@@ -38,6 +38,30 @@ String planOutputPath({
   return candidate;
 }
 
+/// Делает путь [desiredPath] свободным от конфликтов.
+///
+/// Если файл уже существует или совпадает с исходным [sourcePath], перед
+/// расширением добавляется `_2`, `_3`, … (до 9999). Каталоги не создаются —
+/// это задача вызывающего кода.
+String makeUniqueOutputPath(String desiredPath, {String? sourcePath}) {
+  final normalized = p.normalize(desiredPath);
+  bool occupied(String candidate) =>
+      File(candidate).existsSync() ||
+      (sourcePath != null && _samePath(candidate, sourcePath));
+  if (!occupied(normalized)) return normalized;
+  final dir = p.dirname(normalized);
+  final ext = p.extension(normalized);
+  final base = p.basenameWithoutExtension(normalized);
+  for (var counter = 2; counter <= 9999; counter++) {
+    final candidate = p.join(dir, '${base}_$counter$ext');
+    if (!occupied(candidate)) return candidate;
+  }
+  throw FileSystemException(
+    'Не удалось подобрать свободное имя файла',
+    normalized,
+  );
+}
+
 bool _samePath(String a, String b) {
   final left = p.normalize(File(a).absolute.path);
   final right = p.normalize(File(b).absolute.path);

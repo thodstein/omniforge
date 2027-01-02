@@ -13,6 +13,7 @@ import 'package:omniforge/core/providers.dart';
 import 'package:omniforge/core/storage/app_database.dart';
 import 'package:omniforge/core/storage/app_paths.dart';
 import 'package:omniforge/features/integration/app_bootstrap.dart';
+import 'package:omniforge/features/shell/shell_tab_provider.dart';
 import 'package:omniforge/platform/android_content_provider.dart';
 import 'package:omniforge/platform/android_external_intents.dart';
 import 'package:omniforge/platform/android_foreground_service.dart';
@@ -237,6 +238,52 @@ void main() {
       );
       expect(
         () => parseStartupArgs(<String>['--out-dir=']),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('разбирает --action ocr|compress|topdf (включая формы =)', () {
+      final ocr = parseStartupArgs(<String>[
+        '--action',
+        'OCR',
+        'scan.pdf',
+        'photo.png',
+      ]);
+      expect(ocr.action, 'ocr');
+      expect(ocr.hasAction, isTrue);
+      expect(ocr.hasPipeline, isFalse);
+      expect(ocr.isEmpty, isFalse);
+      expect(ocr.inputs, <String>['scan.pdf', 'photo.png']);
+
+      final toPdf = parseStartupArgs(<String>[
+        '--action=topdf',
+        '--out-dir=out',
+        'doc.docx',
+      ]);
+      expect(toPdf.action, 'topdf');
+      expect(toPdf.outputDir, 'out');
+      expect(toPdf.inputs, <String>['doc.docx']);
+
+      final compress = parseStartupArgs(<String>[
+        '--action',
+        'compress',
+        'a.pdf',
+      ]);
+      expect(compress.action, 'compress');
+      expect(compress.hasAction, isTrue);
+    });
+
+    test('--action без значения и неизвестное действие — FormatException', () {
+      expect(
+        () => parseStartupArgs(<String>['--action']),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => parseStartupArgs(<String>['--action=']),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => parseStartupArgs(<String>['--action', 'rm']),
         throwsA(isA<FormatException>()),
       );
     });
@@ -731,6 +778,107 @@ void main() {
         throwsA(isA<FormatException>()),
       );
     });
+
+    test(
+      'dispatchStartupAction: ocr ставит ocr.recognize для всех файлов',
+      () async {
+        final outDir = Directory(p.join(sandbox.path, 'action_out'));
+        final ids = await dispatchStartupAction(
+          args: parseStartupArgs(<String>[
+            '--action',
+            'ocr',
+            '--out-dir',
+            outDir.path,
+            '/docs/a.pdf',
+            ' /docs/b.png ',
+          ]),
+          queue: queue,
+        );
+        expect(ids, <String>['job-1', 'job-2']);
+        expect(queue.jobs, hasLength(2));
+        for (final job in queue.jobs) {
+          expect(job.kind, 'ocr.recognize');
+          expect(job.input['language'], 'mixed');
+          expect(job.input['extractRequisites'], isTrue);
+          expect(job.input['index'], isTrue);
+          expect(job.input['outputDir'], p.normalize(p.absolute(outDir.path)));
+        }
+        expect(queue.jobs[0].input['source'], '/docs/a.pdf');
+        expect(queue.jobs[1].input['source'], '/docs/b.png');
+        expect(outDir.existsSync(), isTrue);
+      },
+    );
+
+    test('dispatchStartupAction: compress — только PDF, без outputDir по умолчанию', () async {
+      final ids = await dispatchStartupAction(
+        args: parseStartupArgs(<String>['--action', 'compress', '/docs/a.PDF']),
+        queue: queue,
+      );
+      expect(ids, <String>['job-1']);
+      final job = queue.jobs.single;
+      expect(job.kind, 'pdf.compress');
+      expect(job.input['source'], '/docs/a.PDF');
+      expect(job.input.containsKey('outputDir'), isFalse);
+
+      queue.jobs.clear();
+      await expectLater(
+        dispatchStartupAction(
+          args: parseStartupArgs(<String>[
+            '--action',
+            'compress',
+            '/docs/a.pdf',
+            '/docs/note.txt',
+          ]),
+          queue: queue,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(queue.jobs, isEmpty);
+    });
+
+    test(
+      'dispatchStartupAction: topdf ставит convert.file и отклоняет PDF/пусто',
+      () async {
+        final ids = await dispatchStartupAction(
+          args: parseStartupArgs(<String>[
+            '--action',
+            'topdf',
+            '/docs/report.docx',
+            '/docs/sheet.xlsx',
+          ]),
+          queue: queue,
+        );
+        expect(ids, <String>['job-1', 'job-2']);
+        expect(queue.jobs, hasLength(2));
+        for (final job in queue.jobs) {
+          expect(job.kind, 'convert.file');
+          expect(job.input['targetFormat'], 'pdf');
+        }
+        expect(queue.jobs[0].input['source'], '/docs/report.docx');
+        expect(queue.jobs[1].input['source'], '/docs/sheet.xlsx');
+
+        queue.jobs.clear();
+        await expectLater(
+          dispatchStartupAction(
+            args: parseStartupArgs(<String>[
+              '--action',
+              'topdf',
+              '/docs/a.pdf',
+            ]),
+            queue: queue,
+          ),
+          throwsA(isA<FormatException>()),
+        );
+        await expectLater(
+          dispatchStartupAction(
+            args: parseStartupArgs(<String>['--action', 'topdf']),
+            queue: queue,
+          ),
+          throwsA(isA<FormatException>()),
+        );
+        expect(queue.jobs, isEmpty);
+      },
+    );
   });
 
   group('handleExternalIntentRequest (ActivityResult)', () {
@@ -1456,6 +1604,235 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(() async {
+        await foreground.dispose();
+        await intents.dispose();
+        await bridge.stop();
+        await shell.dispose();
+        queue.dispose();
+        await db.close();
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+    },
+  );
+
+  group('AndroidQuickActions', () {
+    const channel = MethodChannel(AndroidQuickActions.channelName);
+    late List<MethodCall> calls;
+    late Future<Object?> Function(MethodCall call)? responder;
+
+    setUp(() {
+      calls = <MethodCall>[];
+      responder = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            calls.add(call);
+            final current = responder;
+            return current == null ? null : current(call);
+          });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    Future<void> sendPlatformCall(String method, Object? arguments) async {
+      final call = MethodCall(method, arguments);
+      final data = const StandardMethodCodec().encodeMethodCall(call);
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            AndroidQuickActions.channelName,
+            data,
+            (ByteData? _) {},
+          );
+    }
+
+    test('normalizeTool принимает известные инструменты и отклоняет мусор', () {
+      expect(AndroidQuickActions.normalizeTool(' OCR '), 'ocr');
+      expect(AndroidQuickActions.normalizeTool('scanner'), 'scanner');
+      expect(AndroidQuickActions.normalizeTool('image'), 'image');
+      expect(AndroidQuickActions.normalizeTool('tools'), 'tools');
+      expect(AndroidQuickActions.normalizeTool(null), isNull);
+      expect(AndroidQuickActions.normalizeTool(''), isNull);
+      expect(AndroidQuickActions.normalizeTool('shell'), isNull);
+    });
+
+    test('доставляет onOpenTool и takePendingTool, фильтрует мусор', () async {
+      responder = (MethodCall call) async {
+        expect(call.method, 'takePendingTool');
+        return 'tools';
+      };
+      final quickActions = AndroidQuickActions(isAndroidOverride: true);
+      addTearDown(quickActions.dispose);
+      final events = <String>[];
+      final subscription = quickActions.events.listen(events.add);
+      addTearDown(subscription.cancel);
+
+      await sendPlatformCall('onOpenTool', 'ocr');
+      await sendPlatformCall('onOpenTool', 'bad');
+      await sendPlatformCall('onOpenTool', 42);
+      await sendPlatformCall('onOther', 'image');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(events, containsAll(<String>['tools', 'ocr']));
+      expect(events, hasLength(2));
+      expect(calls.single.method, 'takePendingTool');
+    });
+
+    test('на не-Android пустой поток и dispose безопасен', () async {
+      final quickActions = AndroidQuickActions(isAndroidOverride: false);
+      expect(quickActions.isSupported, isFalse);
+      expect(await quickActions.events.isEmpty, isTrue);
+      await quickActions.dispose();
+    });
+  });
+
+  testWidgets(
+    'IntegrationBootstrap: --action ocr ставит задание ocr.recognize',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sandbox = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('omniforge_action_ui_'),
+      ))!;
+      final db = AppDatabase.memory();
+      final tempManager = TempFileManager(
+        Directory(p.join(sandbox.path, 'temp')),
+      );
+      final queue = _RecordingQueue(database: db, tempFileManager: tempManager);
+      final paths = AppPaths.create(
+        dataDir: Directory(p.join(sandbox.path, 'data')),
+        systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+      );
+      final shell = WindowsShell(isWindowsOverride: false);
+      final foreground = AndroidForegroundService(isAndroidOverride: false);
+      final intents = AndroidExternalIntents(isAndroidOverride: false);
+      final bridge = AndroidContentProviderBridge(isAndroidOverride: false);
+      await tester.runAsync(() => paths.ensureDirectories());
+
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appPathsProvider.overrideWithValue(paths),
+            databaseProvider.overrideWith((ref) async => db),
+            jobQueueProvider.overrideWith((ref) async => queue),
+            windowsShellProvider.overrideWithValue(shell),
+            androidForegroundServiceProvider.overrideWithValue(foreground),
+            androidExternalIntentsProvider.overrideWithValue(intents),
+            androidContentProviderBridgeProvider.overrideWithValue(bridge),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: IntegrationBootstrap(
+              navigatorKey: navigatorKey,
+              startupArgs: <String>['--action', 'ocr', '/docs/scan.pdf'],
+              child: const Scaffold(body: Text('Готово')),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 200 && queue.jobs.isEmpty; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(find.text('Готово'), findsOneWidget);
+      expect(queue.jobs, hasLength(1));
+      expect(queue.jobs.single.kind, 'ocr.recognize');
+      expect(queue.jobs.single.input['source'], '/docs/scan.pdf');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(() async {
+        await foreground.dispose();
+        await intents.dispose();
+        await bridge.stop();
+        await shell.dispose();
+        queue.dispose();
+        await db.close();
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+    },
+  );
+
+  testWidgets(
+    'IntegrationBootstrap: быстрое действие tools выбирает вкладку инструментов',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sandbox = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('omniforge_quick_ui_'),
+      ))!;
+      final db = AppDatabase.memory();
+      final tempManager = TempFileManager(
+        Directory(p.join(sandbox.path, 'temp')),
+      );
+      final queue = _RecordingQueue(database: db, tempFileManager: tempManager);
+      final paths = AppPaths.create(
+        dataDir: Directory(p.join(sandbox.path, 'data')),
+        systemTempDir: Directory(p.join(sandbox.path, 'tmp')),
+      );
+      final shell = WindowsShell(isWindowsOverride: false);
+      final foreground = AndroidForegroundService(isAndroidOverride: false);
+      final intents = AndroidExternalIntents(isAndroidOverride: false);
+      final bridge = AndroidContentProviderBridge(isAndroidOverride: false);
+      const quickChannel = MethodChannel(AndroidQuickActions.channelName);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(quickChannel, (MethodCall call) async {
+            if (call.method == 'takePendingTool') return 'tools';
+            return null;
+          });
+      final quickActions = AndroidQuickActions(isAndroidOverride: true);
+      await tester.runAsync(() => paths.ensureDirectories());
+
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appPathsProvider.overrideWithValue(paths),
+            databaseProvider.overrideWith((ref) async => db),
+            jobQueueProvider.overrideWith((ref) async => queue),
+            windowsShellProvider.overrideWithValue(shell),
+            androidForegroundServiceProvider.overrideWithValue(foreground),
+            androidExternalIntentsProvider.overrideWithValue(intents),
+            androidContentProviderBridgeProvider.overrideWithValue(bridge),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: IntegrationBootstrap(
+              navigatorKey: navigatorKey,
+              quickActions: quickActions,
+              child: Consumer(
+                builder: (BuildContext context, WidgetRef ref, Widget? child) =>
+                    Scaffold(
+                      body: Text('tab=${ref.watch(selectedTabProvider)}'),
+                    ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 200 && find.text('tab=1').evaluate().isEmpty; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(find.text('tab=1'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(quickChannel, null);
       await tester.runAsync(() async {
         await foreground.dispose();
         await intents.dispose();

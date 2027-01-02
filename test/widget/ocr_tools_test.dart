@@ -119,6 +119,22 @@ Future<void> _pumpAsync(WidgetTester tester, {int rounds = 6}) async {
   }
 }
 
+Future<void> _waitForCondition(
+  WidgetTester tester,
+  bool Function() predicate, {
+  String reason = 'условие не выполнилось',
+  int attempts = 150,
+}) async {
+  for (var i = 0; i < attempts; i++) {
+    if (predicate()) return;
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
+    await tester.pump(const Duration(milliseconds: 5));
+  }
+  fail(reason);
+}
+
 Future<void> _waitForText(
   WidgetTester tester,
   String text, {
@@ -778,7 +794,11 @@ void main() {
       await _waitForText(tester, 'Текст из буфера обмена');
       await tester.tap(find.widgetWithText(TextButton, 'Закрыть'));
       await _pumpAsync(tester);
-      expect(h.tempManager.rootDir.listSync(), isEmpty);
+      await _waitForCondition(
+        tester,
+        () => h.tempManager.rootDir.listSync().isEmpty,
+        reason: 'Временный каталог быстрого захвата не очищен',
+      );
       await h.dispose(tester);
     },
   );

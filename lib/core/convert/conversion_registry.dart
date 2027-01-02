@@ -480,10 +480,11 @@ abstract final class ConversionRegistry {
       10,
     );
 
-    // PDF-движок (MuPDF/PDFBox): PDF → TXT / Markdown / HTML.
+    // PDF-движок (MuPDF/PDFBox): текстовый слой PDF → TXT / Markdown / HTML
+    // и документы (DOCX/EPUB — главы по страницам, XLSX — лист на страницу).
     add(
       const <String>['pdf'],
-      const <String>['txt', 'md', 'html'],
+      const <String>['txt', 'md', 'html', 'docx', 'xlsx', 'epub'],
       ConverterIds.pdfText,
       ConversionCategory.document,
       5,

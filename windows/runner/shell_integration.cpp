@@ -215,6 +215,52 @@ struct PipelineEntry {
   std::wstring title;
 };
 
+// Статические команды, которые добавляются в каскадное меню «OmniForge»
+// помимо пользовательских пайплайнов. action == nullptr означает «открыть
+// файл в приложении» (без --action).
+struct StaticMenuEntry {
+  const wchar_t *id;
+  const wchar_t *title;
+  const wchar_t *action;
+};
+
+constexpr StaticMenuEntry kStaticMenuEntries[] = {
+    {L"omni-ocr", L"Распознать текст (OmniForge)", L"ocr"},
+    {L"omni-compress-pdf", L"Сжать PDF (OmniForge)", L"compress"},
+    {L"omni-to-pdf", L"Конвертировать в PDF (OmniForge)", L"topdf"},
+    {L"omni-open", L"Открыть в OmniForge", nullptr},
+};
+constexpr size_t kStaticMenuItemCount =
+    sizeof(kStaticMenuEntries) / sizeof(kStaticMenuEntries[0]);
+
+// Записывает один пункт каскада `<menu>\shell\<id>` с подкомандой command.
+LSTATUS WriteMenuEntry(HKEY parent, const std::wstring &id,
+                       const std::wstring &title, const std::wstring &command) {
+  // Проводник читает пункты каскадного подменю из `<menu>\shell\<id>`.
+  const std::wstring item_subkey = L"shell\\" + id;
+  HKEY item_raw = nullptr;
+  LSTATUS status =
+      RegCreateKeyExW(parent, item_subkey.c_str(), 0, nullptr, 0,
+                      KEY_READ | KEY_WRITE, nullptr, &item_raw, nullptr);
+  if (status != ERROR_SUCCESS) {
+    return status;
+  }
+  ScopedRegKey item_key(item_raw);
+  status = SetRegString(item_key.key, L"MUIVerb", title);
+  if (status != ERROR_SUCCESS) {
+    return status;
+  }
+  HKEY command_raw = nullptr;
+  status =
+      RegCreateKeyExW(item_key.key, L"command", 0, nullptr, 0,
+                      KEY_READ | KEY_WRITE, nullptr, &command_raw, nullptr);
+  if (status != ERROR_SUCCESS) {
+    return status;
+  }
+  ScopedRegKey command_key(command_raw);
+  return SetRegString(command_key.key, nullptr, command);
+}
+
 // Пишет каскадное меню HKCU\Software\Classes\*\shell\OmniForge. Возвращает
 // код Win32 (ERROR_SUCCESS при успехе). Ключи закрываются RAII в любом исходе.
 LSTATUS WriteContextMenu(const std::vector<PipelineEntry> &items,
@@ -246,33 +292,23 @@ LSTATUS WriteContextMenu(const std::vector<PipelineEntry> &items,
   if (status != ERROR_SUCCESS) {
     return status;
   }
+  // Сначала статические команды OCR/PDF/открытия, затем избранные пайплайны.
+  for (const StaticMenuEntry &entry : kStaticMenuEntries) {
+    const std::wstring command =
+        entry.action == nullptr ? L"\"" + executable_path + L"\" \"%1\""
+                                : L"\"" + executable_path + L"\" --action " +
+                                      entry.action + L" \"%1\"";
+    status = WriteMenuEntry(parent.key, entry.id, entry.title, command);
+    if (status != ERROR_SUCCESS) {
+      return status;
+    }
+  }
   for (const PipelineEntry &item : items) {
-    // Проводник читает пункты каскадного подменю из `<menu>\shell\<id>`.
-    const std::wstring item_subkey = L"shell\\" + item.id;
-    HKEY item_raw = nullptr;
-    status = RegCreateKeyExW(parent.key, item_subkey.c_str(), 0, nullptr, 0,
-                             KEY_READ | KEY_WRITE, nullptr, &item_raw, nullptr);
-    if (status != ERROR_SUCCESS) {
-      return status;
-    }
-    ScopedRegKey item_key(item_raw);
-    status = SetRegString(item_key.key, L"MUIVerb", item.title);
-    if (status != ERROR_SUCCESS) {
-      return status;
-    }
-    HKEY command_raw = nullptr;
-    status =
-        RegCreateKeyExW(item_key.key, L"command", 0, nullptr, 0,
-                        KEY_READ | KEY_WRITE, nullptr, &command_raw, nullptr);
-    if (status != ERROR_SUCCESS) {
-      return status;
-    }
-    ScopedRegKey command_key(command_raw);
     // Путь к exe и id в кавычках; id и путь не содержат кавычек/управляющих
     // символов, "%1" передаёт Проводник.
     const std::wstring command =
         L"\"" + executable_path + L"\" --pipeline \"" + item.id + L"\" \"%1\"";
-    status = SetRegString(command_key.key, nullptr, command);
+    status = WriteMenuEntry(parent.key, item.id, item.title, command);
     if (status != ERROR_SUCCESS) {
       return status;
     }
@@ -655,7 +691,7 @@ void ShellIntegration::HandleRegisterContextMenu(
     return;
   }
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-  result->Success(MakeOkCountResult(items.size()));
+  result->Success(MakeOkCountResult(items.size() + kStaticMenuItemCount));
 }
 
 void ShellIntegration::HandleClearContextMenu(

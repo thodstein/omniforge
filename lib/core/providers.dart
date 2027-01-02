@@ -24,6 +24,7 @@ import '../engines/speech/whisper_engine.dart';
 import '../features/convert/convert_jobs.dart';
 import 'deps/dependency_installer.dart';
 import '../features/image_tools/image_jobs.dart';
+import '../features/image_tools/vectorize_jobs.dart';
 import '../features/ocr/ocr_jobs.dart';
 import '../features/pdf_tools/pdf_jobs.dart';
 import '../features/pipelines/pipeline_jobs.dart';
@@ -301,6 +302,7 @@ final jobQueueProvider = FutureProvider<JobQueueService>((ref) async {
     cpuExecutor: cpuExecutor,
   );
   registerImageJobHandlers(queue, ref.watch(imageEngineProvider));
+  registerVectorizeJobHandlers(queue);
   final secureCards = SecureCardsService(
     database: database,
     authService: ref.watch(authServiceProvider),

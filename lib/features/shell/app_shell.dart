@@ -102,7 +102,7 @@ const List<_SettingsPaletteSection> _settingsPaletteSections =
         'about',
         Icons.info_outline,
         'settings.data.about',
-        'о программе about версия доноры источники version donors',
+        'о программе about версия сведения version',
       ),
     ];
 

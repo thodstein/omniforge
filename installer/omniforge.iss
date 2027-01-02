@@ -63,7 +63,45 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные ярлыки:"; Flags: unchecked
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "OmniForgeShellExt.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; COM-расширение Проводника (IExplorerCommand + IThumbnailProvider WIC).
+Source: "{#StageDir}\OmniForgeShellExt.dll"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Per-user (HKCU) регистрация COM-расширения — без прав администратора.
+; Путь установки читает OmniForgeShellExt.dll (fallback — каталог DLL).
+Root: HKCU; Subkey: "Software\OmniForge"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletekey
+
+; CLSID OmniForgeExplorerCommand (IExplorerCommand + IEnumExplorerCommand).
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{B7E4C3A2-6F1D-4E8A-9C35-2D7A1F0B6E41}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{B7E4C3A2-6F1D-4E8A-9C35-2D7A1F0B6E41}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\OmniForgeShellExt.dll"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{B7E4C3A2-6F1D-4E8A-9C35-2D7A1F0B6E41}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+
+; CLSID OmniForgeThumbnailProvider (IThumbnailProvider + IInitializeWithStream).
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\OmniForgeShellExt.dll"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+
+; IExplorerCommand регистрируется документированным значением ExplorerCommandHandler
+; в ключе verb (ContextMenuHandlers предназначен для IContextMenu/IShellExtInit и с
+; IExplorerCommand не работает). Отдельное имя verb, чтобы не конфликтовать с
+; каскадным меню «OmniForge» (пайплайны пользователя).
+Root: HKCU; Subkey: "Software\Classes\*\shell\OmniForgeQuick"; ValueType: string; ValueName: "MUIVerb"; ValueData: "OmniForge: быстрые действия"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\OmniForgeQuick"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\omniforge.exe"
+Root: HKCU; Subkey: "Software\Classes\*\shell\OmniForgeQuick"; ValueType: string; ValueName: "ExplorerCommandHandler"; ValueData: "{{B7E4C3A2-6F1D-4E8A-9C35-2D7A1F0B6E41}"
+
+; Миниатюры (IThumbnailProvider): jpg/png/bmp/gif/tif/tiff/webp. Обработчик
+; использует WIC (те же системные кодеки), применяет EXIF-ориентацию и
+; ограничивает сторону 256 px; при ошибке возвращает E_FAIL — Проводник
+; показывает штатную иконку.
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.jpg\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.jpeg\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.png\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bmp\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gif\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tif\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tiff\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.webp\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueName: ""; ValueData: "{{C3A9F1D4-2B6E-4C57-8A10-5E9D2F7C4B83}"; Flags: uninsdeletekey
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "OmniForge — офлайн-инструменты для документов"

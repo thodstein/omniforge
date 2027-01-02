@@ -13,10 +13,14 @@ import '../../core/error/app_exception.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/logging/app_logger.dart';
+import '../../core/pdf/pades_signer.dart';
+import '../../core/pdf/pdf_auto_ops.dart';
 import '../../core/pdf/pdf_extraction.dart';
 import '../../core/pdf/pdf_overlay_builder.dart';
 import '../../core/pdf/pdf_print_layout.dart';
+import '../../core/pdf/pdf_print_vector.dart';
 import '../../core/pdf/pdf_redaction_planner.dart';
+import '../../core/pdf/pdf_timestamp.dart';
 import '../../core/pdf/pdfa_validator.dart';
 import '../../core/pdf/pii_detector.dart';
 import '../../core/pdf/stamp_image_processor.dart';
@@ -37,6 +41,7 @@ void registerPdfJobHandlers(
   PdfEngine engine, {
   SecureCardsService? secureCards,
   PdfExtractionService? extractionService,
+  TimestampClient? timestampClient,
 }) {
   queue.registerHandler('pdf.merge', (c) => _merge(c, engine, queue));
   queue.registerHandler('pdf.split', (c) => _split(c, engine));
@@ -75,6 +80,16 @@ void registerPdfJobHandlers(
   queue.registerHandler('pdf.metadata', (c) => _metadataJob(c, engine));
   queue.registerHandler('pdf.toImages', (c) => _toImages(c, engine));
   queue.registerHandler('pdf.flatten', (c) => _flattenJob(c, engine));
+  queue.registerHandler(
+    'pdf.sign',
+    (c) => _signPdf(c, engine, timestampClient),
+  );
+  queue.registerHandler(
+    'pdf.accessibility',
+    (c) => _accessibilityJob(c, engine),
+  );
+  queue.registerHandler('pdf.removeBlank', (c) => _removeBlankJob(c, engine));
+  queue.registerHandler('pdf.autoRotate', (c) => _autoRotateJob(c, engine));
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -697,38 +712,15 @@ Future<bool> _isBlankPage(
   Directory work,
   String? password,
   JobRunContext context,
-) async {
-  final text = await engine.extractText(
-    source,
-    password: password,
-    pageIndex: pageIndex,
-    cancel: context.cancel,
-  );
-  if (text.replaceAll(RegExp(r'[\s\f]+'), '').isNotEmpty) return false;
-  final png = File(p.join(work.path, 'blank_$pageIndex.png'));
-  await engine.renderPage(
+) {
+  return isPdfPageBlank(
+    engine,
     source,
     pageIndex,
-    png,
-    dpi: 48,
+    work,
     password: password,
     cancel: context.cancel,
   );
-  final image = img.decodePng(await png.readAsBytes());
-  if (image == null) return false;
-  final threshold = math.max(8, (image.width * image.height * 0.0006).round());
-  var ink = 0;
-  for (var y = 0; y < image.height; y += 2) {
-    for (var x = 0; x < image.width; x += 2) {
-      final pixel = image.getPixel(x, y);
-      final luma = 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
-      if (luma < 235) {
-        ink++;
-        if (ink > threshold) return false;
-      }
-    }
-  }
-  return true;
 }
 
 /* --------------------------------------------------------------- compress */
@@ -2265,6 +2257,29 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
             '${landscape ? 'альбомная' : 'портретная'} ориентация, '
             'страниц $pageCount, DPI $dpi',
       );
+      final vectorOutcome = await _tryVectorPrintLayout(
+        context,
+        source: source,
+        password: password,
+        plan: PdfPrintPlan.nUp(
+          perSheet: perSheet,
+          landscape: landscape,
+          dpi: dpi,
+          gap: gap,
+          margin: margin,
+          borders: borders,
+        ),
+        suffix: '_nup$perSheet',
+        metrics: <String, Object?>{
+          'layout': 'nUp',
+          'per_sheet': perSheet,
+          'sheets': (pageCount + perSheet - 1) ~/ perSheet,
+          'source_pages': pageCount,
+          'dpi': dpi,
+          'landscape': landscape,
+        },
+      );
+      if (vectorOutcome != null) return vectorOutcome;
       final sheets = <Uint8List>[];
       final chunkSize = perSheet * 4;
       final work = Directory(
@@ -2327,6 +2342,7 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
           'source_pages': pageCount,
           'dpi': dpi,
           'landscape': landscape,
+          'print_engine': 'raster',
         },
       );
 
@@ -2335,6 +2351,21 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
         'info',
         'Буклет (2 стр./сторона, A4 landscape): страниц $pageCount, DPI $dpi',
       );
+      final vectorOutcome = await _tryVectorPrintLayout(
+        context,
+        source: source,
+        password: password,
+        plan: PdfPrintPlan.booklet(dpi: dpi),
+        suffix: '_booklet',
+        metrics: <String, Object?>{
+          'layout': 'booklet',
+          'sheets': ((pageCount + 3) ~/ 4) * 2,
+          'source_pages': pageCount,
+          'padded_pages': ((pageCount + 3) ~/ 4) * 4,
+          'dpi': dpi,
+        },
+      );
+      if (vectorOutcome != null) return vectorOutcome;
       final work = Directory(
         context.workspace.resolveInside(
           context.workspace.outputDir,
@@ -2379,6 +2410,7 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
           'source_pages': pageCount,
           'padded_pages': ((pageCount + 3) ~/ 4) * 4,
           'dpi': dpi,
+          'print_engine': 'raster',
         },
       );
 
@@ -2430,6 +2462,66 @@ Future<JobOutcome> _printLayout(JobRunContext context, PdfEngine engine) async {
         'Неизвестная печатная раскладка «$layout» (nUp, booklet, spread).',
       );
   }
+}
+
+/// Пробует собрать печатную раскладку векторно (PyMuPDF-сайдкар) до
+/// растрового рендера. Возвращает результат задания или `null`, если
+/// векторный путь недоступен/не удался — тогда используется растровый фолбэк.
+Future<JobOutcome?> _tryVectorPrintLayout(
+  JobRunContext context, {
+  required File source,
+  required String? password,
+  required PdfPrintPlan plan,
+  required String suffix,
+  required Map<String, Object?> metrics,
+}) async {
+  if (!context.boolOption('vector', fallback: true)) return null;
+  final staged = _stageFile(context, 'print_vector.pdf');
+  try {
+    await PdfPrintVector().render(
+      source: source,
+      target: staged,
+      plan: plan,
+      password: password,
+      cancel: context.cancel,
+      workDir: context.workspace.outputDir,
+    );
+  } on CancelledException {
+    rethrow;
+  } on PdfPrintVectorUnavailable catch (error) {
+    context.log(
+      'warn',
+      'Векторная печать недоступна (${error.message}) — растровый фолбэк.',
+    );
+    return null;
+  } on Object catch (error) {
+    context.log(
+      'warn',
+      'Векторная печать не удалась ($error) — растровый фолбэк.',
+    );
+    return null;
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.9, stage: 'Проверка и сохранение');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: suffix,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      ...metrics,
+      'print_engine': 'vector',
+      'vector': true,
+      'output_bytes': bytesOut,
+    },
+  );
 }
 
 Future<JobOutcome> _commitPrintSheets(
@@ -3633,6 +3725,476 @@ Future<JobOutcome> _flattenJob(JobRunContext context, PdfEngine engine) async {
       'remove_annotations': removeAnnotations,
       'forms': forms,
       'pages': afterInfo.pageCount,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* ----------------------------------------------------------- PAdES-подпись */
+
+/// `pdf.sign`: PAdES-подпись PDF (detached CMS SignedData, SHA-256,
+/// RSA PKCS#1 v1.5, subFilter `adobe.pkcs7.detached`) инкрементальным
+/// обновлением без изменения исходных байтов.
+///
+/// Вход: `source`, `certPath` (PEM/DER сертификат или PKCS#12 `.p12`/`.pfx`),
+/// `certPassword?`, `keyPath?` (PEM/DER ключ, если сертификат отдельно),
+/// `keyPassword?`, `fieldName?` (по умолчанию свободное `Signature1`,
+/// `Signature2`, …), `reason?`, `location?`, `contactInfo?`, `timestampUrl?`
+/// (RFC 3161; сеть только при явно заданном URL), `outputDir?`, `password?`.
+/// Результат: `<base>_signed.pdf`.
+Future<JobOutcome> _signPdf(
+  JobRunContext context,
+  PdfEngine engine,
+  TimestampClient? timestampClient,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final certPath = context.stringOption('certPath');
+  if (certPath == null) {
+    throw const EngineException(
+      'Укажите файл сертификата (certPath) — PEM/DER или PKCS#12 (.p12/.pfx).',
+    );
+  }
+  final certFile = File(certPath);
+  if (!await certFile.exists()) {
+    throw EngineException('Файл сертификата не найден: $certPath');
+  }
+  final keyPath = context.stringOption('keyPath');
+  Uint8List? keyBytes;
+  if (keyPath != null) {
+    final keyFile = File(keyPath);
+    if (!await keyFile.exists()) {
+      throw EngineException('Файл закрытого ключа не найден: $keyPath');
+    }
+    keyBytes = await keyFile.readAsBytes();
+  }
+  final certBytes = await certFile.readAsBytes();
+  final extension = p.extension(certPath).toLowerCase();
+  final PadesSigningIdentity identity;
+  try {
+    identity = PadesCredentialLoader.load(
+      certOrStoreBytes: certBytes,
+      privateKeyBytes: keyBytes,
+      certPassword: context.stringOption('certPassword'),
+      keyPassword: context.stringOption('keyPassword'),
+      pkcs12: extension == '.p12' || extension == '.pfx' ? true : null,
+    );
+  } on PadesSignException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  if (identity.expired) {
+    context.log(
+      'warn',
+      'Срок действия сертификата подписанта истёк '
+          '(${identity.certificate.notAfter?.toUtc().toIso8601String() ?? 'неизвестно'}).',
+    );
+  } else if (identity.notYetValid) {
+    context.log(
+      'warn',
+      'Сертификат подписанта ещё не вступил в силу '
+          '(${identity.certificate.notBefore?.toUtc().toIso8601String() ?? 'неизвестно'}).',
+    );
+  }
+  final info = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (info.encrypted) {
+    throw const EngineException(
+      'Подписание зашифрованных PDF не поддерживается: сначала снимите '
+      'защиту (pdf.decrypt).',
+    );
+  }
+  final pdfBytes = await source.readAsBytes();
+  final fieldName = context.stringOption('fieldName');
+  final timestampUrl = context.stringOption('timestampUrl');
+  final reason = context.stringOption('reason');
+  final location = context.stringOption('location');
+  final contactInfo = context.stringOption('contactInfo');
+  final signerLabel =
+      identity.commonName ?? identity.organization ?? 'сертификат X.509';
+  context.log(
+    'info',
+    'Подписание PDF ${p.basename(source.path)}: $signerLabel'
+        '${fieldName != null ? ', поле $fieldName' : ''}'
+        '${timestampUrl != null ? ', метка времени RFC 3161' : ', без метки времени'}',
+  );
+  context.progress(0.15, stage: 'Формирование подписи CMS');
+  final PadesSignResult result;
+  try {
+    result = await PadesSigner.sign(
+      pdfBytes: pdfBytes,
+      identity: identity,
+      options: PadesSignOptions(
+        fieldName: fieldName,
+        reason: reason,
+        location: location,
+        contactInfo: contactInfo,
+        timestampUrl: timestampUrl,
+      ),
+      timestampClient: timestampClient,
+    );
+  } on PadesSignException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.75, stage: 'Сохранение подписанного PDF');
+  final staged = _stageFile(context, 'signed.pdf');
+  await staged.writeAsBytes(result.pdfBytes, flush: true);
+  context.progress(0.9, stage: 'Проверка целостности');
+  final valid = await engine.validate(staged, cancel: context.cancel);
+  if (!valid) {
+    throw const EngineException(
+      'Подписанный PDF не прошёл структурную проверку.',
+    );
+  }
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_signed',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  final signerName =
+      identity.commonName ?? identity.organization ?? 'Не указано';
+  context.log(
+    'info',
+    'PDF подписан: поле ${result.fieldName}, подписант $signerName, '
+        'CMS ${result.signatureBytes} Б'
+        '${result.timestamped ? ', метка времени ${result.timestampGenTime}' : ''}',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: pdfBytes.length,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'signed': true,
+      'field_name': result.fieldName,
+      'signer_name': signerName,
+      'signer_organization': identity.organization,
+      'signer_common_name': identity.commonName,
+      'digest_sha256': result.digestSha256Hex,
+      'byte_range': result.byteRange,
+      'timestamped': result.timestamped,
+      if (result.timestampUrl != null) 'timestamp_url': result.timestampUrl,
+      if (result.timestampGenTime != null)
+        'timestamp_time': result.timestampGenTime,
+      'algorithm': result.algorithm,
+      'output_bytes': bytesOut,
+      'pages': info.pageCount,
+      'certificate_expired': identity.expired,
+      'certificate_not_yet_valid': identity.notYetValid,
+      'certificate_valid_now': identity.validNow,
+      'certificate_not_before': identity.certificate.notBefore
+          ?.toUtc()
+          .toIso8601String(),
+      'certificate_not_after': identity.certificate.notAfter
+          ?.toUtc()
+          .toIso8601String(),
+      'signature_bytes': result.signatureBytes,
+    },
+  );
+}
+
+/* ------------------------------------------------------ доступность PDF */
+
+/// `pdf.accessibility`: структурный отчёт доступности PDF (не сертификация
+/// PDF/UA или WCAG).
+///
+/// Вход: `source`, `password?`, `outputDir?`. Результат:
+/// `<base>_accessibility.json` (UTF-8) с признаками `/MarkInfo`, `/Marked`,
+/// `/StructTreeRoot`, `/Lang`, `/Alt`, `/Tabs`, `/DisplayDocTitle`, заголовком
+/// метаданных, закладками, текстовым слоем по страницам, оценкой 0…100 и
+/// списком замечаний на русском.
+Future<JobOutcome> _accessibilityJob(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  context.progress(0.05, stage: 'Чтение структуры PDF');
+  final info = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (info.pageCount <= 0) {
+    throw const EngineException('В PDF не найдено ни одной страницы.');
+  }
+  final bytes = await source.readAsBytes();
+  final metadata = await engine.readMetadata(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  final outlines = await engine.outlines(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.progress(0.35, stage: 'Анализ текстового слоя');
+  final structured = await engine.extractStructured(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.7, stage: 'Оценка доступности');
+  final report = PdfAccessibilityAnalyzer.analyze(
+    pdfBytes: bytes,
+    metadata: metadata,
+    outlines: outlines,
+    structured: structured,
+    pageCount: info.pageCount,
+  );
+  context.log(
+    'info',
+    'Доступность PDF ${p.basename(source.path)}: оценка ${report.score}/100, '
+        'тегированный: ${report.tagged ? 'да' : 'нет'}, текстовых страниц '
+        '${report.textPages}/${report.pages}, замечаний ${report.findings.length}',
+  );
+  final staged = _stageFile(context, 'accessibility.json');
+  final json = const JsonEncoder.withIndent('  ')
+      .convert(report.toJson(sourceName: p.basename(source.path)));
+  await staged.writeAsString('$json\n', encoding: utf8, flush: true);
+  context.progress(0.9, stage: 'Сохранение отчёта');
+  final targetPath = planOutputPath(
+    sourcePath: source.path,
+    outputDir: context.stringOption('outputDir'),
+    extension: '.json',
+    suffix: '_accessibility',
+  );
+  final committed = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytes.length,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'pages': report.pages,
+      'tagged': report.tagged,
+      'has_lang': report.hasLang,
+      'lang': report.lang,
+      'has_struct_tree': report.hasStructTree,
+      'has_title': report.hasTitle,
+      'title': report.title,
+      'alt_texts_count': report.altTextsCount,
+      'has_display_doc_title': report.hasDisplayDocTitle,
+      'has_tabs_structure': report.hasTabsStructure,
+      'bookmarks': report.bookmarks,
+      'text_pages': report.textPages,
+      'scanned_pages': report.scannedPages,
+      'score': report.score,
+      'findings': report.findings
+          .map((finding) => finding.toJson())
+          .toList(growable: false),
+      'structural_only': true,
+      'certified': false,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* -------------------------------------------------- удаление пустых страниц */
+
+/// `pdf.removeBlank`: удаляет пустые (белые и без текстового слоя) страницы.
+///
+/// Вход: `source`, `password?`, `threshold?` (допустимое число «чернильных»
+/// пикселей рендера 48 DPI, 0…1000000; по умолчанию адаптивный порог),
+/// `outputDir?`. Результат: `<base>_noblank.pdf`. Если все страницы пустые —
+/// ошибка «Не осталось непустых страниц.».
+Future<JobOutcome> _removeBlankJob(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final threshold = context.intOption('threshold');
+  if (threshold != null && (threshold < 0 || threshold > 1000000)) {
+    throw const EngineException(
+      'Порог пустой страницы (threshold): 0…1000000 пикселей.',
+    );
+  }
+  final info = await engine.info(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (info.pageCount <= 0) {
+    throw const EngineException('В PDF не найдено ни одной страницы.');
+  }
+  final pageCount = info.pageCount;
+  final work = Directory(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      '_noblank_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await work.create(recursive: true);
+  final keptPages = <int>[];
+  final removedPages = <int>[];
+  for (var page = 0; page < pageCount; page++) {
+    context.cancel.throwIfCancelled();
+    context.progress(
+      0.05 + 0.55 * page / pageCount,
+      stage: 'Проверка страницы ${page + 1} из $pageCount',
+    );
+    final blank = await isPdfPageBlank(
+      engine,
+      source,
+      page,
+      work,
+      password: password,
+      cancel: context.cancel,
+      inkThreshold: threshold,
+    );
+    if (blank) {
+      removedPages.add(page);
+    } else {
+      keptPages.add(page);
+    }
+  }
+  if (keptPages.isEmpty) {
+    throw const EngineException('Не осталось непустых страниц.');
+  }
+  context.log(
+    'info',
+    'Удаление пустых страниц ${p.basename(source.path)}: всего $pageCount, '
+        'пустых ${removedPages.length}, остаётся ${keptPages.length}',
+  );
+  context.progress(0.7, stage: 'Сборка результата');
+  final staged = _stageFile(context, 'noblank.pdf');
+  await engine.extractPages(
+    source,
+    keptPages,
+    staged,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.92, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_noblank',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'source_pages': pageCount,
+      'kept_pages': keptPages.length,
+      'removed_pages': removedPages.length,
+      'removed_page_numbers': <int>[
+        for (final index in removedPages) index + 1,
+      ],
+      'threshold': threshold,
+      'output_bytes': bytesOut,
+    },
+  );
+}
+
+/* ------------------------------------------------------- автоповорот PDF */
+
+/// `pdf.autoRotate`: эвристический автоповорот страниц по ориентации
+/// текстовых строк (`engine.extractStructured`).
+///
+/// Если не менее 60 % непустых строк страницы вертикальные
+/// (`height > width × 1.2`), страница поворачивается на 90° (верхняя строка в
+/// левой половине) или 270° (в правой половине) через `applyPagePlan`.
+/// Страницы без текстового слоя не изменяются. Вход: `source`, `password?`,
+/// `outputDir?`. Результат: `<base>_autorotated.pdf`.
+Future<JobOutcome> _autoRotateJob(
+  JobRunContext context,
+  PdfEngine engine,
+) async {
+  final source = await _requireSource(context);
+  final password = _password(context);
+  final geometries = await engine.pageGeometries(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  if (geometries.isEmpty) {
+    throw const EngineException('В PDF не найдено ни одной страницы.');
+  }
+  context.progress(0.15, stage: 'Анализ ориентации текста');
+  final structured = await engine.extractStructured(
+    source,
+    password: password,
+    cancel: context.cancel,
+  );
+  context.cancel.throwIfCancelled();
+  final decisions = PdfAutoRotateDetector.detect(
+    geometries: geometries,
+    structured: structured,
+  );
+  final rotated = decisions
+      .where((decision) => decision.rotation != 0)
+      .toList(growable: false);
+  context.log(
+    'info',
+    'Автоповорот PDF ${p.basename(source.path)}: страниц ${geometries.length}, '
+        'к повороту ${rotated.length}'
+        '${rotated.isEmpty ? '' : ' (${rotated.map((d) => '${d.pageIndex + 1}:${d.rotation}°').join(', ')})'}',
+  );
+  final plan = <PdfPagePlanItem>[
+    for (var index = 0; index < geometries.length; index++)
+      PdfPagePlanItem.source(index, rotation: decisions[index].rotation),
+  ];
+  context.progress(0.35, stage: 'Применение поворотов');
+  final staged = _stageFile(context, 'autorotated.pdf');
+  await engine.applyPagePlan(
+    source,
+    staged,
+    plan,
+    password: password,
+    cancel: context.cancel,
+    onProgress: (fraction, stage) =>
+        context.progress(0.3 + fraction * 0.55, stage: stage),
+  );
+  context.cancel.throwIfCancelled();
+  context.progress(0.92, stage: 'Проверка целостности');
+  final committed = await _commitPdf(
+    context,
+    source: source,
+    staged: staged,
+    suffix: '_autorotated',
+  );
+  final bytesOut = await File(committed).length();
+  context.progress(1.0, stage: 'Готово');
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: await source.length(),
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'source_pages': geometries.length,
+      'rotated_pages': rotated.length,
+      'detected_rotations': <Map<String, Object?>>[
+        for (final decision in rotated)
+          <String, Object?>{
+            'page': decision.pageIndex + 1,
+            'rotation': decision.rotation,
+            'existing_rotation': geometries[decision.pageIndex].rotation,
+            'vertical_lines': decision.verticalLines,
+            'total_lines': decision.totalLines,
+            'reason': decision.reason,
+          },
+      ],
+      'pages_with_text': decisions
+          .where((decision) => decision.totalLines > 0)
+          .length,
       'output_bytes': bytesOut,
     },
   );

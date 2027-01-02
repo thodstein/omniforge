@@ -11,6 +11,7 @@ import '../../core/widgets/status_views.dart';
 import '../shell/shell_tab_provider.dart';
 import 'pipeline_editor_screen.dart';
 import 'pipeline_run_dialog.dart';
+import 'schedules_screen.dart';
 
 /// Хаб «Пайплайны»: список сохранённых пайплайнов, избранное, шаблоны,
 /// переход в редактор графа и запуск через очередь заданий.
@@ -304,8 +305,28 @@ class _PipelinesScreenState extends ConsumerState<PipelinesScreen> {
               .where((pipeline) => pipeline.name.toLowerCase().contains(query))
               .toList(growable: false);
 
+    final schedulesLabel = () {
+      final value = context.tr('schedules.openSchedules');
+      return value == 'schedules.openSchedules' ? 'Расписания' : value;
+    }();
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.tr('pipelines.title'))),
+      appBar: AppBar(
+        title: Text(l10n.tr('pipelines.title')),
+        actions: <Widget>[
+          IconButton(
+            key: const ValueKey<String>('pipelines-open-schedules'),
+            tooltip: schedulesLabel,
+            icon: const Icon(Icons.schedule_outlined),
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const SchedulesScreen(),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

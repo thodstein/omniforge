@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Статические ярлыки приложения OmniForge (long-press по иконке). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scan_document"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_scanner"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="com.thodstein.omniforge.OPEN_SCANNER"
+            android:targetPackage="com.thodstein.omniforge"
+            android:targetClass="com.thodstein.omniforge.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="recognize_text"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_ocr"
+        android:shortcutShortLabel="@string/shortcut_ocr_short"
+        android:shortcutLongLabel="@string/shortcut_ocr_long">
+        <intent
+            android:action="com.thodstein.omniforge.action.OPEN_TOOL"
+            android:targetPackage="com.thodstein.omniforge"
+            android:targetClass="com.thodstein.omniforge.MainActivity">
+            <extra android:name="open_tool" android:value="ocr" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="edit_image"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_image"
+        android:shortcutShortLabel="@string/shortcut_image_short"
+        android:shortcutLongLabel="@string/shortcut_image_long">
+        <intent
+            android:action="com.thodstein.omniforge.action.OPEN_TOOL"
+            android:targetPackage="com.thodstein.omniforge"
+            android:targetClass="com.thodstein.omniforge.MainActivity">
+            <extra android:name="open_tool" android:value="image" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -22,6 +22,7 @@ import 'api_job_form.dart';
 import 'api_models.dart';
 import 'api_multipart.dart';
 import 'api_tokens.dart';
+import 'mcp_protocol.dart';
 
 /// Обработчик создания сессии Instant LAN Drop (`POST /api/v1/lan-drop/share`).
 ///
@@ -667,6 +668,18 @@ class LocalApiServer {
         headers: <String, String>{'allow': 'GET'},
       );
     }
+    if (path == '/api/v1/mcp') {
+      if (method != 'POST') {
+        throw const ApiHttpException(
+          405,
+          'method_not_allowed',
+          'Метод не поддерживается.',
+          headers: <String, String>{'allow': 'POST'},
+        );
+      }
+      final body = await _readJsonBody(request);
+      return _handleMcp(body, auditPaths);
+    }
     if (path == '/api/v1/lan-drop/share') {
       if (method != 'POST') {
         throw const ApiHttpException(
@@ -919,8 +932,10 @@ class LocalApiServer {
 
   /* --------------------------------------------------------------- search */
 
-  Future<_ApiReply> _handleSearch(HttpRequest request) async {
-    final params = request.uri.queryParameters;
+  Future<_ApiReply> _handleSearch(HttpRequest request) =>
+      _handleSearchParams(request.uri.queryParameters);
+
+  Future<_ApiReply> _handleSearchParams(Map<String, String> params) async {
     final query = (params['q'] ?? '').trim();
     if (query.isEmpty) {
       throw const ApiHttpException(
@@ -1006,6 +1021,212 @@ class LocalApiServer {
           )
           .toList(growable: false),
     });
+  }
+
+  /* ---------------------------------------------------------------- MCP */
+
+  Future<_ApiReply> _handleMcp(
+    Map<String, Object?> body,
+    List<String> auditPaths,
+  ) async {
+    final id = body['id'];
+    if (body['jsonrpc'] != '2.0') {
+      return _ApiReply.json(
+        200,
+        mcpError(
+          id,
+          -32600,
+          'Некорректный JSON-RPC-запрос: ожидается jsonrpc="2.0".',
+        ),
+      );
+    }
+    final method = body['method'];
+    if (method is! String || method.isEmpty) {
+      return _ApiReply.json(
+        200,
+        mcpError(
+          id,
+          -32600,
+          'Некорректный JSON-RPC-запрос: отсутствует method.',
+        ),
+      );
+    }
+    final rawParams = body['params'];
+    final params = rawParams is Map
+        ? <String, Object?>{
+            for (final entry in rawParams.entries) '${entry.key}': entry.value,
+          }
+        : <String, Object?>{};
+    // Уведомления (без id) не требуют тела ответа по протоколу MCP.
+    if (id == null && method.startsWith('notifications/')) {
+      return const _ApiReply(status: 202, body: <String, Object?>{});
+    }
+    if (id == null) {
+      return _ApiReply.json(
+        200,
+        mcpError(null, -32600, 'У JSON-RPC-запроса отсутствует id.'),
+      );
+    }
+    try {
+      switch (method) {
+        case 'initialize':
+          final requested = params['protocolVersion'];
+          final version = negotiateMcpProtocolVersion(
+            requested is String ? requested : null,
+          );
+          return _ApiReply.json(
+            200,
+            mcpResult(id, <String, Object?>{
+              'protocolVersion': version,
+              'capabilities': <String, Object?>{
+                'tools': <String, Object?>{'listChanged': false},
+              },
+              'serverInfo': <String, Object?>{
+                'name': kMcpServerName,
+                'version': appVersion,
+              },
+              'instructions':
+                  'Локальный офлайн-сервер OmniForge: задания OCR, PDF, '
+                  'конвертации и поиск. Пути — только из разрешённых каталогов.',
+            }),
+          );
+        case 'ping':
+          return _ApiReply.json(200, mcpResult(id, <String, Object?>{}));
+        case 'tools/list':
+          return _ApiReply.json(
+            200,
+            mcpResult(id, <String, Object?>{'tools': mcpToolDefinitions()}),
+          );
+        case 'tools/call':
+          return await _handleMcpToolCall(id, params, auditPaths);
+        default:
+          return _ApiReply.json(
+            200,
+            mcpError(
+              id,
+              -32601,
+              'Метод «$method» не поддерживается MCP-сервером OmniForge.',
+            ),
+          );
+      }
+    } on ApiHttpException catch (error) {
+      return _ApiReply.json(
+        200,
+        mcpError(
+          id,
+          -32602,
+          error.message,
+          data: <String, Object?>{
+            'status': error.statusCode,
+            'code': error.code,
+          },
+        ),
+      );
+    } on Object catch (error) {
+      AppLogger.warn(_logTag, 'Ошибка MCP-запроса: ${error.runtimeType}');
+      return _ApiReply.json(
+        200,
+        mcpError(id, -32603, 'Внутренняя ошибка MCP-сервера.'),
+      );
+    }
+  }
+
+  Future<_ApiReply> _handleMcpToolCall(
+    Object? id,
+    Map<String, Object?> params,
+    List<String> auditPaths,
+  ) async {
+    final name = params['name'];
+    if (name is! String || name.isEmpty) {
+      return _ApiReply.json(
+        200,
+        mcpError(
+          id,
+          -32602,
+          'В tools/call отсутствует имя инструмента (name).',
+        ),
+      );
+    }
+    final rawArgs = params['arguments'];
+    final args = rawArgs is Map
+        ? <String, Object?>{
+            for (final entry in rawArgs.entries) '${entry.key}': entry.value,
+          }
+        : <String, Object?>{};
+    _ApiReply? result;
+    try {
+      switch (name) {
+        case 'omniforge_health':
+          result = await _handleHealth();
+        case 'omniforge_list_presets':
+          result = await _handlePresets();
+        case 'omniforge_search':
+          final queryParams = <String, String>{
+            for (final entry in args.entries)
+              if (entry.value != null) entry.key: '${entry.value}',
+          };
+          result = await _handleSearchParams(queryParams);
+        case 'omniforge_get_job':
+          final jobId = args['id'];
+          if (jobId is! String || jobId.trim().isEmpty) {
+            return _ApiReply.json(
+              200,
+              mcpError(id, -32602, 'Для omniforge_get_job нужен параметр id.'),
+            );
+          }
+          result = await _handleJobStatus(jobId.trim());
+        case 'omniforge_run_job':
+          result = await _handleGenericJob(args, auditPaths);
+        case 'omniforge_ocr':
+          result = await _handleOcrJob(args, auditPaths);
+        case 'omniforge_convert':
+          result = await _handleConvertJob(args, auditPaths);
+        case 'omniforge_compress':
+          result = await _handleCompressJob(args, auditPaths);
+        case 'omniforge_merge':
+          result = await _handleMergeJob(args, auditPaths);
+        case 'omniforge_redact':
+          result = await _handleRedactJob(args, auditPaths);
+        default:
+          return _ApiReply.json(
+            200,
+            mcpError(id, -32602, 'Неизвестный инструмент MCP: «$name».'),
+          );
+      }
+    } on ApiHttpException catch (error) {
+      return _ApiReply.json(
+        200,
+        mcpResult(
+          id,
+          mcpToolCallResult(<String, Object?>{
+            'status': error.statusCode,
+            'error': error.code,
+            'message': error.message,
+          }, isError: true),
+        ),
+      );
+    } on Object catch (error) {
+      AppLogger.warn(_logTag, 'Ошибка инструмента MCP: ${error.runtimeType}');
+      return _ApiReply.json(
+        200,
+        mcpResult(
+          id,
+          mcpToolCallResult(<String, Object?>{
+            'error': 'internal_error',
+            'message': 'Внутренняя ошибка инструмента MCP.',
+          }, isError: true),
+        ),
+      );
+    }
+    final resolved = result;
+    final isError = resolved.status >= 400;
+    final payload = isError
+        ? resolved.body
+        : <String, Object?>{'status': resolved.status, 'data': resolved.body};
+    return _ApiReply.json(
+      200,
+      mcpResult(id, mcpToolCallResult(payload, isError: isError)),
+    );
   }
 
   /// Разбирает дату фильтра поиска: ISO-8601 (`YYYY-MM-DD` / с временем) или
@@ -3055,6 +3276,7 @@ class LocalApiServer {
   /// эндпоинтов требуется соответствующая область, а `jobs:all` покрывает все.
   String? _requiredScopeFor(String method, String path, List<String> segments) {
     if (path == '/api/v1/presets') return ApiScopes.readPresets;
+    if (path == '/api/v1/mcp') return ApiScopes.jobsAll;
     if (method == 'POST' && path == '/api/v1/jobs/ocr') {
       return ApiScopes.jobsOcr;
     }
@@ -3547,9 +3769,23 @@ class LocalApiServer {
     if (kind == 'ocr.recognize' ||
         kind == 'ocr.searchablePdf' ||
         kind == 'ocr.tables' ||
-        kind == 'ocr.requisites') {
+        kind == 'ocr.requisites' ||
+        kind == 'ocr.books') {
       await normalizePath('customModel');
       await normalizePath('customKeys');
+    }
+    if (kind == 'image.watermark') {
+      await normalizePath('watermarkImage');
+    }
+    if (kind == 'image.lut') {
+      await normalizePath('lutPath');
+    }
+    if (kind == 'image.compare') {
+      await normalizePath('compareWith');
+    }
+    if (kind == 'pdf.sign') {
+      await normalizePath('certPath');
+      await normalizePath('keyPath');
     }
     for (final key in const <String>['outputDir', 'baseDir']) {
       if (!out.containsKey(key)) continue;
@@ -4267,6 +4503,7 @@ List<String> _parseInlineGraphPathList(String raw) {
 /// `POST /api/v1/jobs` (без внутренних/тестовых типов).
 const Set<String> _genericJobKinds = <String>{
   'convert.file',
+  'convert.zip',
   'text.encoding',
   'media.extractAudio',
   'media.trim',
@@ -4284,6 +4521,8 @@ const Set<String> _genericJobKinds = <String>{
   'ocr.searchablePdf',
   'ocr.tables',
   'ocr.requisites',
+  'ocr.barcodes',
+  'ocr.books',
   'image.convert',
   'image.toSize',
   'image.stripMetadata',
@@ -4299,6 +4538,15 @@ const Set<String> _genericJobKinds = <String>{
   'image.contactSheet',
   'image.split',
   'image.adjust',
+  'image.watermark',
+  'image.collage',
+  'image.compare',
+  'image.curves',
+  'image.lut',
+  'image.filter',
+  'image.privacyRedact',
+  'image.idPhoto',
+  'image.vectorize',
   'pdf.merge',
   'pdf.split',
   'pdf.compress',
@@ -4324,6 +4572,10 @@ const Set<String> _genericJobKinds = <String>{
   'pdf.metadata',
   'pdf.toImages',
   'pdf.flatten',
+  'pdf.sign',
+  'pdf.accessibility',
+  'pdf.removeBlank',
+  'pdf.autoRotate',
   'pipeline.run',
 };
 

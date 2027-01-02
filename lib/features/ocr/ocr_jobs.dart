@@ -12,8 +12,10 @@ import '../../core/extract/requisites_extractor.dart';
 import '../../core/io/output_planner.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/markdown/markdown_converter.dart';
+import '../../core/ocr/book_image_extractor.dart';
 import '../../core/ocr/csv_writer.dart';
 import '../../core/ocr/markdown_writer.dart';
+import '../../core/ocr/ocr_history.dart';
 import '../../core/ocr/ocr_models.dart';
 import '../../core/ocr/ocr_regions.dart';
 import '../../core/ocr/searchable_pdf_builder.dart';
@@ -21,6 +23,7 @@ import '../../core/ocr/table_extractor.dart';
 import '../../core/ocr/text_layout.dart';
 import '../../core/ocr/xlsx_writer.dart';
 import '../../core/process/cancellation.dart';
+import '../../core/qr/barcode_codec.dart';
 import '../../core/search/ocr_models.dart';
 import '../../engines/image/image_engine.dart';
 import '../../engines/ocr/ocr_engine.dart';
@@ -36,7 +39,11 @@ import '../../engines/pdf/pdf_engine.dart';
 ///   по страницам;
 /// * `ocr.searchablePdf` — сборка PDF с невидимым текстовым слоем;
 /// * `ocr.tables` — извлечение таблиц в XLSX (все таблицы) и CSV;
-/// * `ocr.requisites` — извлечение реквизитов в `.omniforge.json`.
+/// * `ocr.requisites` — извлечение реквизитов в `.omniforge.json`;
+/// * `ocr.barcodes` — сканирование штрихкодов (zxing-cpp) на изображениях и
+///   PDF в `<base>_barcodes.json` и `<base>_barcodes.txt`;
+/// * `ocr.books` — OCR изображений-страниц книг (CBZ, EPUB, FB2, MOBI, XPS)
+///   в `<base>_ocr.txt` и `<base>_ocr.md`.
 ///
 /// Общие ключи выбора страниц PDF (все четыре задания):
 /// * `forceOcr` (bool, по умолчанию `false`) — принудительно распознавать
@@ -71,6 +78,11 @@ void registerOcrJobHandlers(
     'ocr.requisites',
     (context) => _requisites(context, ocrEngine, pdfEngine, imageEngine),
   );
+  queue.registerHandler(
+    'ocr.barcodes',
+    (context) => _barcodes(context, pdfEngine),
+  );
+  queue.registerHandler('ocr.books', (context) => _books(context, ocrEngine));
 }
 
 /* --------------------------------------------------------------- параметры */
@@ -110,6 +122,29 @@ Future<File> _requireSource(JobRunContext context) async {
 }
 
 bool _isPdf(File file) => p.extension(file.path).toLowerCase() == '.pdf';
+
+Future<File> _requireBookSource(JobRunContext context) async {
+  final sourcePath = context.sourcePath;
+  if (sourcePath == null) {
+    throw const EngineException('Не указан исходный файл книги для OCR.');
+  }
+  final file = File(sourcePath);
+  if (!await file.exists()) {
+    throw EngineException('Исходный файл не найден: $sourcePath');
+  }
+  if (await FileSystemEntity.isDirectory(sourcePath)) {
+    throw EngineException('Ожидается файл, а не каталог: $sourcePath');
+  }
+  final extension = p.extension(sourcePath).replaceFirst('.', '').toLowerCase();
+  if (!BookImageExtractor.isSupportedExtension(extension)) {
+    throw EngineException(
+      'Формат файла «${extension.isEmpty ? 'без расширения' : '.$extension'}» '
+      'не поддерживается распознаванием книг (ожидается: cbz, epub, fb2, '
+      'mobi, azw3, xps).',
+    );
+  }
+  return file;
+}
 
 OcrLanguage _parseLanguage(String? raw) {
   final value = (raw ?? 'mixed').trim().toLowerCase();
@@ -900,6 +935,39 @@ Future<File> _stageText(JobRunContext context, String name, String text) async {
   return file;
 }
 
+/// Записывает запись в историю OCR (best-effort: ошибка записи не валит
+/// задание, а пишется предупреждением в журнал).
+Future<void> _recordOcrHistory(
+  JobRunContext context, {
+  required File source,
+  required String jobKind,
+  required String language,
+  required int pages,
+  required int blocks,
+  required int chars,
+  required List<String> outputs,
+}) async {
+  try {
+    final store = OcrHistoryStore(context.database);
+    await store.add(
+      OcrHistoryEntry(
+        id: context.jobId,
+        createdAt: DateTime.now().toUtc().toIso8601String(),
+        sourceName: p.basename(source.path),
+        jobKind: jobKind,
+        language: language,
+        pages: pages,
+        blocks: blocks,
+        chars: chars,
+        outputPaths: List<String>.unmodifiable(outputs),
+        ok: true,
+      ),
+    );
+  } on Object catch (error) {
+    context.log('warn', 'Не удалось записать историю OCR: $error');
+  }
+}
+
 String _planSidecarTarget(JobRunContext context, File source) {
   final outputDir = context.stringOption('outputDir');
   final base = OmniforgeJsonBuilder.suggestedSidecarPath(
@@ -1264,6 +1332,16 @@ Future<JobOutcome> _recognize(
     );
     outputs.add(sidecar);
   }
+  await _recordOcrHistory(
+    context,
+    source: source,
+    jobKind: 'ocr.recognize',
+    language: _languageCode(language),
+    pages: pages.length,
+    blocks: blocks.length,
+    chars: fullText.length,
+    outputs: outputs,
+  );
   context.progress(1.0, stage: 'Готово');
   return JobOutcome(
     outputs: outputs,
@@ -1803,6 +1881,16 @@ Future<JobOutcome> _searchablePdf(
     );
     outputs.add(sidecar);
   }
+  await _recordOcrHistory(
+    context,
+    source: source,
+    jobKind: 'ocr.searchablePdf',
+    language: _languageCode(language),
+    pages: pages.length,
+    blocks: pages.fold<int>(0, (sum, page) => sum + page.blocks.length),
+    chars: fullText.length,
+    outputs: outputs,
+  );
   context.progress(1.0, stage: 'Готово');
   final lineCount = built?.lineCount ?? 0;
   final skippedBlocks = built?.skippedBlocks ?? 0;
@@ -1831,6 +1919,389 @@ Future<JobOutcome> _searchablePdf(
       'engine': ocrEngine.id,
       'indexed': docId != null,
       'doc_id': ?docId,
+    },
+  );
+}
+
+Future<List<ScannedBarcode>> _decodeBarcodes(
+  Uint8List bytes,
+  Set<String>? formats,
+) async {
+  try {
+    return await BarcodeCodec.decodeAll(bytes, formats: formats);
+  } on BarcodeDecodeException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+}
+
+Map<String, Object?> _barcodeCodeJson(ScannedBarcode code) {
+  final points = code.points ?? const <(double, double)>[];
+  return <String, Object?>{
+    'text': code.text,
+    'format': code.formatId,
+    'points': <List<double>>[
+      for (final point in points) <double>[point.$1, point.$2],
+    ],
+  };
+}
+
+void _appendBarcodePage({
+  required List<Map<String, Object?>> pages,
+  required Map<String, int> formatCounts,
+  required List<String> txtLines,
+  required int page,
+  required String image,
+  required List<ScannedBarcode> codes,
+}) {
+  final codesJson = <Map<String, Object?>>[];
+  for (final code in codes) {
+    codesJson.add(_barcodeCodeJson(code));
+    formatCounts[code.formatId] = (formatCounts[code.formatId] ?? 0) + 1;
+    txtLines.add('${code.formatId}\t${code.text}');
+  }
+  pages.add(<String, Object?>{
+    'page': page,
+    'image': image,
+    'codes': codesJson,
+  });
+}
+
+/// Сканирование штрихкодов (zxing-cpp) на изображениях и PDF.
+///
+/// Параметры задания: `source`, `formats` (строка через запятую/список id или
+/// названий форматов; по умолчанию все поддерживаемые), `dpi` (72…600, по
+/// умолчанию 200, только PDF), `password`/`pdfPassword` (PDF), `outputDir`.
+///
+/// Результаты: `<base>_barcodes.json` (всегда) и `<base>_barcodes.txt`
+/// (строки `FORMAT\tTEXT`, только если найдены коды). Если кодов нет,
+/// задание завершается успешно с `codes: 0`.
+Future<JobOutcome> _barcodes(JobRunContext context, PdfEngine pdfEngine) async {
+  final source = await _requireSource(context);
+  final bytesIn = await source.length();
+  final dpi = _readDpi(context);
+  final password =
+      context.stringOption('password') ?? context.stringOption('pdfPassword');
+  final formats = BarcodeCodec.parseFormatsOption(context.input['formats']);
+  context.log(
+    'info',
+    'Сканирование штрихкодов: ${p.basename(source.path)}'
+        '${formats == null ? '' : ' (форматы: ${formats.join(', ')})'}',
+  );
+  context.progress(0.05, stage: 'Подготовка сканирования штрихкодов');
+  final pages = <Map<String, Object?>>[];
+  final formatCounts = <String, int>{};
+  final txtLines = <String>[];
+  var totalCodes = 0;
+  final workDir = context.workspace.workDir;
+  await workDir.create(recursive: true);
+  if (_isPdf(source)) {
+    final info = await pdfEngine.info(
+      source,
+      password: password,
+      cancel: context.cancel,
+    );
+    final pageCount = info.pageCount;
+    if (pageCount <= 0) {
+      throw EngineException('PDF не содержит страниц: ${source.path}');
+    }
+    for (var index = 0; index < pageCount; index++) {
+      context.cancel.throwIfCancelled();
+      context.progress(
+        0.05 + 0.85 * (index / pageCount),
+        stage: 'Страница ${index + 1}/$pageCount',
+      );
+      final target = File(
+        '${workDir.path}${Platform.pathSeparator}page_${index + 1}.png',
+      );
+      await target.parent.create(recursive: true);
+      final rendered = await pdfEngine.renderPage(
+        source,
+        index,
+        target,
+        dpi: dpi,
+        password: password,
+        cancel: context.cancel,
+      );
+      context.cancel.throwIfCancelled();
+      final Uint8List imageBytes;
+      try {
+        imageBytes = await rendered.readAsBytes();
+      } on FileSystemException catch (error) {
+        throw EngineException(
+          'Не удалось прочитать отрисованную страницу ${index + 1}: '
+          '${error.message}',
+          cause: error,
+        );
+      }
+      final codes = await _decodeBarcodes(imageBytes, formats);
+      context.cancel.throwIfCancelled();
+      _appendBarcodePage(
+        pages: pages,
+        formatCounts: formatCounts,
+        txtLines: txtLines,
+        page: index + 1,
+        image: p.basename(rendered.path),
+        codes: codes,
+      );
+      totalCodes += codes.length;
+    }
+  } else {
+    context.progress(0.2, stage: 'Сканирование изображения');
+    final Uint8List imageBytes;
+    try {
+      imageBytes = await source.readAsBytes();
+    } on FileSystemException catch (error) {
+      throw EngineException(
+        'Не удалось прочитать изображение: ${error.message}',
+        cause: error,
+      );
+    }
+    final codes = await _decodeBarcodes(imageBytes, formats);
+    context.cancel.throwIfCancelled();
+    _appendBarcodePage(
+      pages: pages,
+      formatCounts: formatCounts,
+      txtLines: txtLines,
+      page: 1,
+      image: p.basename(source.path),
+      codes: codes,
+    );
+    totalCodes += codes.length;
+    context.progress(0.9, stage: 'Запись результата');
+  }
+  final sortedFormats = formatCounts.keys.toList(growable: false)..sort();
+  final barcodeFormats = <String, int>{
+    for (final key in sortedFormats) key: formatCounts[key]!,
+  };
+  final jsonPayload = <String, Object?>{
+    'source': p.basename(source.path),
+    'total': totalCodes,
+    'pages': pages,
+  };
+  final jsonText =
+      '${const JsonEncoder.withIndent('  ').convert(jsonPayload)}\n';
+  final outputDir = context.stringOption('outputDir');
+  final jsonTarget = planOutputPath(
+    sourcePath: source.path,
+    outputDir: outputDir,
+    extension: '.json',
+    suffix: '_barcodes',
+  );
+  final jsonStaged = await _stageText(context, 'barcodes.json', jsonText);
+  context.cancel.throwIfCancelled();
+  final outputs = <String>[
+    await _commitResult(context, staged: jsonStaged, targetPath: jsonTarget),
+  ];
+  if (totalCodes > 0) {
+    final txtTarget = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDir,
+      extension: '.txt',
+      suffix: '_barcodes',
+    );
+    final txtStaged = await _stageText(
+      context,
+      'barcodes.txt',
+      '${txtLines.join('\n')}\n',
+    );
+    context.cancel.throwIfCancelled();
+    outputs.add(
+      await _commitResult(context, staged: txtStaged, targetPath: txtTarget),
+    );
+  }
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Штрихкоды: найдено $totalCodes на ${pages.length} стр., '
+        'форматов ${barcodeFormats.length}',
+  );
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: await _totalBytes(outputs),
+    metrics: <String, Object?>{
+      'pages': pages.length,
+      'images': pages.length,
+      'codes': totalCodes,
+      'formats': barcodeFormats.length,
+      'barcode_formats': barcodeFormats,
+      'engine': 'zxing-cpp',
+      'files': 1,
+    },
+  );
+}
+
+/// OCR изображений-страниц книги (CBZ/ZIP, EPUB, FB2, MOBI/AZW3, XPS).
+///
+/// Параметры задания: `source`, `language`, `maxSideLen`, `numThread`,
+/// `doAngle`, `timeoutSeconds`, `customModel`/`customKeys`, `layout`,
+/// `ignoreRegions`, `ignoreTopPercent`, `ignoreBottomPercent`, `outputDir`.
+///
+/// Результаты: `<base>_ocr.txt` и `<base>_ocr.md` (страницы разделены
+/// заголовками `--- Страница N ---` / `## Страница N`).
+Future<JobOutcome> _books(JobRunContext context, OcrEngine ocrEngine) async {
+  final source = await _requireBookSource(context);
+  final bytesIn = await source.length();
+  final language = _parseLanguage(context.stringOption('language'));
+  final options = _readOcrOptions(context, language);
+  final layoutMode = _readLayoutMode(context);
+  final ignoreRegions = _readIgnoreRegions(context);
+  final sourceFormat = p
+      .extension(source.path)
+      .replaceFirst('.', '')
+      .toLowerCase();
+  context.log('info', 'Распознавание книги: ${p.basename(source.path)}');
+  context.progress(0.03, stage: 'Извлечение страниц книги');
+  final List<BookPageImage> pageImages;
+  try {
+    pageImages = await BookImageExtractor.extract(source);
+  } on BookImageException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.cancel.throwIfCancelled();
+  if (pageImages.isEmpty) {
+    throw const EngineException(
+      'В книге не найдено изображений для распознавания.',
+    );
+  }
+  final workDir = context.workspace.workDir;
+  await workDir.create(recursive: true);
+  final pages = <_RecognizedPage>[];
+  for (var index = 0; index < pageImages.length; index++) {
+    context.cancel.throwIfCancelled();
+    final pageImage = pageImages[index];
+    final pageStart = 0.05 + 0.7 * (index / pageImages.length);
+    final pageSpan = 0.7 / pageImages.length;
+    context.progress(
+      pageStart,
+      stage: 'Страница ${index + 1}/${pageImages.length}',
+    );
+    final pageFile = File(
+      '${workDir.path}${Platform.pathSeparator}'
+      'book_page_${index + 1}.${pageImage.extension}',
+    );
+    await pageFile.parent.create(recursive: true);
+    await pageFile.writeAsBytes(pageImage.bytes, flush: true);
+    context.cancel.throwIfCancelled();
+    final result = await ocrEngine.recognizeImage(
+      pageFile,
+      options: options,
+      cancel: context.cancel,
+      onProgress: (fraction, stage) => context.progress(
+        pageStart +
+            pageSpan * (fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0),
+        stage: stage ?? 'OCR стр. ${index + 1}',
+      ),
+    );
+    context.cancel.throwIfCancelled();
+    final rawBlocks = result.blocks
+        .map((block) => block.copyWith(pageIndex: index))
+        .toList(growable: false);
+    final filtered = _applyIgnoreRegions(
+      rawBlocks,
+      ignoreRegions,
+      pageWidth: result.width.toDouble(),
+      pageHeight: result.height.toDouble(),
+    );
+    final pageResult = OcrPageResult(
+      width: result.width,
+      height: result.height,
+      blocks: filtered.blocks,
+      pageIndex: index,
+      durationMs: result.durationMs,
+    );
+    pages.add(
+      _RecognizedPage(
+        pageIndex: index,
+        width: result.width,
+        height: result.height,
+        widthPt: result.width.toDouble(),
+        heightPt: result.height.toDouble(),
+        blocks: filtered.blocks,
+        text: _pageTextForMode(pageResult, layoutMode),
+        confidence: _averageScore(filtered.blocks),
+        durationMs: result.durationMs,
+        fromTextLayer: false,
+        ignoredBlocks: filtered.ignored,
+      ),
+    );
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.8, stage: 'Запись результата');
+  final txtPages = <String>[];
+  final mdPages = <String>[];
+  for (final page in pages) {
+    final number = page.pageIndex + 1;
+    txtPages.add('--- Страница $number ---\n${page.text.trim()}');
+    final markdown = MarkdownWriter.fromOcrDocument(
+      OcrDocumentResult(
+        pages: <OcrPageResult>[page.toPageResult()],
+        engineId: ocrEngine.id,
+        language: _languageCode(language),
+      ),
+      mode: layoutMode,
+    ).trim();
+    mdPages.add(
+      '## Страница $number${markdown.isEmpty ? '' : '\n\n$markdown'}',
+    );
+  }
+  final txtContent = '${txtPages.join('\n\n')}\n';
+  final mdContent = '${mdPages.join('\n\n')}\n';
+  final outputDir = context.stringOption('outputDir');
+  final txtTarget = planOutputPath(
+    sourcePath: source.path,
+    outputDir: outputDir,
+    extension: '.txt',
+    suffix: '_ocr',
+  );
+  final mdTarget = planOutputPath(
+    sourcePath: source.path,
+    outputDir: outputDir,
+    extension: '.md',
+    suffix: '_ocr',
+  );
+  final txtStaged = await _stageText(context, 'result.txt', txtContent);
+  final mdStaged = await _stageText(context, 'result.md', mdContent);
+  context.cancel.throwIfCancelled();
+  final outputs = <String>[
+    await _commitResult(context, staged: txtStaged, targetPath: txtTarget),
+    await _commitResult(context, staged: mdStaged, targetPath: mdTarget),
+  ];
+  final totalBlocks = pages.fold<int>(
+    0,
+    (sum, page) => sum + page.blocks.length,
+  );
+  final fullText = _joinPageTexts(pages);
+  await _recordOcrHistory(
+    context,
+    source: source,
+    jobKind: 'ocr.books',
+    language: _languageCode(language),
+    pages: pages.length,
+    blocks: totalBlocks,
+    chars: fullText.length,
+    outputs: outputs,
+  );
+  context.progress(1.0, stage: 'Готово');
+  context.log(
+    'info',
+    'Книга распознана: страниц ${pages.length}, блоков $totalBlocks, '
+        'символов ${fullText.length}',
+  );
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: await _totalBytes(outputs),
+    metrics: <String, Object?>{
+      'books': 1,
+      'pages': pages.length,
+      'ocr_pages': pages.length,
+      'blocks': totalBlocks,
+      'chars': fullText.length,
+      'ignored_blocks': _ignoredBlocksCount(pages),
+      'engine': ocrEngine.id,
+      'language': _languageCode(language),
+      'source_format': sourceFormat,
     },
   );
 }

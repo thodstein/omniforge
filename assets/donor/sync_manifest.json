@@ -1,0 +1,111 @@
+{
+  "entries": [
+    {
+      "id": "fileconverter-settings-default",
+      "kind": "file",
+      "sha256": "de9823cd862be7234513c4e0b76cc3d5fcb99ab2ab4f3c5d123c1be944dca8b7",
+      "size": 97832,
+      "source": "donors/FileConverter/Application/FileConverter/Settings.default.xml",
+      "source_commit": "5dce6c0980635e3a6ae8d8acff235bcc9b1441a4",
+      "target": "assets/donor/fileconverter/Settings.default.xml"
+    },
+    {
+      "id": "fileconverter-preset-to24fpsmp4",
+      "kind": "file",
+      "sha256": "50863e6e540be67e4760123508424924dee8fa2f36f1b3c9663282de53338704",
+      "size": 1490,
+      "source": "donors/FileConverter/PresetSamples/To24fpsMp4.xml",
+      "source_commit": "5dce6c0980635e3a6ae8d8acff235bcc9b1441a4",
+      "target": "assets/donor/fileconverter/To24fpsMp4.xml"
+    },
+    {
+      "id": "fileconverter-preset-to48ksampleratewav",
+      "kind": "file",
+      "sha256": "36267a5d880460bb94f2830637c9cd0eddaf539e2ec6be5d40696ef73d31166f",
+      "size": 1813,
+      "source": "donors/FileConverter/PresetSamples/To48kSampleRateWav.xml",
+      "source_commit": "5dce6c0980635e3a6ae8d8acff235bcc9b1441a4",
+      "target": "assets/donor/fileconverter/To48kSampleRateWav.xml"
+    },
+    {
+      "id": "fileconverter-preset-tolowbitratemp3",
+      "kind": "file",
+      "sha256": "6107efa44d8511b64cfeb032530ad1a1af9b00d675083be4f876150acaa60572",
+      "size": 1878,
+      "source": "donors/FileConverter/PresetSamples/ToLowBitrateMp3.xml",
+      "source_commit": "5dce6c0980635e3a6ae8d8acff235bcc9b1441a4",
+      "target": "assets/donor/fileconverter/ToLowBitrateMp3.xml"
+    },
+    {
+      "id": "imagetoolbox-montserrat-regular",
+      "kind": "file",
+      "sha256": "dcfe8df29e553fbd655212f94300cb1e704c6cd147fa7a98cb4bcd9eb92c6707",
+      "size": 197976,
+      "source": "donors/ImageToolbox/core/resources/src/main/res/font/montserrat_regular.ttf",
+      "source_commit": "ee86fcb127e36e105fbdfb6aec48167c115945d2",
+      "target": "assets/fonts/Montserrat-Regular.ttf"
+    },
+    {
+      "id": "imagetoolbox-montserrat-variable",
+      "kind": "file",
+      "sha256": "a4fe82b4bfd40c71320ab0f1daca8ba2f230b55a56ffa94d5d1b349675b70d73",
+      "size": 394140,
+      "source": "donors/ImageToolbox/core/resources/src/main/res/font/montserrat_variable.ttf",
+      "source_commit": "ee86fcb127e36e105fbdfb6aec48167c115945d2",
+      "target": "assets/fonts/Montserrat-Variable.ttf"
+    }
+  ],
+  "format": 1,
+  "ports": [
+    {
+      "description": "Разбор XML-пресетов File Converter и сопоставление параметров с convert.file.",
+      "donor": "FileConverter",
+      "id": "fileconverter-presets",
+      "source": "donors/FileConverter/Application/FileConverter/Settings.default.xml",
+      "targets": [
+        "lib/core/content/fileconverter_presets.dart"
+      ]
+    },
+    {
+      "description": "Шаблоны имён выходных файлов и пост-действия над исходником.",
+      "donor": "FileConverter",
+      "id": "fileconverter-path-helpers",
+      "source": "donors/FileConverter/Application/FileConverter/PathHelpers.cs",
+      "targets": [
+        "lib/core/content/fileconverter_presets.dart"
+      ]
+    },
+    {
+      "description": "dHash 9×8 и порог похожести из ImageToolbox.",
+      "donor": "ImageToolbox",
+      "id": "imagetoolbox-dhash",
+      "source": "donors/ImageToolbox/feature/duplicate-finder/src/main/java/com/t8rin/imagetoolbox/feature/duplicate_finder/domain/helper/DHash.kt",
+      "targets": [
+        "lib/core/dedup/dhash.dart"
+      ]
+    },
+    {
+      "description": "Матрица форматов, фильтры LibreOffice/FFmpeg/Pandoc/DjVu/ImageMagick.",
+      "donor": "ConvertX",
+      "id": "convertx-recipes",
+      "source": "donors/ConvertX/src/converters/libreoffice.ts",
+      "targets": [
+        "lib/core/convert/conversion_registry.dart",
+        "lib/engines/office/libreoffice_engine.dart",
+        "lib/engines/media/ffmpeg_arguments.dart"
+      ]
+    },
+    {
+      "description": "Режимы раскладки текста (X-Y cut/GapTree) и игнорируемые области.",
+      "donor": "Umi-OCR",
+      "id": "umiocr-text-layout",
+      "source": "donors/Umi-OCR/UmiOCR-data/py_src/ocr/tbpu/parser_tools/gap_tree.py",
+      "targets": [
+        "lib/core/ocr/text_layout.dart",
+        "lib/core/ocr/ocr_regions.dart"
+      ]
+    }
+  ],
+  "tool": "donor_sync",
+  "version": "1.0.0"
+}

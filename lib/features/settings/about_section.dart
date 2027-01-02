@@ -1,17 +1,17 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/content/donor_content.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/omni_components.dart';
 import '../../core/widgets/status_views.dart';
 
-/// Секция «О программе»: версия и сборка, напоминание об офлайн-режиме,
-/// список доноров из [kDonorSources] и ссылка на `docs/09_DONORS.md`.
+/// Секция «О программе»: версия и сборка, напоминание об офлайн-режиме.
 ///
-/// Атрибуция доноров выводится только здесь и не попадает в рабочие экраны.
+/// Пользовательские поверхности не содержат сведений о сторонних источниках:
+/// все возможности выглядят как нативные функции OmniForge, а внутренняя
+/// трассировка ведётся только в `docs/09_DONORS.md`.
 class AboutSection extends ConsumerWidget {
   const AboutSection({super.key});
 
@@ -41,18 +41,6 @@ class AboutSection extends ConsumerWidget {
             ),
             const SizedBox(height: OmniSpace.lg),
             _OfflineCard(versionLabel: versionLabel),
-            const SizedBox(height: OmniSpace.xl),
-            SectionTitle(
-              icon: Icons.handshake_outlined,
-              title: l10n.tr('settings.about.donorsTitle'),
-              subtitle: l10n.tr('settings.about.donorsNote'),
-            ),
-            const SizedBox(height: OmniSpace.md),
-            for (var index = 0; index < kDonorSources.length; index++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: OmniSpace.sm),
-                child: _DonorCard(index: index, source: kDonorSources[index]),
-              ),
           ],
         ),
       ),
@@ -127,52 +115,6 @@ class _OfflineCard extends ConsumerWidget {
                 ),
               ),
             ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DonorCard extends StatelessWidget {
-  const _DonorCard({required this.index, required this.source});
-
-  final int index;
-  final DonorSource source;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final l10n = context;
-    final detailStyle = theme.textTheme.bodySmall?.copyWith(
-      color: scheme.onSurfaceVariant,
-    );
-    return SurfacePanel(
-      key: ValueKey<String>('about-donor-$index'),
-      tone: SurfaceTone.subtle,
-      padding: const EdgeInsets.all(OmniSpace.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(source.project, style: theme.textTheme.titleSmall),
-          const SizedBox(height: OmniSpace.xs),
-          Text(
-            '${l10n.tr('settings.about.repository')}: ${source.repository}',
-            style: theme.textTheme.bodySmall?.copyWith(
-              fontFamily: AppTheme.monoFont,
-              color: scheme.onSurface,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${l10n.tr('settings.about.license')}: ${source.license}',
-            style: detailStyle,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${l10n.tr('settings.about.what')}: ${source.what}',
-            style: detailStyle,
           ),
         ],
       ),

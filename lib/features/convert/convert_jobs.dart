@@ -6,7 +6,11 @@ import 'package:path/path.dart' as p;
 
 import '../../core/books/books.dart';
 import '../../core/comm/vcf_ics.dart';
+import '../../core/content/fileconverter_presets.dart';
 import '../../core/convert/conversion_registry.dart';
+import '../../core/convert/output_name_template.dart';
+import '../../core/convert/pdf_document_export.dart';
+import '../../core/convert/zip_convert.dart';
 import '../../core/data/structured_data.dart';
 import '../../core/data/text_encoding.dart';
 import '../../core/error/app_exception.dart';
@@ -40,14 +44,22 @@ part 'convert_spreadsheet_jobs.dart';
 /// Поддерживаемые задания:
 /// * `convert.file` — конвертация документов, книг, медиа, изображений,
 ///   данных, писем и контактов по матрице [ConversionRegistry]; маршрут
-///   `pdf-text` (PDF → TXT/Markdown/HTML) использует [pdfEngine] и доступен,
-///   когда он передан и установлен; маршрут `image` использует [imageEngine]
-///   (ImageMagick на Windows, нативные кодеки на Android); медиа-конвертация
-///   через FFmpeg принимает опции `videoCodec`, `audioCodec`, `crf`, `preset`,
-///   `width`, `height`, `audioBitrateKbps`, `copyVideo`, `copyAudio`,
-///   `fastStart`, `frameRate` (1..240 кадров/с, только видеоцели) и
-///   `sampleRate` (8000..192000 Гц, аудио/видео цели), а также
-///   `startSeconds`/`durationSeconds`;
+///   `pdf-text` (PDF → TXT/Markdown/HTML/DOCX/XLSX/EPUB) использует
+///   [pdfEngine] и доступен, когда он передан и установлен; маршрут `image`
+///   использует [imageEngine] (ImageMagick на Windows, нативные кодеки на
+///   Android); медиа-конвертация через FFmpeg принимает опции `videoCodec`,
+///   `audioCodec`, `crf`, `preset`, `width`, `height`, `audioBitrateKbps`,
+///   `copyVideo`, `copyAudio`, `fastStart`, `frameRate` (1..240 кадров/с,
+///   только видеоцели) и `sampleRate` (8000..192000 Гц, аудио/видео цели), а
+///   также `startSeconds`/`durationSeconds`; шаблон имени
+///   `outputFileNameTemplate` (с `outputNumberIndex`/`outputNumberMax`)
+///   применяет семантику `OutputFileNameTemplate` File Converter, а
+///   `postAction` (`None`/`MoveInArchiveFolder`/`Delete`) выполняется только
+///   после успешного коммита результата;
+/// * `convert.zip` — пакетная конвертация файлов внутри ZIP-архива: каждый
+///   поддерживаемый файл конвертируется в `targetFormat`, результат собирается
+///   в `<имя>_converted.zip` (лимиты 500 файлов / 512 МБ, пропуск `__MACOSX` и
+///   скрытых);
 /// * `text.encoding` — перекодировка текста и нормализация окончаний строк;
 /// * `media.extractAudio`, `media.trim`, `media.normalize`, `media.compress`,
 ///   `media.frames`, `media.cover` — операции с медиа через [MediaEngine];
@@ -73,6 +85,18 @@ void registerStage5JobHandlers(
   queue.registerHandler(
     'convert.file',
     (context) => _convertFile(
+      context,
+      libreOffice: libreOffice,
+      pandoc: pandoc,
+      djvuLibre: djvuLibre,
+      mediaEngine: mediaEngine,
+      pdfEngine: pdfEngine,
+      imageEngine: imageEngine,
+    ),
+  );
+  queue.registerHandler(
+    'convert.zip',
+    (context) => _convertZip(
       context,
       libreOffice: libreOffice,
       pandoc: pandoc,
@@ -573,32 +597,38 @@ _MediaConvertParams _readMediaConvertParams(
   );
 }
 
-Future<JobOutcome> _convertFile(
-  JobRunContext context, {
-  required DocumentConvertEngine libreOffice,
-  required DocumentConvertEngine pandoc,
-  required DocumentConvertEngine djvuLibre,
-  required MediaEngine mediaEngine,
-  PdfEngine? pdfEngine,
-  ImageEngine? imageEngine,
-}) async {
-  context.cancel.throwIfCancelled();
-  final source = await _requireSourceFile(context);
-  final bytesIn = await source.length();
-  final inputExt = ConversionRegistry.extensionOfPath(source.path);
-  if (inputExt.isEmpty) {
-    throw EngineException(
-      'Не удалось определить формат исходного файла: ${p.basename(source.path)}',
-    );
-  }
-  final targetRaw = context.stringOption('targetFormat');
-  if (targetRaw == null) {
-    throw const EngineException('Не указан целевой формат (targetFormat).');
-  }
-  final targetFormat = ConversionRegistry.normalizeExtension(targetRaw);
-  if (targetFormat.isEmpty) {
-    throw const EngineException('Не указан целевой формат (targetFormat).');
-  }
+/// Набор движков, доступных обработчикам конвертации.
+class _ConvertEngines {
+  const _ConvertEngines({
+    required this.libreOffice,
+    required this.pandoc,
+    required this.djvuLibre,
+    required this.mediaEngine,
+    this.pdfEngine,
+    this.imageEngine,
+  });
+
+  final DocumentConvertEngine libreOffice;
+  final DocumentConvertEngine pandoc;
+  final DocumentConvertEngine djvuLibre;
+  final MediaEngine mediaEngine;
+  final PdfEngine? pdfEngine;
+  final ImageEngine? imageEngine;
+}
+
+/// Подбирает доступный маршрут [inputExt] → [targetFormat] по приоритету и
+/// фактической доступности движков.
+ConversionRoute _selectConversionRoute({
+  required String inputExt,
+  required String targetFormat,
+  required _ConvertEngines engines,
+}) {
+  final libreOffice = engines.libreOffice;
+  final pandoc = engines.pandoc;
+  final djvuLibre = engines.djvuLibre;
+  final mediaEngine = engines.mediaEngine;
+  final pdfEngine = engines.pdfEngine;
+  final imageEngine = engines.imageEngine;
   final routes = ConversionRegistry.routesFor(inputExt, targetFormat);
   if (routes.isEmpty) {
     throw EngineException(
@@ -690,15 +720,189 @@ Future<JobOutcome> _convertFile(
       '${unavailable.isEmpty ? '' : ': ${unavailable.join('; ')}'}.',
     );
   }
+  return selected;
+}
 
+String _postActionName(FileConverterPostAction action) => switch (action) {
+  FileConverterPostAction.none => 'none',
+  FileConverterPostAction.moveInArchiveFolder => 'moveInArchiveFolder',
+  FileConverterPostAction.delete => 'delete',
+};
+
+FileConverterPostAction _parsePostActionOption(String? raw) {
+  if (raw == null) return FileConverterPostAction.none;
+  final value = raw.trim();
+  if (value.isEmpty) return FileConverterPostAction.none;
+  final lower = value.toLowerCase();
+  if (lower == 'none') return FileConverterPostAction.none;
+  if (lower == 'moveinarchivefolder') {
+    return FileConverterPostAction.moveInArchiveFolder;
+  }
+  if (lower == 'delete') return FileConverterPostAction.delete;
+  throw EngineException(
+    'Неизвестное пост-действие «$value» '
+    '(допустимо: None, MoveInArchiveFolder, Delete).',
+  );
+}
+
+class _PostActionOutcome {
+  const _PostActionOutcome({
+    required this.postAction,
+    required this.requested,
+    required this.sourceAction,
+    this.error,
+    this.movedTo,
+  });
+
+  /// Итог: `none`, `moveInArchiveFolder`, `delete` или `error`.
+  final String postAction;
+
+  /// Запрошенное действие: `none`, `moveInArchiveFolder` или `delete`.
+  final String requested;
+
+  /// Действие с исходником: `kept`, `moved` или `deleted`.
+  final String sourceAction;
+  final String? error;
+  final String? movedTo;
+}
+
+Future<_PostActionOutcome> _applyPostAction(
+  JobRunContext context, {
+  required File source,
+  required FileConverterPostAction action,
+}) async {
+  final requested = _postActionName(action);
+  if (action == FileConverterPostAction.none) {
+    return _PostActionOutcome(
+      postAction: 'none',
+      requested: requested,
+      sourceAction: 'kept',
+    );
+  }
+  try {
+    if (action == FileConverterPostAction.delete) {
+      await source.delete();
+      context.log('info', 'Исходный файл удалён: ${source.path}');
+      return _PostActionOutcome(
+        postAction: 'delete',
+        requested: requested,
+        sourceAction: 'deleted',
+      );
+    }
+    final sourceDir = p.dirname(source.absolute.path);
+    if (p.basename(sourceDir).toLowerCase() == 'archive') {
+      context.log(
+        'info',
+        'Исходный файл уже находится в папке Archive — перенос пропущен: '
+            '${p.basename(source.path)}',
+      );
+      return _PostActionOutcome(
+        postAction: 'moveInArchiveFolder',
+        requested: requested,
+        sourceAction: 'kept',
+      );
+    }
+    final archiveDir = Directory(p.join(sourceDir, 'Archive'));
+    await archiveDir.create(recursive: true);
+    final destination = _uniquePath(
+      archiveDir.path,
+      p.basenameWithoutExtension(source.path),
+      p.extension(source.path),
+    );
+    await source.rename(destination);
+    context.log('info', 'Исходный файл перенесён в Archive: $destination');
+    return _PostActionOutcome(
+      postAction: 'moveInArchiveFolder',
+      requested: requested,
+      sourceAction: 'moved',
+      movedTo: destination,
+    );
+  } on Object catch (error) {
+    final message = error is FileSystemException && error.message.isNotEmpty
+        ? error.message
+        : '$error';
+    context.log(
+      'warn',
+      'Не удалось выполнить пост-действие «$requested» для '
+          '${p.basename(source.path)}: $message (результат сохранён).',
+    );
+    return _PostActionOutcome(
+      postAction: 'error',
+      requested: requested,
+      sourceAction: 'kept',
+      error: message,
+    );
+  }
+}
+
+Future<JobOutcome> _convertFile(
+  JobRunContext context, {
+  required DocumentConvertEngine libreOffice,
+  required DocumentConvertEngine pandoc,
+  required DocumentConvertEngine djvuLibre,
+  required MediaEngine mediaEngine,
+  PdfEngine? pdfEngine,
+  ImageEngine? imageEngine,
+}) async {
+  context.cancel.throwIfCancelled();
+  final source = await _requireSourceFile(context);
+  final bytesIn = await source.length();
+  final inputExt = ConversionRegistry.extensionOfPath(source.path);
+  if (inputExt.isEmpty) {
+    throw EngineException(
+      'Не удалось определить формат исходного файла: ${p.basename(source.path)}',
+    );
+  }
+  final targetRaw = context.stringOption('targetFormat');
+  if (targetRaw == null) {
+    throw const EngineException('Не указан целевой формат (targetFormat).');
+  }
+  final targetFormat = ConversionRegistry.normalizeExtension(targetRaw);
+  if (targetFormat.isEmpty) {
+    throw const EngineException('Не указан целевой формат (targetFormat).');
+  }
+  final engines = _ConvertEngines(
+    libreOffice: libreOffice,
+    pandoc: pandoc,
+    djvuLibre: djvuLibre,
+    mediaEngine: mediaEngine,
+    pdfEngine: pdfEngine,
+    imageEngine: imageEngine,
+  );
+  final selected = _selectConversionRoute(
+    inputExt: inputExt,
+    targetFormat: targetFormat,
+    engines: engines,
+  );
   final converterId = selected.converterId;
   final outputDir = context.stringOption('outputDir');
-  final targetPath = planOutputPath(
-    sourcePath: source.path,
-    outputDir: outputDir,
-    extension: '.$targetFormat',
-    suffix: '',
-  );
+  final templateRaw = context.stringOption('outputFileNameTemplate');
+  final postAction = _parsePostActionOption(context.stringOption('postAction'));
+  final bool templateApplied = templateRaw != null;
+  final String targetPath;
+  if (templateRaw != null) {
+    final numberIndex = context.intOption('outputNumberIndex') ?? 1;
+    final numberMax = context.intOption('outputNumberMax') ?? 1;
+    try {
+      targetPath = planTemplateOutputPath(
+        template: templateRaw,
+        inputPath: source.path,
+        outputExtension: targetFormat,
+        outputDir: outputDir,
+        numberIndex: numberIndex,
+        numberMax: numberMax,
+      );
+    } on OutputTemplateException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
+  } else {
+    targetPath = planOutputPath(
+      sourcePath: source.path,
+      outputDir: outputDir,
+      extension: '.$targetFormat',
+      suffix: '',
+    );
+  }
   final staged = File(
     context.workspace.resolveInside(
       context.workspace.outputDir,
@@ -709,10 +913,346 @@ Future<JobOutcome> _convertFile(
   context.log(
     'info',
     'Конвертация ${p.basename(source.path)}: $inputExt → $targetFormat '
-        '($converterId)',
+        '($converterId)${templateApplied ? ', шаблон имени' : ''}',
   );
   context.progress(0.05, stage: 'Подготовка конвертации');
 
+  final conversion = await _convertOneFile(
+    context,
+    engines: engines,
+    source: source,
+    inputExt: inputExt,
+    targetFormat: targetFormat,
+    route: selected,
+    staged: staged,
+    targetDir: p.dirname(targetPath),
+  );
+  final emailPlan = conversion.emailPlan;
+
+  context.cancel.throwIfCancelled();
+  await _ensureFileExists(staged, 'конвертация $inputExt → $targetFormat');
+  context.progress(0.9, stage: 'Сохранение результата');
+  final committedMain = await _commitResult(
+    context,
+    staged: staged,
+    targetPath: targetPath,
+  );
+  final outputs = <String>[committedMain];
+  if (emailPlan != null) {
+    final files = emailPlan.files;
+    for (var i = 0; i < files.length; i++) {
+      context.cancel.throwIfCancelled();
+      final savedFile = files[i];
+      await _ensureFileExists(savedFile, 'вложение письма');
+      final targetAttachment = _uniquePath(
+        emailPlan.targetDir,
+        p.basenameWithoutExtension(savedFile.path),
+        p.extension(savedFile.path),
+      );
+      outputs.add(
+        await _commitResult(
+          context,
+          staged: savedFile,
+          targetPath: targetAttachment,
+        ),
+      );
+      context.progress(
+        0.92 + 0.06 * ((i + 1) / files.length),
+        stage: 'Вложение ${i + 1}/${files.length}',
+      );
+    }
+    context.log('info', 'Сохранено вложений письма: ${files.length}');
+  }
+  final indexedDocId = await _indexConvertedOutput(
+    context,
+    path: committedMain,
+    inputExt: inputExt,
+    targetFormat: targetFormat,
+    converterId: converterId,
+  );
+  final postOutcome = await _applyPostAction(
+    context,
+    source: source,
+    action: postAction,
+  );
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await _totalBytes(outputs);
+  return JobOutcome(
+    outputs: outputs,
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'input_format': inputExt,
+      'output_format': targetFormat,
+      'converter': converterId,
+      'attachments': ?conversion.emailAttachmentCount,
+      'bytes': bytesOut,
+      'indexed_doc_id': ?indexedDocId,
+      'output_name_template_applied': templateApplied,
+      if (templateApplied) 'target_name': p.basename(committedMain),
+      'post_action': postOutcome.postAction,
+      'post_action_requested': postOutcome.requested,
+      'source_action': postOutcome.sourceAction,
+      if (postOutcome.error != null) 'post_action_error': postOutcome.error,
+      if (postOutcome.movedTo != null) 'archive_path': postOutcome.movedTo,
+      ...conversion.metrics,
+    },
+  );
+}
+
+/* ----------------------------------------------------------- convert.zip */
+
+Future<JobOutcome> _convertZip(
+  JobRunContext context, {
+  required DocumentConvertEngine libreOffice,
+  required DocumentConvertEngine pandoc,
+  required DocumentConvertEngine djvuLibre,
+  required MediaEngine mediaEngine,
+  PdfEngine? pdfEngine,
+  ImageEngine? imageEngine,
+}) async {
+  context.cancel.throwIfCancelled();
+  final source = await _requireSourceFile(context);
+  final inputExt = ConversionRegistry.extensionOfPath(source.path);
+  if (inputExt != 'zip') {
+    throw EngineException(
+      'Ожидается ZIP-архив, а не «${p.basename(source.path)}».',
+    );
+  }
+  final targetRaw = context.stringOption('targetFormat');
+  if (targetRaw == null) {
+    throw const EngineException('Не указан целевой формат (targetFormat).');
+  }
+  final targetFormat = ConversionRegistry.normalizeExtension(targetRaw);
+  if (targetFormat.isEmpty ||
+      !RegExp(r'^[a-z0-9]+(?:\.[a-z0-9]+)*$').hasMatch(targetFormat)) {
+    throw EngineException('Некорректный целевой формат «$targetRaw».');
+  }
+  final engines = _ConvertEngines(
+    libreOffice: libreOffice,
+    pandoc: pandoc,
+    djvuLibre: djvuLibre,
+    mediaEngine: mediaEngine,
+    pdfEngine: pdfEngine,
+    imageEngine: imageEngine,
+  );
+  context.log(
+    'info',
+    'Конвертация ZIP-архива ${p.basename(source.path)} → $targetFormat',
+  );
+  context.progress(0.05, stage: 'Чтение ZIP-архива');
+  final inputBytes = await _readBytes(source, 'ZIP-архив');
+  final bytesIn = inputBytes.length;
+  final List<ZipConvertEntry> entries;
+  try {
+    entries = readZipConversionEntries(inputBytes);
+  } on ZipConvertException catch (error) {
+    throw EngineException(error.message, cause: error);
+  }
+  context.log('info', 'Файлов в ZIP-архиве: ${entries.length}');
+
+  final outputDir = context.stringOption('outputDir');
+  final baseName = p.basenameWithoutExtension(source.path).trim();
+  final targetZipPath = makeUniqueOutputPath(
+    p.join(
+      outputDir != null && outputDir.trim().isNotEmpty
+          ? Directory(outputDir.trim()).absolute.path
+          : p.dirname(source.absolute.path),
+      '${baseName.isEmpty ? 'archive' : baseName}_converted.zip',
+    ),
+    sourcePath: source.path,
+  );
+  final stagedZip = File(
+    context.workspace.resolveInside(
+      context.workspace.outputDir,
+      'converted.zip',
+    ),
+  );
+  await stagedZip.parent.create(recursive: true);
+
+  final convertedEntries = <ZipConvertEntry>[];
+  final skippedFiles = <String>[];
+  final failedFiles = <String>[];
+  var converted = 0;
+
+  for (var index = 0; index < entries.length; index++) {
+    context.cancel.throwIfCancelled();
+    final entry = entries[index];
+    final entryName = entry.path;
+    final entryBase = p.posix.basename(entryName);
+    context.progress(
+      0.1 + 0.7 * (index / entries.length),
+      stage: 'Файл ${index + 1}/${entries.length}: $entryBase',
+    );
+    final entryExt = ConversionRegistry.extensionOfPath(entryName);
+    if (entryExt.isEmpty ||
+        ConversionRegistry.routesFor(entryExt, targetFormat).isEmpty) {
+      skippedFiles.add(entryName);
+      context.log(
+        'info',
+        'Пропущен $entryName: формат «${entryExt.isEmpty ? '?' : entryExt}» '
+            'не конвертируется в $targetFormat.',
+      );
+      continue;
+    }
+    final rawBaseName = p.posix.basename(entryName);
+    final safeBaseName = sanitizeTemplateSegment(rawBaseName);
+    final entrySource = File(
+      context.workspace.resolveInside(
+        context.workspace.workDir,
+        p.join(
+          'zip_source',
+          '$index',
+          safeBaseName.isEmpty ? 'entry_$index.$entryExt' : safeBaseName,
+        ),
+      ),
+    );
+    await entrySource.parent.create(recursive: true);
+    await entrySource.writeAsBytes(entry.bytes, flush: true);
+    final stagedEntry = File(
+      context.workspace.resolveInside(
+        context.workspace.outputDir,
+        p.join('zip_out', 'entry_$index.$targetFormat'),
+      ),
+    );
+    await stagedEntry.parent.create(recursive: true);
+    final nestedInput =
+        <String, Object?>{
+            ...context.input,
+            'source': entrySource.path,
+            'targetFormat': targetFormat,
+            'extractAttachments': false,
+            'postAction': 'None',
+          }
+          ..remove('outputDir')
+          ..remove('outputFileNameTemplate')
+          ..remove('outputNumberIndex')
+          ..remove('outputNumberMax');
+    final nestedContext = JobRunContext(
+      jobId: context.jobId,
+      kind: 'convert.file',
+      input: nestedInput,
+      workspace: context.workspace,
+      cancel: context.cancel,
+      database: context.database,
+      tempFileManager: context.tempFileManager,
+      offload: context.offload,
+      pipelineId: context.pipelineId,
+      onProgress: (fraction, {stage}) {},
+      onLog: context.log,
+    );
+    try {
+      final route = _selectConversionRoute(
+        inputExt: entryExt,
+        targetFormat: targetFormat,
+        engines: engines,
+      );
+      await _convertOneFile(
+        nestedContext,
+        engines: engines,
+        source: entrySource,
+        inputExt: entryExt,
+        targetFormat: targetFormat,
+        route: route,
+        staged: stagedEntry,
+        targetDir: p.dirname(source.path),
+      );
+      await _ensureFileExists(stagedEntry, 'конвертация $entryName');
+      final outBytes = await stagedEntry.readAsBytes();
+      if (outBytes.isEmpty) {
+        throw const EngineException('Результат конвертации пуст.');
+      }
+      convertedEntries.add(
+        ZipConvertEntry(
+          path: addExtensionToZipPath(entryName, targetFormat),
+          bytes: outBytes,
+        ),
+      );
+      converted++;
+    } on CancelledException {
+      rethrow;
+    } on Object catch (error) {
+      final message = error is AppException ? error.message : '$error';
+      failedFiles.add('$entryName: $message');
+      context.log('warn', 'Не удалось конвертировать $entryName: $message');
+    }
+  }
+
+  if (converted == 0) {
+    throw EngineException(
+      'Не удалось конвертировать ни один файл из ZIP-архива в '
+      '«$targetFormat» (пропущено ${skippedFiles.length}, ошибок '
+      '${failedFiles.length}${failedFiles.isEmpty ? '' : ': ${failedFiles.take(3).join('; ')}'}).',
+    );
+  }
+  context.cancel.throwIfCancelled();
+  context.progress(0.86, stage: 'Сборка ZIP-архива');
+  final zipBytes = buildZipBytes(convertedEntries);
+  await stagedZip.writeAsBytes(zipBytes, flush: true);
+  context.cancel.throwIfCancelled();
+  context.progress(0.93, stage: 'Сохранение результата');
+  final committed = await _commitResult(
+    context,
+    staged: stagedZip,
+    targetPath: targetZipPath,
+  );
+  context.progress(1.0, stage: 'Готово');
+  final bytesOut = await File(committed).length();
+  context.log(
+    'info',
+    'ZIP-архив готов: конвертировано $converted, пропущено '
+        '${skippedFiles.length}, ошибок ${failedFiles.length}.',
+  );
+  return JobOutcome(
+    outputs: <String>[committed],
+    bytesIn: bytesIn,
+    bytesOut: bytesOut,
+    metrics: <String, Object?>{
+      'input_format': 'zip',
+      'output_format': 'zip',
+      'target_format': targetFormat,
+      'entries': entries.length,
+      'converted': converted,
+      'skipped': skippedFiles.length,
+      'failed': failedFiles.length,
+      'zip_bytes': bytesOut,
+      if (skippedFiles.isNotEmpty) 'skipped_files': skippedFiles,
+      if (failedFiles.isNotEmpty) 'failed_files': failedFiles,
+    },
+  );
+}
+
+class _SingleConversionResult {
+  const _SingleConversionResult({
+    this.emailPlan,
+    this.emailAttachmentCount,
+    this.metrics = const <String, Object?>{},
+  });
+
+  final _EmailAttachmentPlan? emailPlan;
+  final int? emailAttachmentCount;
+  final Map<String, Object?> metrics;
+}
+
+/// Конвертирует один файл в промежуточный [staged] без коммита и
+/// пост-действий. Используется заданиями `convert.file` и `convert.zip`.
+Future<_SingleConversionResult> _convertOneFile(
+  JobRunContext context, {
+  required _ConvertEngines engines,
+  required File source,
+  required String inputExt,
+  required String targetFormat,
+  required ConversionRoute route,
+  required File staged,
+  required String targetDir,
+}) async {
+  final converterId = route.converterId;
+  final libreOffice = engines.libreOffice;
+  final pandoc = engines.pandoc;
+  final djvuLibre = engines.djvuLibre;
+  final mediaEngine = engines.mediaEngine;
+  final pdfEngine = engines.pdfEngine;
+  final imageEngine = engines.imageEngine;
   _EmailAttachmentPlan? emailPlan;
   int? emailAttachmentCount;
   Map<String, Object?> mediaMetrics = const <String, Object?>{};
@@ -791,14 +1331,22 @@ Future<JobOutcome> _convertFile(
     context.progress(0.6, stage: 'Формирование $targetFormat');
     final rawTitle = p.basenameWithoutExtension(source.path).trim();
     final title = rawTitle.isEmpty ? 'Документ' : rawTitle;
-    final List<int> outputBytes = switch (targetFormat) {
-      'txt' => utf8.encode(PdfTextExport.toPlainText(rawText)),
-      'md' => utf8.encode(PdfTextExport.toMarkdown(rawText, title: title)),
-      'html' => utf8.encode(PdfTextExport.toHtml(rawText, title: title)),
-      _ => throw EngineException(
-        'PDF-конвертер не поддерживает целевой формат «$targetFormat».',
-      ),
-    };
+    final List<int> outputBytes;
+    try {
+      outputBytes = switch (targetFormat) {
+        'txt' => utf8.encode(PdfTextExport.toPlainText(rawText)),
+        'md' => utf8.encode(PdfTextExport.toMarkdown(rawText, title: title)),
+        'html' => utf8.encode(PdfTextExport.toHtml(rawText, title: title)),
+        'docx' => PdfDocumentExport.toDocx(rawText, title: title),
+        'epub' => PdfDocumentExport.toEpub(rawText, title: title),
+        'xlsx' => PdfDocumentExport.toXlsx(rawText, title: title),
+        _ => throw EngineException(
+          'PDF-конвертер не поддерживает целевой формат «$targetFormat».',
+        ),
+      };
+    } on PdfDocumentExportException catch (error) {
+      throw EngineException(error.message, cause: error);
+    }
     await staged.writeAsBytes(outputBytes, flush: true);
     context.progress(0.85, stage: 'Запись результата');
   } else if (converterId == ConverterIds.libreOfficeMarkdown) {
@@ -1278,11 +1826,8 @@ Future<JobOutcome> _convertFile(
           cause: error,
         );
       }
-      final targetDirPath = outputDir != null && outputDir.isNotEmpty
-          ? Directory(outputDir).absolute.path
-          : p.dirname(source.absolute.path);
       final attachmentsDir = p.join(
-        targetDirPath,
+        targetDir,
         '${p.basenameWithoutExtension(source.path)}_attachments',
       );
       emailPlan = _EmailAttachmentPlan(files: saved, targetDir: attachmentsDir);
@@ -1339,63 +1884,10 @@ Future<JobOutcome> _convertFile(
     throw EngineException('Конвертер «$converterId» не поддерживается.');
   }
 
-  context.cancel.throwIfCancelled();
-  await _ensureFileExists(staged, 'конвертация $inputExt → $targetFormat');
-  context.progress(0.9, stage: 'Сохранение результата');
-  final committedMain = await _commitResult(
-    context,
-    staged: staged,
-    targetPath: targetPath,
-  );
-  final outputs = <String>[committedMain];
-  if (emailPlan != null) {
-    final files = emailPlan.files;
-    for (var i = 0; i < files.length; i++) {
-      context.cancel.throwIfCancelled();
-      final savedFile = files[i];
-      await _ensureFileExists(savedFile, 'вложение письма');
-      final targetAttachment = _uniquePath(
-        emailPlan.targetDir,
-        p.basenameWithoutExtension(savedFile.path),
-        p.extension(savedFile.path),
-      );
-      outputs.add(
-        await _commitResult(
-          context,
-          staged: savedFile,
-          targetPath: targetAttachment,
-        ),
-      );
-      context.progress(
-        0.92 + 0.06 * ((i + 1) / files.length),
-        stage: 'Вложение ${i + 1}/${files.length}',
-      );
-    }
-    context.log('info', 'Сохранено вложений письма: ${files.length}');
-  }
-  final indexedDocId = await _indexConvertedOutput(
-    context,
-    path: committedMain,
-    inputExt: inputExt,
-    targetFormat: targetFormat,
-    converterId: converterId,
-  );
-  context.progress(1.0, stage: 'Готово');
-  final bytesOut = await _totalBytes(outputs);
-  return JobOutcome(
-    outputs: outputs,
-    bytesIn: bytesIn,
-    bytesOut: bytesOut,
-    metrics: <String, Object?>{
-      'input_format': inputExt,
-      'output_format': targetFormat,
-      'converter': converterId,
-      'attachments': ?emailAttachmentCount,
-      'bytes': bytesOut,
-      'indexed_doc_id': ?indexedDocId,
-      ...mediaMetrics,
-      ...imageMetrics,
-    },
+  return _SingleConversionResult(
+    emailPlan: emailPlan,
+    emailAttachmentCount: emailAttachmentCount,
+    metrics: <String, Object?>{...mediaMetrics, ...imageMetrics},
   );
 }
 

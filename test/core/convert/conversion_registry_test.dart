@@ -225,11 +225,21 @@ void main() {
     expect(ConversionRegistry.isCompositeTarget('mp4'), isFalse);
   });
 
-  test('PDF: PDF → TXT/MD/HTML через pdf-text', () {
+  test('PDF: PDF → TXT/MD/HTML/DOCX/XLSX/EPUB через pdf-text', () {
     final targets = ConversionRegistry.targetsFor('pdf');
-    expect(targets, containsAll(<String>['txt', 'md', 'html']));
-    expect(targets, hasLength(3));
-    for (final target in <String>['txt', 'md', 'html']) {
+    expect(
+      targets,
+      containsAll(<String>['txt', 'md', 'html', 'docx', 'xlsx', 'epub']),
+    );
+    expect(targets, hasLength(6));
+    for (final target in <String>[
+      'txt',
+      'md',
+      'html',
+      'docx',
+      'xlsx',
+      'epub',
+    ]) {
       final routes = ConversionRegistry.routesFor('pdf', target);
       expect(routes, hasLength(1), reason: 'pdf→$target');
       expect(routes.single.converterId, ConverterIds.pdfText);
@@ -241,7 +251,14 @@ void main() {
       ConversionRegistry.categoryFor('pdf', 'md'),
       ConversionCategory.document,
     );
-    expect(ConversionRegistry.routesFor('pdf', 'docx'), isEmpty);
+    expect(
+      ConversionRegistry.categoryFor('pdf', 'docx'),
+      ConversionCategory.document,
+    );
+    expect(ConversionRegistry.routesFor('pdf', 'docx'), isNotEmpty);
+    expect(ConversionRegistry.routesFor('pdf', 'xlsx'), isNotEmpty);
+    expect(ConversionRegistry.routesFor('pdf', 'epub'), isNotEmpty);
+    expect(ConversionRegistry.routesFor('pdf', 'zip'), isEmpty);
     expect(ConversionRegistry.categoryFor('docx', 'zip'), isNull);
     expect(ConversionRegistry.targetsFor('unknown'), isEmpty);
   });

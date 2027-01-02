@@ -4,7 +4,9 @@
 
 - **Платформы:** Windows 10/11 x64 и Android (API 26+).
 - **Стек:** Flutter 3.50.3 / Dart 3.14.3 (Material 3, Riverpod 3, Drift 2.36 + SQLCipher), нативные движки-сайдкары на
-  Windows (`engines/`), Kotlin/JNI на Android. **Без Python. 100% Offline-First.**
+  Windows (`engines/`), Kotlin/JNI на Android. **100% Offline-First.** Python — только в сервисных инструментах
+  (`tools/`, `assets/python/`): обновление донорского контента и необязательные локальные сайдкары (векторная
+  печать, SLANet-таблицы, SVG-векторизация); рантайм приложения — Dart/Kotlin/C++/Rust.
 - **Документация:** [`SPEC.md`](SPEC.md) — полное ТЗ; [`INTEGRATION_API.md`](INTEGRATION_API.md) — REST/WS/CLI/Android
   IPC и контракт `.omniforge.json`; [`AGENT_PLAYBOOK.md`](AGENT_PLAYBOOK.md) — манифест движков, доноры и чек-листы
   этапов; [`ARCHITECTURE.md`](ARCHITECTURE.md) — архитектура; [`PROGRESS.md`](PROGRESS.md) — статус этапов;
@@ -286,6 +288,43 @@ sha256=<HMAC-SHA256>`; сбой доставки только логируетс
   предпросмотром), OCR-переключатели (`forceOcr`, `skipPagesWithText`, JSONL, TXT-по-страницам, сводка режима
   Searchable PDF), 79 пресетов FileConverter из локального донора, обновлённые документация и матрица доноров
   (`docs/09_DONORS.md`).
+
+## Девятый проход /max (2027-01-02): весь остаток ТЗ, полная интеграция доноров и обновление контента
+
+- **Скрытая интеграция.** Из пользовательских поверхностей убрана донорская атрибуция (включая «О программе»);
+  все возможности выглядят нативными. Внутренняя трассировка — только `docs/09_DONORS.md`.
+- **Обновление донорского контента.** `tools/donor_sync/donor_sync.py` + `assets/donor/sync_manifest.json`
+  (Python, только stdlib): `check`/`status`/`update [--dry-run] [--check]`/`verify`, SHA-256 и версия источника,
+  атомарная запись, идемпотентность, 21 unittest. Python разрешён пользователем для `tools/`, `assets/python/`
+  и моста `lib/core/python/` (guard `no-python` обновлён).
+- **PDF.** `pdf.sign` (PAdES detached CMS SHA-256/RSA, PEM/DER/PKCS#12, инкрементальное обновление, RFC 3161
+  timestamp по явному URL), `pdf.accessibility` (структурный отчёт 0–100 + JSON), `pdf.removeBlank`,
+  `pdf.autoRotate`, PDF→DOCX/XLSX/EPUB через реестр конвертаций; векторная N-up/буклет печать через локальный
+  PyMuPDF-сайдкар с растровым фолбэком (`pdf.print`, `vector`).
+- **Изображения.** `image.watermark` (текст/изображение, 10 позиций, плитка, прозрачность, поворот),
+  `image.collage`, `image.compare` (side-by-side/difference/blend + метрики), `image.curves`, `image.lut`
+  (`.cube` 3D-LUT), `image.filter` (14 стилевых пресетов), `image.privacyRedact` (blur/pixelate/solid),
+  `image.idPhoto` (5 биометрических форматов, DPI 150–600), `image.vectorize` (растр→SVG, OpenCV-сайдкар);
+  «Скриншот-студия»: захват экрана/буфера, фигуры/стрелки/текст/выделение/blur/pixelate/обрезка, undo/redo,
+  экспорт PNG и передача в OCR.
+- **OCR.** `ocr.barcodes` — 28 форматов (zxing-cpp офлайн, `flutter_zxing`) на изображениях и PDF;
+  `ocr.books` — OCR книг-изображений (CBZ/ZIP, EPUB, FB2, MOBI, XPS); история распознаваний (50 записей);
+  сервис автовыключения ПК после пакета; ядро SLANet-таблиц (`lib/core/ocr/slanet_tables.dart`).
+- **Конвертация (File Converter/VERT).** `convert.file` исполняет `OutputFileNameTemplate` и `postAction`
+  (`MoveInArchiveFolder`/`Delete`), `convert.zip` (конвертация содержимого ZIP в новый архив), пакетная панель
+  «Применить формат ко всем», пользовательские пресеты (`UserPresetStore`, импорт XML/JSON, экспорт JSON).
+- **SnapOtter.** 30 новых шаблонов пайплайнов (всего 35), cron-расписания (`CronSchedule`, `PipelineScheduler`,
+  экран «Расписания»), файловая библиотека (recent_files + OCR-документы + результаты заданий), «До/После» в листе
+  результата, хранилище per-tool пресетов.
+- **OneBox.** File viewer: XLSX/PPTX/ODF/RTF/EPUB (плюс прежние PDF/DOCX/EML/MSG); text-studio: regex,
+  JSON/YAML/XML pretty/validate/convert, построчный diff; конвертер единиц (8 категорий, 44 единицы);
+  Markdown-редактор с предпросмотром.
+- **Windows/Android (Thumbwright/ImageToolbox).** COM-библиотека `OmniForgeShellExt.dll` (IExplorerCommand-подменю
+  OCR/PDF/в PDF/открыть, IThumbnailProvider + IInitializeWithStream на WIC с EXIF-ориентацией), расширенные
+  глаголы контекстного меню, CLI `twctl` (`thumbs`/`info`), Android-ярлыки и плитка Quick Settings.
+- **Платформа.** MCP-сервер `POST /api/v1/mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, 10 инструментов
+  `omniforge_*`, аудит/токены как у REST); тема-студия (6 акцентов, AMOLED); новые операции добавлены в
+  `PipelineCatalog` и универсальный API; локализация ru/en синхронна.
 
 ## Сборка и релизы
 

@@ -34,8 +34,13 @@
   `self-learning`, `web-research`, `ci-triage`.
 - **Guard CLI:** `tools/of-guard` (Rust, `regex` + `serde_json`): подкоманды `all`, `structure`, `no-python`, `stubs`,
   `secrets`, `skills`, `docs`. Лаунчер `scripts/of-guard.mjs` пересобирает release-бинарник при изменении исходников.
-  Правило `package.json` `verify:guards` вызывает `node scripts/of-guard.mjs all`.
+  Правило `package.json` `verify:guards` вызывает `node scripts/of-guard.mjs all`. Проверка `no-python` по
+  разрешению пользователя (2027-01-02) пропускает Python в `tools/` (обновление донорского контента) и
+  `assets/python/` (необязательные локальные сайдкары) и строки, явно ссылающиеся на эти пути; остальной код — без
+  Python.
 - **MCP:** `browse` (локальный браузер, из глобального конфига) и `context7` (документация библиотек).
+  Собственный офлайн MCP-сервер приложения — `POST /api/v1/mcp` (JSON-RPC 2.0, инструменты `omniforge_*`,
+  см. `INTEGRATION_API.md`), описание — `lib/integration/api/mcp_protocol.dart`.
 
 ## Проверка обвязки
 

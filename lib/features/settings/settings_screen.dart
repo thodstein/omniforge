@@ -100,8 +100,7 @@ const List<_SettingsSectionSpec> _sectionSpecs = <_SettingsSectionSpec>[
     id: 'about',
     icon: Icons.info_outline,
     titleKey: 'settings.data.about',
-    keywords:
-        'о программе about версия version доноры sources лицензии license docs',
+    keywords: 'о программе about версия version сведения docs',
   ),
 ];
 
@@ -223,16 +222,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     String id, {
     required ThemeMode themeMode,
     required String languageCode,
+    required String accentId,
+    required bool amoledDark,
   }) {
     switch (id) {
       case 'appearance':
         return _AppearanceCard(
           themeMode: themeMode,
           languageCode: languageCode,
+          accentId: accentId,
+          amoledDark: amoledDark,
           onThemeModeChanged: (mode) =>
               ref.read(settingsProvider.notifier).setThemeMode(mode),
           onLanguageChanged: (code) =>
               ref.read(settingsProvider.notifier).setLanguage(code),
+          onAccentChanged: (accent) =>
+              ref.read(settingsProvider.notifier).setAccentId(accent),
+          onAmoledChanged: (value) =>
+              ref.read(settingsProvider.notifier).setAmoledDark(value),
         );
       case 'updates':
         return const UpdateSection();
@@ -265,6 +272,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final settingsAsync = ref.watch(settingsProvider);
     final themeMode = settingsAsync.asData?.value.themeMode ?? ThemeMode.system;
     final languageCode = settingsAsync.asData?.value.languageCode ?? 'ru';
+    final accentId = settingsAsync.asData?.value.accentId ?? kDefaultAccentId;
+    final amoledDark = settingsAsync.asData?.value.amoledDark ?? false;
     final selectedSpec = _specById(_selectedId);
 
     Widget buildContent() {
@@ -276,6 +285,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           selectedSpec.id,
           themeMode: themeMode,
           languageCode: languageCode,
+          accentId: accentId,
+          amoledDark: amoledDark,
         ),
       );
     }
@@ -670,14 +681,22 @@ class _AppearanceCard extends StatelessWidget {
   const _AppearanceCard({
     required this.themeMode,
     required this.languageCode,
+    required this.accentId,
+    required this.amoledDark,
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
+    required this.onAccentChanged,
+    required this.onAmoledChanged,
   });
 
   final ThemeMode themeMode;
   final String languageCode;
+  final String accentId;
+  final bool amoledDark;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<String> onLanguageChanged;
+  final ValueChanged<String> onAccentChanged;
+  final ValueChanged<bool> onAmoledChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -725,6 +744,38 @@ class _AppearanceCard extends StatelessWidget {
               },
             ),
             const SizedBox(height: 20),
+            Text(
+              l10n.tr('settings.appearance.accent'),
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: OmniSpace.sm,
+              runSpacing: OmniSpace.sm,
+              children: <Widget>[
+                for (final accent in kThemeAccents)
+                  ChoiceChip(
+                    key: ValueKey<String>('settings-accent-${accent.id}'),
+                    avatar: CircleAvatar(
+                      radius: 9,
+                      backgroundColor: accent.seed,
+                    ),
+                    label: Text(l10n.tr(accent.labelKey)),
+                    selected: accentId == accent.id,
+                    onSelected: (_) => onAccentChanged(accent.id),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              key: const ValueKey<String>('settings-amoled-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: Text(l10n.tr('settings.appearance.amoled')),
+              subtitle: Text(l10n.tr('settings.appearance.amoledNote')),
+              value: amoledDark,
+              onChanged: onAmoledChanged,
+            ),
+            const SizedBox(height: 12),
             Text(
               l10n.tr('settings.appearance.language'),
               style: theme.textTheme.labelLarge,

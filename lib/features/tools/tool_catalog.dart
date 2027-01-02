@@ -4,15 +4,20 @@ import '../../core/content/donor_content.dart';
 import '../archive_tools/archive_tools_screen.dart';
 import '../convert/document_tools_screen.dart';
 import '../image_tools/image_tools_screen.dart';
+import '../library/library_screen.dart';
 import '../media_tools/media_tools_screen.dart';
 import '../ocr/ocr_tools_screen.dart';
 import '../pdf_tools/pdf_tools_screen.dart';
 import '../pipelines/pipelines_screen.dart';
+import '../pipelines/schedules_screen.dart';
 import '../preview/safe_preview_screen.dart';
 import '../scanner/scanner_screen.dart';
+import '../screenshot/screenshot_studio_screen.dart';
 import '../utilities/checksum_tool_screen.dart';
+import '../utilities/markdown_editor_screen.dart';
 import '../utilities/qr_tool_screen.dart';
 import '../utilities/text_tools_screen.dart';
+import '../utilities/unit_converter_screen.dart';
 
 /// Категория инструмента для хаба, поиска и командной палитры.
 ///
@@ -217,6 +222,59 @@ abstract final class ToolCatalog {
       builder: _buildPipelines,
     ),
     ToolEntry(
+      id: 'schedules',
+      icon: Icons.schedule_outlined,
+      titleKey: 'schedules.openSchedules',
+      descriptionKey: 'schedules.subtitle',
+      category: ToolCategory.automation,
+      keywords: <String>[
+        'расписания',
+        'cron',
+        'планировщик',
+        'автозапуск',
+        'schedules',
+        'scheduler',
+      ],
+      builder: _buildSchedules,
+    ),
+    ToolEntry(
+      id: 'library',
+      icon: Icons.local_library_outlined,
+      titleKey: 'library.title',
+      descriptionKey: 'library.subtitle',
+      category: ToolCategory.documents,
+      keywords: <String>[
+        'библиотека',
+        'файлы',
+        'документы',
+        'поиск',
+        'library',
+        'files',
+        'documents',
+      ],
+      builder: _buildLibrary,
+    ),
+    ToolEntry(
+      id: 'screenshot',
+      icon: Icons.screenshot_outlined,
+      titleKey: 'screenshot.title',
+      descriptionKey: 'screenshot.emptyHint',
+      category: ToolCategory.images,
+      keywords: <String>[
+        'скриншот',
+        'снимок экрана',
+        'аннотации',
+        'разметка',
+        'стрелка',
+        'текст',
+        'размытие',
+        'screenshot',
+        'annotate',
+        'markup',
+      ],
+      builder: _buildScreenshotStudio,
+    ),
+    ToolEntry(
       id: 'preview',
       icon: Icons.verified_user_outlined,
       titleKey: 'tools.preview.title',
@@ -303,6 +361,43 @@ abstract final class ToolCatalog {
       ],
       builder: _buildTextTools,
     ),
+    ToolEntry(
+      id: 'unit-converter',
+      icon: Icons.straighten_outlined,
+      titleKey: 'utilities.unitConverter.title',
+      descriptionKey: 'utilities.unitConverter.subtitle',
+      category: ToolCategory.utilities,
+      keywords: <String>[
+        'единицы',
+        'конвертер',
+        'длина',
+        'масса',
+        'температура',
+        'площадь',
+        'объём',
+        'скорость',
+        'units',
+        'converter',
+      ],
+      builder: _buildUnitConverter,
+    ),
+    ToolEntry(
+      id: 'markdown-editor',
+      icon: Icons.edit_note_outlined,
+      titleKey: 'utilities.markdownEditor.title',
+      descriptionKey: 'utilities.markdownEditor.subtitle',
+      category: ToolCategory.utilities,
+      keywords: <String>[
+        'markdown',
+        'редактор',
+        'предпросмотр',
+        'заметки',
+        'md',
+        'editor',
+        'preview',
+      ],
+      builder: _buildMarkdownEditor,
+    ),
   ];
 
   static ToolEntry? byId(String id) {
@@ -338,6 +433,11 @@ abstract final class ToolCatalog {
       const ArchiveToolsScreen();
   static Widget _buildPipelines(BuildContext context) =>
       const PipelinesScreen();
+  static Widget _buildSchedules(BuildContext context) =>
+      const SchedulesScreen();
+  static Widget _buildLibrary(BuildContext context) => const LibraryScreen();
+  static Widget _buildScreenshotStudio(BuildContext context) =>
+      const ScreenshotStudioScreen();
   static Widget _buildPreview(BuildContext context) =>
       const SafePreviewScreen();
   static Widget _buildScanner(BuildContext context) => const ScannerScreen();
@@ -346,4 +446,8 @@ abstract final class ToolCatalog {
   static Widget _buildQr(BuildContext context) => const QrToolScreen();
   static Widget _buildTextTools(BuildContext context) =>
       const TextToolsScreen();
+  static Widget _buildUnitConverter(BuildContext context) =>
+      const UnitConverterScreen();
+  static Widget _buildMarkdownEditor(BuildContext context) =>
+      const MarkdownEditorScreen();
 }

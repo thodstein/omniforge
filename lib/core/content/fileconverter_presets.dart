@@ -135,6 +135,41 @@ class FileConverterPreset {
     final normalized = extension.trim().toLowerCase().replaceFirst('.', '');
     return inputExtensions.contains(normalized);
   }
+
+  /// Полный ввод задания `convert.file` для запуска пресета.
+  ///
+  /// Дополняет [jobInput] (неизменяемый для обратной совместимости) шаблоном
+  /// имени `outputFileNameTemplate`, если он отличается от стандартного
+  /// `(p)(f)`, и номерами `(n:i)`/`(n:c)` при пакетном применении. `postAction`
+  /// уже входит в [jobInput], когда отличается от `None`.
+  Map<String, Object?> effectiveJobInput({
+    int numberIndex = 1,
+    int numberMax = 1,
+    String? sourcePath,
+    String? outputDir,
+  }) {
+    final result = <String, Object?>{
+      for (final entry in jobInput.entries) entry.key: entry.value,
+    };
+    final trimmedTemplate = outputFileNameTemplate.trim();
+    if (trimmedTemplate.isNotEmpty &&
+        trimmedTemplate !=
+            FileConverterPresetCatalog.defaultOutputFileNameTemplate) {
+      result['outputFileNameTemplate'] = trimmedTemplate;
+      final tokens = outputFileNameTemplateTokens;
+      if (tokens.contains('n:i') && numberIndex > 1) {
+        result['outputNumberIndex'] = numberIndex;
+      }
+      if (tokens.contains('n:c') && numberMax > 1) {
+        result['outputNumberMax'] = numberMax;
+      }
+    }
+    final source = sourcePath?.trim();
+    if (source != null && source.isNotEmpty) result['source'] = source;
+    final dir = outputDir?.trim();
+    if (dir != null && dir.isNotEmpty) result['outputDir'] = dir;
+    return result;
+  }
 }
 
 /// Разбор и загрузка пресетов File Converter.
@@ -146,12 +181,19 @@ abstract final class FileConverterPresetCatalog {
     'assets/donor/fileconverter/ToLowBitrateMp3.xml',
   ];
 
+  /// Стандартный шаблон имени результата донора (совпадает с обычным
+  /// поведением `convert.file`: имя исходника + целевое расширение).
+  static const String defaultOutputFileNameTemplate = '(p)(f)';
+
   /// Ключи `convert.file`, которые читает обработчик
-  /// `lib/features/convert/convert_jobs.dart` (медиа/изображения), плюс
-  /// `targetFormat` и зарезервированный `postAction` для пост-обработки
-  /// исходника (сейчас `convert.file` его игнорирует — см. отчёт).
+  /// `lib/features/convert/convert_jobs.dart` (медиа/изображения/имена),
+  /// плюс `targetFormat`, `postAction` (пост-обработка исходника) и
+  /// `outputFileNameTemplate`/`outputNumberIndex`/`outputNumberMax`.
   static const Set<String> jobInputKeys = <String>{
     'targetFormat',
+    'outputFileNameTemplate',
+    'outputNumberIndex',
+    'outputNumberMax',
     'videoCodec',
     'audioCodec',
     'crf',
@@ -225,7 +267,7 @@ abstract final class FileConverterPresetCatalog {
     'to-mp4-24fps': 2,
   };
 
-  static const String _defaultTemplate = '(p)(f)';
+  static const String _defaultTemplate = defaultOutputFileNameTemplate;
 
   /// Загружает пресеты из ассетов приложения (пути [assetPaths]).
   static Future<List<FileConverterPreset>> loadFromAssets() async {

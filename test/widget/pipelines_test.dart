@@ -125,6 +125,12 @@ Future<void> _waitFor(
   fail(reason);
 }
 
+Future<void> _scrollToTop(WidgetTester tester) async {
+  final state = tester.state<ScrollableState>(find.byType(Scrollable).first);
+  state.position.jumpTo(0);
+  await tester.pump();
+}
+
 Future<void> _waitForText(
   WidgetTester tester,
   String text, {
@@ -229,14 +235,18 @@ void main() {
         find.textContaining('Конструктор цепочек обработки'),
         findsOneWidget,
       );
-      for (final template in PipelineTemplates.all) {
-        expect(find.text(template.name), findsWidgets, reason: template.id);
-      }
-      expect(find.text('Создать из шаблона'), findsNWidgets(5));
+      expect(
+        find.byKey(const ValueKey('pipelines-open-schedules')),
+        findsOneWidget,
+      );
+      expect(PipelineTemplates.all.length, greaterThanOrEqualTo(35));
+      expect(find.text(PipelineTemplates.all.first.name), findsWidgets);
+      expect(find.text('Создать из шаблона'), findsWidgets);
 
       // Создание из шаблона (повторно — уникальные id и имя).
       await _tapAsync(tester, find.text('Создать из шаблона').first);
       await _waitForText(tester, 'Пайплайн создан из шаблона');
+      await _scrollToTop(tester);
       await _waitFor(
         tester,
         () => find.text('OCR в Searchable PDF').evaluate().isNotEmpty,
@@ -255,6 +265,7 @@ void main() {
 
       await _tapAsync(tester, find.text('Создать из шаблона').first);
       await _waitForText(tester, 'Пайплайн создан из шаблона');
+      await _scrollToTop(tester);
       await _waitFor(
         tester,
         () => find.text('OCR в Searchable PDF (2)').evaluate().isNotEmpty,
@@ -337,6 +348,7 @@ void main() {
 
     await _tapAsync(tester, find.text('Создать из шаблона').first);
     await _waitForText(tester, 'Пайплайн создан из шаблона');
+    await _scrollToTop(tester);
     await _waitFor(
       tester,
       () => find.text('OCR в Searchable PDF').evaluate().isNotEmpty,
@@ -346,6 +358,7 @@ void main() {
 
     await _tapAsync(tester, find.text('Дублировать').first);
     await _waitForText(tester, 'Пайплайн продублирован');
+    await _scrollToTop(tester);
     await _waitFor(
       tester,
       () => find.text('OCR в Searchable PDF (копия)').evaluate().isNotEmpty,

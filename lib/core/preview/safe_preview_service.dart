@@ -9,15 +9,21 @@ import '../../engines/pdf/pdf_engine.dart';
 import '../../engines/pdf/windows_pdf_engine.dart';
 import '../../engines/sidecar/sidecar_paths.dart';
 import '../archive/zip_preflight.dart';
+import '../books/book_document.dart';
+import '../books/epub_reader.dart';
 import '../error/app_exception.dart';
 import '../logging/app_logger.dart';
 import '../mail/email_html.dart';
 import '../mail/eml_parser.dart';
 import '../mail/msg_parser.dart';
+import '../markdown/markdown_converter.dart';
+import '../markdown/markdown_tables.dart';
+import '../markdown/odf_reader.dart';
+import '../markdown/rtf_reader.dart';
 import '../process/cancellation.dart';
 
 /// Поддерживаемые форматы безопасного просмотра.
-enum SafePreviewKind { pdf, docx, eml, msg }
+enum SafePreviewKind { pdf, docx, xlsx, pptx, odf, rtf, epub, eml, msg }
 
 /// Результат безопасного просмотра: только извлечённый текст и растровые
 /// превью страниц, без исполнения макросов, скриптов и загрузки внешних ссылок.
@@ -76,12 +82,15 @@ class SafePreviewException implements Exception {
   String toString() => message;
 }
 
-/// Безопасный изолированный просмотр входящих PDF, DOCX, EML и MSG.
+/// Безопасный изолированный просмотр входящих PDF, DOCX, XLSX, PPTX, ODF,
+/// RTF, EPUB, EML и MSG.
 ///
 /// PDF принудительно рендерится в растровые страницы через [PdfEngine],
 /// DOCX читается только как OOXML-текст из `word/document.xml` (без макросов,
-/// внешних связей и вложенных объектов), EML/MSG разбираются без запуска
-/// скриптов, а HTML-тело переводится в обычный текст. Сеть не используется.
+/// внешних связей и вложенных объектов), XLSX/PPTX переводятся в текст из
+/// OOXML-частей, ODF — из `content.xml`, RTF разбирается в простой текст,
+/// EPUB — в главы без скриптов, EML/MSG разбираются без запуска скриптов, а
+/// HTML-тело переводится в обычный текст. Сеть не используется.
 abstract final class SafePreviewService {
   static const String _logTag = 'SafePreview';
   static const int maxDocxEntries = 512;
@@ -89,6 +98,8 @@ abstract final class SafePreviewService {
   static const int maxDocxRelsBytes = 1024 * 1024;
   static const int maxDocxRelsTotalBytes = 4 * 1024 * 1024;
   static const int maxDocxUncompressedBytes = 64 * 1024 * 1024;
+  static const int maxPreviewZipEntries = 512;
+  static const int maxPreviewUncompressedBytes = 64 * 1024 * 1024;
 
   static const Set<String> _docxSkippedElements = <String>{
     'pPr',
@@ -162,6 +173,18 @@ abstract final class SafePreviewService {
         );
       case '.docx':
         return _openDocx(file, sourceName: sourceName, cancel: cancel);
+      case '.xlsx':
+        return _openXlsx(file, sourceName: sourceName, cancel: cancel);
+      case '.pptx':
+        return _openPptx(file, sourceName: sourceName, cancel: cancel);
+      case '.odt':
+      case '.ods':
+      case '.odp':
+        return _openOdf(file, sourceName: sourceName, cancel: cancel);
+      case '.rtf':
+        return _openRtf(file, sourceName: sourceName, cancel: cancel);
+      case '.epub':
+        return _openEpub(file, sourceName: sourceName, cancel: cancel);
       case '.eml':
         return _openEml(file, sourceName: sourceName, cancel: cancel);
       case '.msg':
@@ -169,7 +192,7 @@ abstract final class SafePreviewService {
       default:
         throw SafePreviewException(
           'Формат файла «$sourceName» не поддерживается безопасным просмотром '
-          '(доступны PDF, DOCX, EML, MSG).',
+          '(доступны PDF, DOCX, XLSX, PPTX, ODT/ODS/ODP, RTF, EPUB, EML, MSG).',
         );
     }
   }
@@ -427,6 +450,258 @@ abstract final class SafePreviewService {
       title: sourceName,
       text: extracted,
       warnings: List<String>.unmodifiable(warnings),
+    );
+  }
+
+  static Future<Uint8List> _readPreviewBytes(
+    File file, {
+    required String sourceName,
+    required String label,
+    int maxBytes = 100 * 1024 * 1024,
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final int size;
+    try {
+      size = await file.length();
+    } on FileSystemException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать $label «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    }
+    if (size > maxBytes) {
+      throw SafePreviewException(
+        'Файл $label «$sourceName» слишком большой для безопасного просмотра '
+        '(лимит ${_formatLimit(maxBytes)}).',
+      );
+    }
+    final Uint8List bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } on FileSystemException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать $label «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    }
+    return bytes;
+  }
+
+  static void _preflightPreviewZip(
+    Uint8List bytes, {
+    required String sourceName,
+    required String label,
+  }) {
+    try {
+      inspectZipBytes(
+        bytes,
+        maxEntries: maxPreviewZipEntries,
+        maxTotalUncompressedBytes: maxPreviewUncompressedBytes,
+      );
+    } on ZipPreflightException catch (error) {
+      throw SafePreviewException(
+        'Недопустимый $label «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    }
+  }
+
+  static SafePreviewDocument _textPreview({
+    required SafePreviewKind kind,
+    required String sourceName,
+    required String text,
+    String? title,
+    List<String> warnings = const <String>[],
+  }) {
+    final trimmed = text.trim();
+    final list = <String>[...warnings];
+    if (trimmed.isEmpty) list.add('Текст не извлечён.');
+    return SafePreviewDocument(
+      kind: kind,
+      sourceName: sourceName,
+      title: title ?? sourceName,
+      text: trimmed,
+      warnings: List<String>.unmodifiable(list),
+    );
+  }
+
+  static Future<SafePreviewDocument> _openXlsx(
+    File file, {
+    required String sourceName,
+    CancellationToken? cancel,
+  }) async {
+    final bytes = await _readPreviewBytes(
+      file,
+      sourceName: sourceName,
+      label: 'XLSX',
+      cancel: cancel,
+    );
+    cancel?.throwIfCancelled();
+    _preflightPreviewZip(bytes, sourceName: sourceName, label: 'XLSX');
+    cancel?.throwIfCancelled();
+    final String text;
+    try {
+      text = MarkdownConverter.fromXlsx(bytes);
+    } on MarkdownException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать XLSX «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать XLSX «$sourceName»: $error',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    return _textPreview(
+      kind: SafePreviewKind.xlsx,
+      sourceName: sourceName,
+      text: text,
+    );
+  }
+
+  static Future<SafePreviewDocument> _openPptx(
+    File file, {
+    required String sourceName,
+    CancellationToken? cancel,
+  }) async {
+    final bytes = await _readPreviewBytes(
+      file,
+      sourceName: sourceName,
+      label: 'PPTX',
+      cancel: cancel,
+    );
+    cancel?.throwIfCancelled();
+    _preflightPreviewZip(bytes, sourceName: sourceName, label: 'PPTX');
+    cancel?.throwIfCancelled();
+    final String text;
+    try {
+      text = MarkdownConverter.fromPptx(bytes);
+    } on MarkdownException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать PPTX «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать PPTX «$sourceName»: $error',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    return _textPreview(
+      kind: SafePreviewKind.pptx,
+      sourceName: sourceName,
+      text: text,
+    );
+  }
+
+  static Future<SafePreviewDocument> _openOdf(
+    File file, {
+    required String sourceName,
+    CancellationToken? cancel,
+  }) async {
+    final bytes = await _readPreviewBytes(
+      file,
+      sourceName: sourceName,
+      label: 'ODF',
+      cancel: cancel,
+    );
+    cancel?.throwIfCancelled();
+    final String text;
+    try {
+      text = await OdfToMarkdown.convert(bytes);
+    } on OdfReadException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать ODF «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать ODF «$sourceName»: $error',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    return _textPreview(
+      kind: SafePreviewKind.odf,
+      sourceName: sourceName,
+      text: text,
+    );
+  }
+
+  static Future<SafePreviewDocument> _openRtf(
+    File file, {
+    required String sourceName,
+    CancellationToken? cancel,
+  }) async {
+    final bytes = await _readPreviewBytes(
+      file,
+      sourceName: sourceName,
+      label: 'RTF',
+      maxBytes: RtfReader.maxBytes,
+      cancel: cancel,
+    );
+    cancel?.throwIfCancelled();
+    final String text;
+    try {
+      text = RtfReader.convert(bytes);
+    } on RtfReadException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать RTF «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать RTF «$sourceName»: $error',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    return _textPreview(
+      kind: SafePreviewKind.rtf,
+      sourceName: sourceName,
+      text: text,
+    );
+  }
+
+  static Future<SafePreviewDocument> _openEpub(
+    File file, {
+    required String sourceName,
+    CancellationToken? cancel,
+  }) async {
+    final bytes = await _readPreviewBytes(
+      file,
+      sourceName: sourceName,
+      label: 'EPUB',
+      cancel: cancel,
+    );
+    cancel?.throwIfCancelled();
+    _preflightPreviewZip(bytes, sourceName: sourceName, label: 'EPUB');
+    cancel?.throwIfCancelled();
+    final BookDocument book;
+    try {
+      book = EpubReader.readBytes(bytes, sourceName: sourceName);
+    } on BookFormatException catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать EPUB «$sourceName»: ${error.message}',
+        cause: error,
+      );
+    } on Object catch (error) {
+      throw SafePreviewException(
+        'Не удалось прочитать EPUB «$sourceName»: $error',
+        cause: error,
+      );
+    }
+    cancel?.throwIfCancelled();
+    final title = book.title.trim();
+    return _textPreview(
+      kind: SafePreviewKind.epub,
+      sourceName: sourceName,
+      text: book.toPlainText(),
+      title: title.isEmpty ? sourceName : title,
     );
   }
 

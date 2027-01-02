@@ -54,6 +54,7 @@ dependencies:
   url_launcher: ^6.3.3
   uuid: ^4.7.0
   intl: ^0.20.3
+  flutter_zxing: ^4.2.0
 
 dev_dependencies:
   flutter_test:
@@ -73,6 +74,9 @@ flutter:
     - assets/fonts/DONORS.md
     - assets/donor/fileconverter/
     - assets/icc/sRGB2014.icc
+    # Python-сайдкары (векторный N-up печати, SLANet-таблицы, SVG-векторизация):
+    # вызываются только как локальные подпроцессы, внешняя сеть не используется.
+    - assets/python/
 
   fonts:
     # Акцентная типографика (заголовки/дисплейные стили).

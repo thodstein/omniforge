@@ -8,6 +8,7 @@ import 'package:omniforge/core/l10n/app_localizations.dart';
 import 'package:omniforge/core/widgets/omni_components.dart';
 import 'package:omniforge/features/shell/command_palette.dart';
 import 'package:omniforge/features/shell/shell_tab_provider.dart';
+import 'package:omniforge/features/tools/tool_catalog.dart';
 
 class _PaletteHost extends ConsumerStatefulWidget {
   const _PaletteHost({this.withActions = false});
@@ -313,7 +314,10 @@ void main() {
     await _openPalette(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.end);
     await tester.pump();
-    expect(_rowSemantics(tester, 'tool-text').selected, isTrue);
+    expect(
+      _rowSemantics(tester, 'tool-${ToolCatalog.entries.last.id}').selected,
+      isTrue,
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.home);
     await tester.pump();
     expect(_rowSemantics(tester, 'recent-recent-one').selected, isTrue);
@@ -395,7 +399,10 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.end);
     await tester.pumpAndSettle();
     expect(scrollView.controller!.offset, greaterThan(0));
-    expect(_rowSemantics(tester, 'tool-text').selected, isTrue);
+    expect(
+      _rowSemantics(tester, 'tool-${ToolCatalog.entries.last.id}').selected,
+      isTrue,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

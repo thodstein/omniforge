@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import '../../core/content/donor_content.dart';
 import '../../core/content/fileconverter_presets.dart';
 import '../../core/content/format_catalog.dart';
+import '../../core/content/user_presets_store.dart';
 import '../../core/jobs/job_queue.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/logging/app_logger.dart';
@@ -33,14 +34,26 @@ import 'import_queue_controller.dart';
 import 'queue_actions.dart';
 import 'recent_files_provider.dart';
 
-/// Каталог быстрых пресетов File Converter, загружаемый из ассетов.
+/// Каталог быстрых пресетов File Converter: встроенные ассеты и
+/// пользовательские пресеты из БД (пользовательские с тем же `id` заменяют
+/// встроенные).
 ///
 /// В тестах переопределяется готовым списком (ассеты могут быть отключены
 /// флагом `--no-test-assets`).
 final fileConverterPresetsProvider = FutureProvider<List<FileConverterPreset>>((
   ref,
 ) async {
-  return FileConverterPresetCatalog.loadFromAssets();
+  final builtIn = await FileConverterPresetCatalog.loadFromAssets();
+  List<FileConverterPreset> user = const <FileConverterPreset>[];
+  try {
+    user = await ref.watch(userConversionPresetsProvider.future);
+  } on Object catch (error) {
+    AppLogger.warn(
+      'dashboard',
+      'Не удалось загрузить пользовательские пресеты: $error',
+    );
+  }
+  return mergePresets(builtIn, user);
 });
 
 /// Категории фильтра быстрых пресетов.
@@ -294,13 +307,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     var failed = 0;
     try {
       final queue = await ref.read(jobQueueProvider.future);
-      for (final item in matching) {
-        final input = <String, Object?>{
-          'source': item.path,
-          'targetFormat': preset.targetFormat,
-          for (final entry in preset.jobInput.entries)
-            if (entry.key != 'targetFormat') entry.key: entry.value,
-        };
+      for (var index = 0; index < matching.length; index++) {
+        final item = matching[index];
+        final input = preset.effectiveJobInput(
+          sourcePath: item.path,
+          numberIndex: index + 1,
+          numberMax: matching.length,
+        );
         try {
           await queue.enqueue(JobRequest(kind: 'convert.file', input: input));
           placed++;

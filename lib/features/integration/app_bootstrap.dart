@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -18,19 +19,29 @@ import '../../platform/android_content_provider.dart';
 import '../../platform/android_external_intents.dart';
 import '../../platform/android_foreground_service.dart';
 import '../../platform/windows_shell.dart';
+import '../image_tools/image_tools_screen.dart';
+import '../ocr/ocr_tools_screen.dart';
 import '../scanner/scanner_screen.dart';
 import '../settings/integration_section.dart' show IntegrationKeys;
+import '../shell/shell_tab_provider.dart';
+
+/// Допустимые действия контекстного меню Проводника (`--action`).
+const Set<String> kStartupActionNames = <String>{'ocr', 'compress', 'topdf'};
 
 /// Разобранные аргументы командной строки запуска OmniForge.
 class StartupArgs {
   const StartupArgs({
     this.pipeline,
+    this.action,
     this.outputDir,
     this.inputs = const <String>[],
   });
 
   /// Идентификатор или точное имя пайплайна (`--pipeline`).
   final String? pipeline;
+
+  /// Действие контекстного меню Проводника (`--action ocr|compress|topdf`).
+  final String? action;
 
   /// Каталог результатов (`--out-dir`).
   final String? outputDir;
@@ -40,22 +51,27 @@ class StartupArgs {
 
   bool get hasPipeline => pipeline != null && pipeline!.isNotEmpty;
 
-  bool get isEmpty => !hasPipeline && outputDir == null && inputs.isEmpty;
+  bool get hasAction => action != null && action!.isNotEmpty;
+
+  bool get isEmpty =>
+      !hasPipeline && !hasAction && outputDir == null && inputs.isEmpty;
 
   @override
   String toString() =>
-      'StartupArgs(pipeline: $pipeline, outputDir: $outputDir, '
-      'inputs: ${inputs.length})';
+      'StartupArgs(pipeline: $pipeline, action: $action, '
+      'outputDir: $outputDir, inputs: ${inputs.length})';
 }
 
-/// Разбирает аргументы запуска `--pipeline <id|name>`, `--out-dir <dir>`
-/// (также формы с `=`) и позиционные пути входных файлов.
+/// Разбирает аргументы запуска `--pipeline <id|name>`,
+/// `--action <ocr|compress|topdf>`, `--out-dir <dir>` (также формы с `=`) и
+/// позиционные пути входных файлов.
 ///
-/// Бросает [FormatException], если флаг `--pipeline`/`--out-dir` указан без
-/// значения. Неизвестные флаги игнорируются; после `--` все токены считаются
-/// позиционными путями.
+/// Бросает [FormatException], если флаг `--pipeline`/`--action`/`--out-dir`
+/// указан без значения или действие `--action` неизвестно. Неизвестные флаги
+/// игнорируются; после `--` все токены считаются позиционными путями.
 StartupArgs parseStartupArgs(List<String> args) {
   String? pipeline;
+  String? action;
   String? outputDir;
   final inputs = <String>[];
   var index = 0;
@@ -69,8 +85,10 @@ StartupArgs parseStartupArgs(List<String> args) {
     }
     if (!positionalOnly &&
         (token == '--pipeline' ||
+            token == '--action' ||
             token == '--out-dir' ||
             token.startsWith('--pipeline=') ||
+            token.startsWith('--action=') ||
             token.startsWith('--out-dir='))) {
       final eq = token.indexOf('=');
       final name = eq > 0 ? token.substring(0, eq) : token;
@@ -91,6 +109,14 @@ StartupArgs parseStartupArgs(List<String> args) {
       }
       if (name == '--pipeline') {
         pipeline = trimmed;
+      } else if (name == '--action') {
+        final normalized = trimmed.toLowerCase();
+        if (!kStartupActionNames.contains(normalized)) {
+          throw FormatException(
+            'Неизвестное действие «$trimmed» (допустимо: ocr, compress, topdf).',
+          );
+        }
+        action = normalized;
       } else {
         outputDir = trimmed;
       }
@@ -106,9 +132,78 @@ StartupArgs parseStartupArgs(List<String> args) {
   }
   return StartupArgs(
     pipeline: pipeline,
+    action: action,
     outputDir: outputDir,
     inputs: List<String>.unmodifiable(inputs),
   );
+}
+
+/// Ставит задания по действию контекстного меню Проводника (`--action`):
+/// `ocr` → `ocr.recognize`, `compress` → `pdf.compress` (только PDF),
+/// `topdf` → `convert.file` с `targetFormat: pdf` (кроме PDF).
+///
+/// Все входы проверяются до постановки первого задания; при ошибке в списке
+/// не ставится ни одного задания. Возвращает идентификаторы заданий очереди.
+Future<List<String>> dispatchStartupAction({
+  required StartupArgs args,
+  required JobQueueService queue,
+}) async {
+  final action = args.action?.trim().toLowerCase() ?? '';
+  if (action.isEmpty) {
+    throw const FormatException('Не указано действие (--action).');
+  }
+  if (!kStartupActionNames.contains(action)) {
+    throw FormatException('Неизвестное действие «$action».');
+  }
+  final inputs = _normalizePaths(args.inputs);
+  if (inputs.isEmpty) {
+    throw FormatException('Не переданы входные файлы для действия «$action».');
+  }
+  final outputDir = await _optionalDirectory(args.outputDir);
+  final requests = <JobRequest>[];
+  for (final path in inputs) {
+    final extension = p.extension(path).toLowerCase();
+    switch (action) {
+      case 'ocr':
+        final input = <String, Object?>{
+          'source': path,
+          'language': 'mixed',
+          'extractRequisites': true,
+          'index': true,
+        };
+        if (outputDir != null) input['outputDir'] = outputDir.path;
+        requests.add(JobRequest(kind: 'ocr.recognize', input: input));
+        break;
+      case 'compress':
+        if (extension != '.pdf') {
+          throw FormatException(
+            'Действие «Сжать PDF» поддерживается только для PDF-файлов: '
+            '«${p.basename(path)}».',
+          );
+        }
+        final input = <String, Object?>{'source': path};
+        if (outputDir != null) input['outputDir'] = outputDir.path;
+        requests.add(JobRequest(kind: 'pdf.compress', input: input));
+        break;
+      case 'topdf':
+        if (extension == '.pdf') {
+          throw FormatException(
+            'Файл уже в формате PDF: «${p.basename(path)}».',
+          );
+        }
+        final input = <String, Object?>{'source': path, 'targetFormat': 'pdf'};
+        if (outputDir != null) input['outputDir'] = outputDir.path;
+        requests.add(JobRequest(kind: 'convert.file', input: input));
+        break;
+      default:
+        throw FormatException('Неизвестное действие «$action».');
+    }
+  }
+  final ids = <String>[];
+  for (final request in requests) {
+    ids.add(await queue.enqueue(request));
+  }
+  return ids;
 }
 
 /// Запускает пайплайн из аргументов командной строки: разрешает пайплайн по
@@ -973,6 +1068,133 @@ Future<Directory?> _optionalDirectory(String? raw) async {
   return _prepareDirectory(trimmed);
 }
 
+/// Обёртка MethodChannel `com.thodstein.omniforge/quick_actions` (Android).
+///
+/// Статические ярлыки и плитка быстрых настроек передают `open_tool`
+/// (`scanner`/`ocr`/`image`/`tools`). MainActivity доставляет событие
+/// `onOpenTool` при тёплом запуске, а при холодном — возвращает сохранённое
+/// действие методом `takePendingTool` при первой подписке на [events].
+class AndroidQuickActions {
+  AndroidQuickActions({MethodChannel? channel, bool? isAndroidOverride})
+    : _channel = channel ?? const MethodChannel(channelName),
+      _isAndroid = isAndroidOverride ?? Platform.isAndroid {
+    if (_isAndroid) {
+      _channel.setMethodCallHandler(_handlePlatformCall);
+    }
+  }
+
+  static const String channelName = 'com.thodstein.omniforge/quick_actions';
+  static const String toolScanner = 'scanner';
+  static const String toolOcr = 'ocr';
+  static const String toolImage = 'image';
+  static const String toolTools = 'tools';
+  static const Set<String> supportedTools = <String>{
+    toolScanner,
+    toolOcr,
+    toolImage,
+    toolTools,
+  };
+
+  final MethodChannel _channel;
+  final bool _isAndroid;
+  final List<String> _pendingTools = <String>[];
+  late final StreamController<String> _toolController =
+      StreamController<String>.broadcast(onListen: _handleFirstListen);
+  bool _pendingFetched = false;
+  bool _disposed = false;
+
+  bool get isSupported => _isAndroid;
+
+  /// Поток валидных действий `scanner`/`ocr`/`image`/`tools`.
+  Stream<String> get events {
+    if (!_isAndroid || _disposed) {
+      return const Stream<String>.empty();
+    }
+    return _toolController.stream;
+  }
+
+  /// Освобождает обработчик канала и закрывает поток (идемпотентно).
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    if (_isAndroid) {
+      _channel.setMethodCallHandler(null);
+    }
+    if (!_toolController.isClosed) {
+      await _toolController.close();
+    }
+  }
+
+  static String? normalizeTool(String? raw) {
+    final value = raw?.trim().toLowerCase();
+    if (value == null || !supportedTools.contains(value)) return null;
+    return value;
+  }
+
+  Future<Object?> _handlePlatformCall(MethodCall call) async {
+    if (call.method != 'onOpenTool' || _disposed || _toolController.isClosed) {
+      return null;
+    }
+    final arguments = call.arguments;
+    final tool = normalizeTool(arguments is String ? arguments : null);
+    if (tool != null) {
+      _emitTool(tool);
+    }
+    return null;
+  }
+
+  void _handleFirstListen() {
+    if (_disposed) return;
+    scheduleMicrotask(_flushPendingTools);
+    if (!_pendingFetched) {
+      _pendingFetched = true;
+      unawaited(_takePendingTool());
+    }
+  }
+
+  void _emitTool(String tool) {
+    if (_disposed || _toolController.isClosed) return;
+    if (_toolController.hasListener) {
+      _toolController.add(tool);
+    } else {
+      _pendingTools.add(tool);
+    }
+  }
+
+  void _flushPendingTools() {
+    if (_disposed || _toolController.isClosed) return;
+    while (_pendingTools.isNotEmpty && _toolController.hasListener) {
+      _toolController.add(_pendingTools.removeAt(0));
+    }
+  }
+
+  Future<void> _takePendingTool() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('takePendingTool');
+      final tool = normalizeTool(raw);
+      if (!_disposed && tool != null) {
+        _emitTool(tool);
+      }
+    } on MissingPluginException {
+      AppLogger.warn(
+        'quick_actions',
+        'Нативный канал быстрых действий Android недоступен.',
+      );
+    } on PlatformException catch (error) {
+      AppLogger.warn(
+        'quick_actions',
+        'Не удалось получить быстрое действие Android: ${error.code}',
+      );
+    } on Object catch (error) {
+      AppLogger.warn(
+        'quick_actions',
+        'Не удалось получить быстрое действие Android: '
+            '${error.runtimeType}',
+      );
+    }
+  }
+}
+
 /// Фоновая инициализация интеграций Этапа 7 после разблокировки приложения:
 /// аргументы запуска, горячие папки, Windows-контекст/трей, автозапуск API,
 /// Android Foreground Service/плитка, внешние Intent и мост ContentProvider.
@@ -985,11 +1207,15 @@ class IntegrationBootstrap extends ConsumerStatefulWidget {
     required this.child,
     required this.navigatorKey,
     this.startupArgs = const <String>[],
+    this.quickActions,
   });
 
   final Widget child;
   final GlobalKey<NavigatorState> navigatorKey;
   final List<String> startupArgs;
+
+  /// Инъекция для тестов; в production создаётся автоматически на Android.
+  final AndroidQuickActions? quickActions;
 
   @override
   ConsumerState<IntegrationBootstrap> createState() =>
@@ -1009,6 +1235,9 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
   StreamSubscription<ExternalIntent>? _intentEvents;
   // ignore: cancel_subscriptions
   StreamSubscription<List<String>>? _startupArgsEvents;
+  // ignore: cancel_subscriptions
+  StreamSubscription<String>? _quickActionEvents;
+  AndroidQuickActions? _quickActions;
   bool _foregroundStarted = false;
   bool _foregroundBusy = false;
   int _foregroundRunning = 0;
@@ -1071,6 +1300,16 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     if (startupSub != null) {
       unawaited(startupSub.cancel());
     }
+    final quickSub = _quickActionEvents;
+    _quickActionEvents = null;
+    if (quickSub != null) {
+      unawaited(quickSub.cancel());
+    }
+    final quickActions = _quickActions;
+    _quickActions = null;
+    if (quickActions != null) {
+      unawaited(quickActions.dispose());
+    }
     super.dispose();
   }
 
@@ -1090,6 +1329,8 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     }
     if (_disposed) return;
     await _runStep('аргументы запуска', () => _handleStartupArgs(database));
+    if (_disposed) return;
+    await _runStep('быстрые действия Android', _initQuickActions);
     if (_disposed) return;
     await _runStep('горячие папки', () => _startWatchFolders(database));
     if (_disposed) return;
@@ -1141,6 +1382,30 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
       AppLogger.warn(_logTag, 'Аргументы запуска ($source): ${error.message}');
       return;
     }
+    if (parsed.hasAction) {
+      try {
+        final queue = await ref.read(jobQueueProvider.future);
+        if (_disposed) return;
+        final ids = await dispatchStartupAction(args: parsed, queue: queue);
+        if (_disposed) return;
+        AppLogger.info(
+          _logTag,
+          'Действие «${parsed.action}» из аргументов ($source) поставлено: '
+          '${ids.length}',
+        );
+        if (ids.isNotEmpty) {
+          // Показываем пользователю очередь с поставленными заданиями.
+          ref.read(selectedTabProvider.notifier).select(2);
+        }
+      } on Object catch (error) {
+        AppLogger.warn(
+          _logTag,
+          'Не удалось выполнить действие из аргументов ($source): '
+          '${_describe(error)}',
+        );
+      }
+      return;
+    }
     if (!parsed.hasPipeline) return;
     try {
       final queue = await ref.read(jobQueueProvider.future);
@@ -1162,6 +1427,49 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
     } on Object catch (error) {
       AppLogger.warn(_logTag, 'Не удалось выполнить запуск ($source): $error');
     }
+  }
+
+  Future<void> _initQuickActions() async {
+    final injected = widget.quickActions;
+    if (injected == null && !Platform.isAndroid) return;
+    final quickActions = injected ?? AndroidQuickActions();
+    if (!quickActions.isSupported) {
+      await quickActions.dispose();
+      return;
+    }
+    _quickActions = quickActions;
+    _quickActionEvents = quickActions.events.listen((tool) {
+      if (_disposed) return;
+      _handleOpenTool(tool);
+    });
+  }
+
+  void _handleOpenTool(String tool) {
+    switch (tool) {
+      case AndroidQuickActions.toolTools:
+        ref.read(selectedTabProvider.notifier).select(1);
+        final navigator = widget.navigatorKey.currentState;
+        if (navigator != null) {
+          navigator.popUntil((route) => route.isFirst);
+        }
+      case AndroidQuickActions.toolScanner:
+        _pushToolRoute(const ScannerScreen());
+      case AndroidQuickActions.toolOcr:
+        _pushToolRoute(const OcrToolsScreen());
+      case AndroidQuickActions.toolImage:
+        _pushToolRoute(const ImageToolsScreen());
+      default:
+        AppLogger.warn(_logTag, 'Неизвестное быстрое действие: $tool');
+    }
+  }
+
+  void _pushToolRoute(Widget screen) {
+    final navigator = widget.navigatorKey.currentState;
+    if (navigator == null) {
+      AppLogger.warn(_logTag, 'Навигатор недоступен для быстрого действия.');
+      return;
+    }
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => screen)));
   }
 
   Future<void> _startWatchFolders(AppDatabase database) async {
@@ -1336,13 +1644,7 @@ class _IntegrationBootstrapState extends ConsumerState<IntegrationBootstrap> {
 
   void _handleForegroundEvent(String event) {
     if (_disposed || event != 'openScanner') return;
-    final navigator = widget.navigatorKey.currentState;
-    if (navigator == null) return;
-    unawaited(
-      navigator.push(
-        MaterialPageRoute<void>(builder: (_) => const ScannerScreen()),
-      ),
-    );
+    _pushToolRoute(const ScannerScreen());
   }
 
   Future<void> _handleExternalIntent(

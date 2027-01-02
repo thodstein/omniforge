@@ -1823,3 +1823,104 @@ SHA-256 `1ae42915…`, universal APK `9eb08464…`, arm64 `5339aeb2…`, armv7 `
   сделана; `pdf_signature_extractor` не проверялся на реальных подписанных PDF (только синтетические CMS-фикстуры).
 - Ручной визуальный аудит UI не выполнялся (widget-тесты, textScale 1.5/2.0, 430/1000/1200+ px; golden-тесты не
   добавлялись). Внешние GitHub-доноры не использовались — только локальные `donors/`.
+
+## Девятый проход /max (2027-01-02): остаток ТЗ, полная интеграция доноров и обновление контента
+
+**Разрешения пользователя.** Python разрешён (guard `no-python` обновлён: `tools/`, `assets/python/`,
+`lib/core/python/` и явные ссылки на них; остальной рантайм без Python); разрешено копировать любые ресурсы.
+Внешняя сеть рантайма по-прежнему запрещена (только явные кнопки/локальные сервисы), заглушки запрещены.
+
+**Что сделано**
+
+- **Скрытая интеграция доноров.** Из `about_section.dart` удалены донорские карточки/`kDonorSources`-атрибуция,
+  из поисковых подсказок настроек — слова «доноры/лицензии»; атрибуция — только `docs/09_DONORS.md`.
+- **Обновление донорского контента.** `tools/donor_sync/donor_sync.py`, `assets/donor/sync_manifest.json`
+  (6 записей: 4 XML FileConverter + 2 шрифта Montserrat; SHA-256/size/source_commit), README и 21 unittest
+  (`python -m unittest discover -s tools/donor_sync/tests -v`). `check`/`status`/`update [--dry-run] [--check]`/
+  `verify`/`manifest`, атомарная запись, идемпотентность (0 изменений при повторе).
+- **PDF (`pdf_jobs.dart`, `lib/core/pdf/*`).** `pdf.sign` (PAdES detached CMS SHA-256 RSA, PEM/DER/PKCS#12,
+  инкрементальное обновление `/Prev`, AcroForm/SigFlags, повторная подпись, самопроверка `CmsInspector`);
+  RFC 3161 `TimestampClient` (nonce/imprint, сеть только при явном `timestampUrl`); `pdf.accessibility`
+  (структурный отчёт 0–100 + JSON); `pdf.removeBlank`; `pdf.autoRotate` (вертикальные строки); векторный
+  `pdf.print` N-up/буклет через `PdfPrintVector` (PyMuPDF-сайдкар) с растровым фолбэком (`print_engine`, `vector`);
+  PDF→DOCX/XLSX/EPUB в ConversionRegistry + `convert_jobs` (маршрут `pdf-text`).
+- **Изображения (`image_jobs.dart`, `lib/core/image/*`).** `image.watermark`, `image.collage`, `image.compare`,
+  `image.curves`, `image.lut` (`.cube` 3D-LUT), `image.filter` (14 пресетов), `image.privacyRedact`,
+  `image.idPhoto` (5 форматов), `image.vectorize` (OpenCV-сайдкар, `registerVectorizeJobHandlers` в providers);
+  «Скриншот-студия» (`lib/features/screenshot/*`, `image_annotations.dart`): захват/буфер/файл, фигуры/стрелки/
+  текст/выделение/blur/pixelate/обрезка, undo/redo, экспорт PNG через Canvas, передача в OCR; инструмент добавлен
+  в `ToolCatalog` (`screenshot`).
+- **OCR (`ocr_jobs.dart`, `lib/core/qr/barcode_codec.dart`, `lib/core/ocr/*`, `lib/core/power/*`).**
+  `flutter_zxing 4.2.0` (zxing-cpp 3.2.1 офлайн), 28 форматов, `ocr.barcodes` (изображения/PDF → JSON+TXT);
+  `BookImageExtractor` + `ocr.books` (CBZ/ZIP, EPUB, FB2, MOBI, XPS; zip-preflight); `OcrHistoryStore`
+  (`ocr.history`, 50 записей, запись из recognize/searchablePdf/books); `AutoShutdownService`; `SlanetTables`
+  (ONNX-сайдкар `models/slanet_plus.onnx`, декодер структуры — ядро готово).
+- **Конвертация (`convert_jobs.dart`, `lib/core/convert/*`).** `OutputFileNameTemplate` (рендер, безопасность,
+  уникальность), `postAction` (MoveInArchiveFolder/Delete после успеха), `convert.zip` (ZIP-in/ZIP-out, лимиты,
+  счётчики), панель «Применить формат ко всем» и ZIP-режим в `document_tools_screen.dart`; `UserPresetStore`
+  (settings `convert.userPresets`, импорт XML/JSON, экспорт JSON, слияние с 79 встроенными пресетами в дашборде).
+- **SnapOtter (`pipeline_templates_extended.dart`, `lib/core/schedule/*`, `lib/features/library/*`,
+  `lib/core/content/tool_preset_store.dart`).** 30 новых шаблонов (всего 35, валидируются `PipelineValidator`);
+  cron 5-полей (`CronSchedule`), `PipelineScheduleStore` (`schedules.pipelines`), `PipelineScheduler` (DI таймера/
+  часов), экран «Расписания» (+кнопка из пайплайнов, запись `schedules` в ToolCatalog); «Библиотека»
+  (recent_files + OCR-документы + результаты заданий; поиск/фильтры/предпросмотр/папка; запись `library`);
+  `BeforeAfterView` в листе результата; `ToolPresetStore` (`tool.presets`).
+- **OneBox (`lib/core/preview/*`, `lib/core/markdown/{rtf,odf}_reader.dart`, `lib/core/text/*`,
+  `lib/features/utilities/*`).** File viewer: XLSX/PPTX/ODF/RTF/EPUB (+прежние PDF/DOCX/EML/MSG); text-studio:
+  regex find/replace, JSON/YAML/XML pretty/validate/конвертация, построчный diff; конвертер единиц (8 категорий,
+  44 единицы) — запись `unit-converter`; Markdown-редактор с предпросмотром — запись `markdown-editor`; l10n ru/en.
+- **Native (Thumbwright/ImageToolbox).** `windows/shell_ext/` C++17 COM DLL (`IExplorerCommand` +
+  `IEnumExplorerCommand`, `IThumbnailProvider` + `IInitializeWithStream` WIC/EXIF ≤256 px; экспорты
+  `DllGetClassObject`/`DllCanUnloadNow`), CMake-интеграция/копирование в bundle, установщик HKCU (`InstallPath`,
+  CLSIDs, `ExplorerCommandHandler`, thumbnail-хендлеры), статические глаголы в `shell_integration.cpp`;
+  `--action ocr|compress|topdf` + `AndroidQuickActions` в `app_bootstrap.dart`; `thumbnail_service.dart`,
+  `twctl` (`bin/twctl.dart`, `lib/integration/cli/twctl.dart`); Android: `QuickActions.kt`, `QuickToolsTileService.kt`,
+  `shortcuts.xml`, manifest/strings/иконки.
+- **MCP/тема/каталоги.** `POST /api/v1/mcp` (JSON-RPC 2.0: `initialize`, `ping`, `tools/list`, `tools/call`,
+  10 инструментов `omniforge_*`, `notifications/*` → 202, аудит/скоуп `jobs:all`) — `mcp_protocol.dart` +
+  `local_api_server.dart`, тест `mcp_server_test.dart`; тема-студия: 6 акцентов + AMOLED (`theme_studio.dart`,
+  `OmniTokens.amoled`, `ui.accent`/`ui.amoled`, контролы «Оформление»), тест `theme_studio_test.dart`;
+  `pipeline_catalog.dart` +19 операций, `_genericJobKinds` API + проверка путей `certPath`/`keyPath`/`lutPath`/
+  `watermarkImage`/`compareWith`, `ToolCatalog` +5 записей, l10n ru/en синхронно (включая `jobs.kind.*`).
+
+**Проверки (локально, 2027-01-02; после восстановления исполнения через прямой запуск процессов)**
+
+| Проверка                      | Команда/охват                                                                                       | Результат                                                                                                                       |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Форматирование                | `dart format lib test bin tool`; `--set-exit-if-changed`                                            | PASS: 515 файлов, 0 изменений                                                                                                   |
+| Статический анализ            | `flutter analyze --no-pub`                                                                          | PASS: **No issues found!** (21.0 с)                                                                                             |
+| Core + security               | `flutter test --no-pub --no-test-assets --concurrency=1 test/core test/security`                    | PASS: все тесты (1123 + исправленный `pipeline_catalog_test` 16, повторный прогон 17 PASS, остаток 103 PASS; всего 1124+)       |
+| Engines                       | `--timeout=120s test/engines`                                                                       | PASS: **293** теста (включая реальные ImageMagick/LibreOffice/7-Zip/PDF)                                                        |
+| Features                      | `--timeout=120s` по `test/features/*`                                                               | PASS: **343** теста (convert 71 + `markdown_real_convert` 1 + остальные 271)                                                    |
+| Integration                   | `--timeout=120s test/integration`                                                                   | PASS: **144** теста (включая MCP 2)                                                                                             |
+| Platform                      | `--timeout=120s test/platform`                                                                      | PASS: **96** тестов                                                                                                             |
+| Widget                        | `--timeout=120s test/widget`                                                                        | PASS: **201** тест (включая screenshot, schedules, library, text_studio, unit_converter, markdown_editor, document_tools_batch) |
+| Стресс (`OMNIFORGE_STRESS=1`) | `test/stress`                                                                                       | PASS: **2/2**                                                                                                                   |
+| Python `donor_sync`           | `python -m unittest discover -s tools/donor_sync/tests -v`; `donor_sync.py check`                   | PASS: 21 тест; 6 записей, CHECK OK                                                                                              |
+| Python-сайдкары               | прямые прогоны `pdf_nup.py`/`slanet_tables.py`/`vectorize_svg.py` + Dart-тесты (8+6+4+4)            | PASS: N-up 2×2 → 2 листа (`images=0`), SLANet 3×2 confidence 0.9977, SVG paths 2/1; 22 теста PASS                               |
+| Kotlin/Gradle                 | `gradlew :app:compileDebugKotlin :app:testDebugUnitTest --max-workers=1 --no-daemon`                | PASS: `BUILD SUCCESSFUL in 13m 1s`, 212 задач (205 выполнено), JVM-тесты прошли                                                 |
+| Windows release               | `flutter build windows --release` (CMake post-build DLL исправлен: перенесён в `runner/CMakeLists`) | PASS: `Built build\windows\x64\runner\Release\omniforge.exe`; `OmniForgeShellExt.dll` в каталоге Release                        |
+| Guard                         | `node scripts/of-guard.mjs all`                                                                     | PASS: 6/6 OK (no-python — с исключением; удалён `android/hs_err_pid*.log`, исправлен ложный секрет в тесте)                     |
+| Prettier / plugin syntax      | `prettier --write` по `.opencode/**`, `docs/**/*.md`, корневым MD; `plugin-syntax-check.cjs`        | PASS: все файлы unchanged; `OK keep-awake.ts`, `learning.ts`, `omniforge-tools.ts`                                              |
+
+**Процесс проверок:** примерно с 06:57 упала оболочка/`shell`-инструмент (процессы PowerShell не запускались,
+сервер перезапускался); проверки выполнены через прямой запуск `dart.exe`/`flutter_tools.snapshot` и
+`cmd.exe` (bridge). Попутно устранены: устаревший список kind в `pipeline_catalog_test`, гонка temp в
+`ocr_tools_test`, `tool-text` в `command_palette_test` (теперь последний инструмент каталога), прокрутка
+ListView в `pipelines_test`, `TextEditingController` в диалоге скриншот-студии, координаты канваса и
+`didUpdateWidget`, CMake-копирование COM DLL (только `runner/CMakeLists.txt`), таймауты реальных тестов
+(`--timeout=120s`), ложный секрет в `mcp_server_test`, `lib/core/pdf/pdf_timestamp.dart` в allowlist
+аудита сетевых импортёров.
+
+**Что осталось из объёма девятого прохода**
+
+- UI-режимы для новых заданий не добавлены в экраны `ocr_tools_screen` (штрихкоды/книги/история/визуальный
+  редактор ignore-областей/автовыключение), `pdf_tools_screen` (PAdES-подпись, accessibility, removeBlank,
+  autoRotate), `image_tools_screen` (8 новых операций + vectorize) — задания доступны через пайплайны, очереди
+  API и универсальный `POST /api/v1/jobs`. Редактор пользовательских пресетов (UI) не сделан — есть хранилище,
+  импорт XML/JSON и слияние в дашборде.
+- SLANet-ядро не подключено к `ocr.tables` (таблицы пока эвристика `TableExtractor`, метрика
+  `table_engine: heuristic`); `IPreviewHandler`/`IPropertyStore` не реализованы (только `IExplorerCommand` +
+  `IThumbnailProvider`). Автозапуск планировщика расписаний при старте приложения не подключён к bootstrap
+  (планировщик стартует при открытии экрана/чтении провайдера).
+- AOT-сборка `twctl` не проверялась; Android runtime/эмулятор не запускался (JVM-тесты Gradle — PASS).

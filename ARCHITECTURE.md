@@ -6,14 +6,14 @@
 
 ## 1. Цели и жёсткие ограничения
 
-| Ограничение             | Решение                                                                                                                                                                                                  |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Строго без Python       | Только Dart/Flutter, Kotlin/JNI, C/C++, Rust (guard CLI), PowerShell/Bash (скрипты загрузки). Guard `no-python` валит любой Python-файл или вызов `python` в скриптах/коде.                              |
-| 100% Offline-First      | В рантайме приложения нет внешних API, телеметрии и облачной синхронизации. Единственная сетевая операция — **явная** проверка обновлений по кнопке (и локальный LAN Drop/API по решению пользователя).  |
-| Без заглушек            | Запрещены `TODO`, `FIXME`, `UnimplementedError`, пустые `catch`, моковые данные в критических путях. Проверяется `of-guard stubs`.                                                                       |
-| Неразрушающая обработка | Исходники только читаются. Результаты — через `.omniforge/temp/<job>/` с SHA-256, валидацией и атомарным переносом (`rename` в пределах тома).                                                           |
-| Чистый след             | Временный каталог задания удаляется в `finally`; при старте выполняется «холодная» зачистка `.omniforge/temp/`; аварийный хук — `AppLifecycleListener.onExitRequested` + `TempFileManager.sweepStale()`. |
-| Целевые платформы       | Windows 10/11 x64 (Flutter Windows C++ Runner) и Android API 26+ (Kotlin + Flutter).                                                                                                                     |
+| Ограничение                | Решение                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Python — только в сервисах | По разрешению пользователя (2027-01-02) Python допускается в `tools/` (обновление донорского контента и генераторы) и `assets/python/` (необязательные локальные сайдкары: векторная печать, SLANet, SVG-векторизация). Рантайм — Dart/Flutter, Kotlin/JNI, C/C++, Rust; произвольный Python в `lib/`, `android/`, `windows/`, `scripts/` и CI запрещён. Guard `no-python` пропускает только разрешённые пути и явные ссылки на них. |
+| 100% Offline-First         | В рантайме приложения нет внешних API, телеметрии и облачной синхронизации. Единственная сетевая операция — **явная** проверка обновлений по кнопке (и локальный LAN Drop/API по решению пользователя).                                                                                                                                                                                                                              |
+| Без заглушек               | Запрещены `TODO`, `FIXME`, `UnimplementedError`, пустые `catch`, моковые данные в критических путях. Проверяется `of-guard stubs`.                                                                                                                                                                                                                                                                                                   |
+| Неразрушающая обработка    | Исходники только читаются. Результаты — через `.omniforge/temp/<job>/` с SHA-256, валидацией и атомарным переносом (`rename` в пределах тома).                                                                                                                                                                                                                                                                                       |
+| Чистый след                | Временный каталог задания удаляется в `finally`; при старте выполняется «холодная» зачистка `.omniforge/temp/`; аварийный хук — `AppLifecycleListener.onExitRequested` + `TempFileManager.sweepStale()`.                                                                                                                                                                                                                             |
+| Целевые платформы          | Windows 10/11 x64 (Flutter Windows C++ Runner) и Android API 26+ (Kotlin + Flutter).                                                                                                                                                                                                                                                                                                                                                 |
 
 ## 2. Стек и структура репозитория
 
@@ -1594,3 +1594,57 @@ aiff/wma/amr`) и AMR-ветка FFmpeg (mono 8 кГц, `libopencore_amrnb`, 5�
   не добавлялись). `pdf/A` — структурная проверка без сертификации; Android-редакция PDF остаётся растровой
   (200 DPI JPEG, помечается `redaction_rasterized`); H.266 зависит от сборки FFmpeg (`libvvenc`); SLANet не
   подключён (таблицы — эвристика); `PipelineCatalog` по-прежнему описывает списочные параметры multiline-строками.
+
+### 14.16. Девятый проход /max (2027-01-02): остаток ТЗ, полная интеграция доноров, обновление контента
+
+- **Python-исключение и обновление доноров.** По разрешению пользователя Python допущен в `tools/`, `assets/python/`
+  и мосте `lib/core/python/` (`PythonSidecar`: поиск интерпретатора, локализация скриптов из ассетов/репозитория,
+  JSON-протокол через временные файлы, таймаут/отмена, UTF-8). `tools/donor_sync/donor_sync.py` + манифест
+  `assets/donor/sync_manifest.json` (формат 1, SHA-256/size/source_commit, без меток времени) — `check`/`status`/
+  `update [--dry-run] [--check]`/`verify`/`manifest`, атомарная запись, идемпотентность; guard `no-python` пропускает
+  только разрешённые пути/явные ссылки.
+- **PDF.** `lib/core/pdf/pades_signer.dart` (PEM/DER/PKCS#12, PBES2/PKCS#12 PBE, detached CMS SHA-256 RSA,
+  incremental update с `/Prev`, `/AcroForm`/`SigFlags`, повторная подпись, самопроверка `CmsInspector`),
+  `pdf_timestamp.dart` (RFC 3161, nonce/imprint, `http.Client` только при явном URL), `pdf_auto_ops.dart`
+  (accessibility-эвристики, `isPdfPageBlank`, автоповорот по вертикальным строкам). Задания `pdf.sign`,
+  `pdf.accessibility`, `pdf.removeBlank`, `pdf.autoRotate`; `pdf.print` пытается векторный N-up/буклет через
+  `PdfPrintVector` (PyMuPDF-сайдкар), при недоступности — растровый фолбэк с `print_engine`. PDF→DOCX/XLSX/EPUB —
+  маршруты `pdf-text` в `ConversionRegistry` + `convert_jobs.dart`.
+- **Изображения.** Новые `lib/core/image/*`: `image_watermark`, `image_collage`, `image_compare`, `image_curves`,
+  `cube_lut`, `filter_library`, `image_privacy`, `image_id_photo`; задания `image.watermark/collage/compare/curves/
+lut/filter/privacyRedact/idPhoto` (атомарный коммит, валидация, метрики, EXIF-ориентация). Текстовый водяной знак
+  с кириллицей — через ImageMagick `renderTextLabel` + Roboto. `image_annotations.dart` + «Скриншот-студия»
+  (`lib/features/screenshot/`): модель аннотаций с undo/redo/JSON, растровый рендер (blur/pixelate/фигуры/ASCII),
+  Flutter-экспорт через Canvas (кириллица), Capture/Paste через `WindowsQuickCapture`.
+- **OCR.** `lib/core/qr/barcode_codec.dart` (flutter_zxing, 28 форматов, канонизация, точки), `ocr.barcodes`;
+  `lib/core/ocr/book_image_extractor.dart` (CBZ/EPUB/FB2/MOBI/XPS через zip-preflight и `BookDocument.assets`),
+  `ocr.books`; `OcrHistoryStore` (ключ `ocr.history`, 50 записей, best-effort запись из recognize/searchablePdf/
+  books); `AutoShutdownService` (Windows `shutdown`, инъекция исполнителя); `SlanetTables` (ONNX-сайдкар,
+  `models/slanet_plus.onnx`) — ядро готово, подключение к `ocr.tables` оставлено следующим шагом.
+- **Конвертация/пресеты.** `convert_jobs.dart`: `OutputFileNameTemplate` (рендер `FileConverterPresetCatalog.
+renderOutputPath`, безопасное имя, уникальность), `postAction` (Archive/Delete после успеха, ошибки — warn),
+  `convert.zip` (zip in/out через `archive`, лимиты, счётчики), рефакторинг ядра конвертации; `UserPresetStore`
+  (settings `convert.userPresets`, 200 пресетов, JSON/XML импорт, слияние с встроенными); UI — панель «Применить ко
+  всем» и ZIP-режим в `document_tools_screen.dart`.
+- **SnapOtter/OneBox.** 30 шаблонов в `pipeline_templates_extended.dart` (валидируются `PipelineValidator`);
+  `lib/core/schedule/*` (cron 5 полей, store `schedules.pipelines`, планировщик с инъекцией таймера/часов, экран
+  расписаний); `library_repository.dart`/`library_screen.dart` (recent_files + ocr_documents + jobs.output_json,
+  поиск/фильтры/предпросмотр/папка); `BeforeAfterView` в листе результата; `ToolPresetStore` (`tool.presets`).
+  OneBox: `SafePreviewService` + `rtf_reader`/`odf_reader` (XLSX/PPTX/ODF/RTF/EPUB), `text_studio.dart` +
+  секции regex/parse/diff в `text_tools_screen.dart`, `unit_converter.dart` + экран, `markdown_editor_screen.dart`
+  с собственным Markdown-предпросмотром.
+- **Native.** `windows/shell_ext/` (C++17 COM DLL без ATL: `IExplorerCommand`/`IEnumExplorerCommand`,
+  `IThumbnailProvider`+`IInitializeWithStream` на WIC, EXIF-ориентация, ≤256 px), CMake-интеграция и копирование в
+  bundle, установщик (`[Registry]` HKCU: CLSID, `ExplorerCommandHandler`, thumbnail-хендлеры, `InstallPath`);
+  `shell_integration.cpp` — статические глаголы; `app_bootstrap.dart` — `--action ocr|compress|topdf` и
+  `AndroidQuickActions`; `lib/core/thumbs/thumbnail_service.dart` + `bin/twctl.dart`/`lib/integration/cli/twctl.dart`;
+  Android: `QuickActions.kt`, `QuickToolsTileService.kt`, `res/xml/shortcuts.xml`, manifest/strings/иконки.
+- **MCP/тема.** `lib/integration/api/mcp_protocol.dart` + `POST /api/v1/mcp` в `LocalApiServer` (JSON-RPC 2.0,
+  `initialize`/`ping`/`tools/list`/`tools/call`, 10 инструментов, переиспользование обработчиков REST, аудит/скоупы);
+  `theme_studio.dart` (6 акцентов), `OmniTokens.amoled`, настройки `ui.accent`/`ui.amoled`, контролы в «Оформлении».
+- **Скрытая интеграция.** Из `about_section.dart` удалены донорские карточки/строки, из подсказок поиска настроек —
+  слова «доноры/лицензии»; атрибуция — только `docs/09_DONORS.md`.
+- **Интеграция каталогов.** Все новые job-kind добавлены в `PipelineCatalog` (19 операций) и `_genericJobKinds`
+  API (с проверкой путей `certPath`/`keyPath`/`lutPath`/`watermarkImage`/`compareWith`), `convert.zip`; новые
+  экраны — в `ToolCatalog` (`schedules`, `library`, `screenshot`, `unit-converter`, `markdown-editor`); l10n ru/en
+  синхронно (incl. `jobs.kind.*` для новых видов).

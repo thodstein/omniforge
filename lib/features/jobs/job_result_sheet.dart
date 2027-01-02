@@ -9,11 +9,46 @@ import 'package:path/path.dart' as p;
 import '../../core/l10n/app_localizations.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/before_after.dart';
 import '../../core/widgets/omni_components.dart';
 import '../../integration/api/api_models.dart';
 import '../lan_drop/lan_drop_dialog.dart';
 import 'job_kind_labels.dart';
 import 'job_output_actions.dart';
+
+String _jobResultTr(BuildContext context, String key, String fallback) {
+  final value = context.tr(key);
+  return value == key ? fallback : value;
+}
+
+/// Ищет путь исходного файла в `input_json` задания (`source`, `path`,
+/// `input`, `file`, `inputs[]`, `files[]`).
+String? _sourcePathFromJob(String inputJson) {
+  final trimmed = inputJson.trim();
+  if (trimmed.isEmpty) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(trimmed);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  for (final key in const <String>['source', 'path', 'input', 'file']) {
+    final raw = decoded[key];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+  }
+  for (final key in const <String>['inputs', 'files']) {
+    final raw = decoded[key];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is String && item.trim().isNotEmpty) return item.trim();
+      }
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      return raw.trim();
+    }
+  }
+  return null;
+}
 
 const Set<String> _resultImageExtensions = <String>{
   '.jpg',
@@ -130,6 +165,8 @@ class _JobResultSheetState extends State<JobResultSheet> {
   bool _truncated = false;
   Object? _loadError;
   String? _text;
+  String? _beforePath;
+  bool _showBeforeAfter = false;
 
   @override
   void initState() {
@@ -142,6 +179,7 @@ class _JobResultSheetState extends State<JobResultSheet> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.job.id != widget.job.id ||
         oldWidget.job.outputJson != widget.job.outputJson ||
+        oldWidget.job.inputJson != widget.job.inputJson ||
         oldWidget.job.status != widget.job.status) {
       _applyJob();
     }
@@ -157,6 +195,8 @@ class _JobResultSheetState extends State<JobResultSheet> {
     _loadError = null;
     _text = null;
     _sizeBytes = 0;
+    _beforePath = null;
+    _showBeforeAfter = false;
     final requestId = ++_requestId;
     if (_outputs.isEmpty) {
       _loading = false;
@@ -198,6 +238,8 @@ class _JobResultSheetState extends State<JobResultSheet> {
       _loadError = null;
       _text = null;
       _sizeBytes = 0;
+      _beforePath = null;
+      _showBeforeAfter = false;
     });
     unawaited(_readOutput(index, ++_requestId));
   }
@@ -255,9 +297,15 @@ class _JobResultSheetState extends State<JobResultSheet> {
         });
         return;
       }
+      final beforePath = _kind == _ResultOutputKind.image
+          ? await _findBeforePath(path)
+          : null;
+      if (!mounted || requestId != _requestId) return;
       setState(() {
         _loading = false;
         _sizeBytes = length;
+        _beforePath = beforePath;
+        _showBeforeAfter = false;
       });
     } on Object catch (error) {
       if (!mounted || requestId != _requestId) return;
@@ -265,6 +313,19 @@ class _JobResultSheetState extends State<JobResultSheet> {
         _loading = false;
         _loadError = error;
       });
+    }
+  }
+
+  /// Возвращает существующий путь исходного изображения задания (для
+  /// сравнения «До / После») или `null`.
+  Future<String?> _findBeforePath(String outputPath) async {
+    final sourcePath = _sourcePathFromJob(widget.job.inputJson);
+    if (sourcePath == null || sourcePath == outputPath) return null;
+    try {
+      final type = await FileSystemEntity.type(sourcePath, followLinks: false);
+      return type == FileSystemEntityType.file ? sourcePath : null;
+    } on FileSystemException {
+      return null;
     }
   }
 
@@ -676,7 +737,10 @@ class _JobResultSheetState extends State<JobResultSheet> {
     }
     switch (_kind) {
       case _ResultOutputKind.image:
-        return ConstrainedBox(
+        final beforePath = _beforePath;
+        final hasBefore =
+            beforePath != null && beforePath.isNotEmpty && beforePath != path;
+        final imagePreview = ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 240),
           child: Image.file(
             File(path),
@@ -699,6 +763,41 @@ class _JobResultSheetState extends State<JobResultSheet> {
               ),
             ),
           ),
+        );
+        if (!hasBefore) return imagePreview;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilterChip(
+                key: const ValueKey<String>('job-result-before-after-toggle'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                label: Text(
+                  _jobResultTr(
+                    context,
+                    'jobs.result.beforeAfter',
+                    'До / После',
+                  ),
+                ),
+                selected: _showBeforeAfter,
+                onSelected: (selected) =>
+                    setState(() => _showBeforeAfter = selected),
+              ),
+            ),
+            const SizedBox(height: OmniSpace.xs),
+            if (_showBeforeAfter)
+              BeforeAfterView(
+                key: const ValueKey<String>('job-result-before-after'),
+                beforeImage: FileImage(File(beforePath)),
+                afterImage: FileImage(File(path)),
+                height: 240,
+                beforeLabel: _jobResultTr(context, 'jobs.result.before', 'До'),
+                afterLabel: _jobResultTr(context, 'jobs.result.after', 'После'),
+              )
+            else
+              imagePreview,
+          ],
         );
       case _ResultOutputKind.text:
         final text = _text ?? '';

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers.dart';
 import '../../core/storage/app_database.dart';
+import '../../core/theme/theme_studio.dart';
 import 'app_settings.dart';
 
 /// Контроллер настроек: загрузка из Drift и сохранение изменений.
@@ -21,10 +22,14 @@ class SettingsController extends AsyncNotifier<AppSettings> {
     );
     final requirePin = values[SettingsKeys.requirePinOnStart] == 'true';
     final languageCode = values[SettingsKeys.locale] == 'en' ? 'en' : 'ru';
+    final amoledDark = values[SettingsKeys.amoledDark] == 'true';
+    final accentId = normalizeAccentId(values[SettingsKeys.accentId]);
     return AppSettings(
       themeMode: theme,
       requirePinOnStart: requirePin,
       languageCode: languageCode,
+      amoledDark: amoledDark,
+      accentId: accentId,
     );
   }
 
@@ -53,6 +58,24 @@ class SettingsController extends AsyncNotifier<AppSettings> {
     final database = await _db();
     await database.setSetting(SettingsKeys.locale, normalized);
     state = AsyncData(_current.copyWith(languageCode: normalized));
+  }
+
+  /// Включает/выключает чистый чёрный фон тёмной темы (AMOLED).
+  Future<void> setAmoledDark(bool value) async {
+    final database = await _db();
+    await database.setSetting(
+      SettingsKeys.amoledDark,
+      value ? 'true' : 'false',
+    );
+    state = AsyncData(_current.copyWith(amoledDark: value));
+  }
+
+  /// Выбирает акцент темы из [kThemeAccents] и сохраняет его в БД.
+  Future<void> setAccentId(String accentId) async {
+    final normalized = normalizeAccentId(accentId);
+    final database = await _db();
+    await database.setSetting(SettingsKeys.accentId, normalized);
+    state = AsyncData(_current.copyWith(accentId: normalized));
   }
 }
 

@@ -47,6 +47,9 @@ import java.util.concurrent.RejectedExecutionException
  *  - `com.thodstein.omniforge/foreground` — Foreground Service длительных задач
  *    (`ping`, `start`, `update`, `stop`, `takeOpenScanner`) и событие
  *    `onOpenScanner` при запуске сканера из плитки/внешнего Intent;
+ *  - `com.thodstein.omniforge/quick_actions` — быстрые действия ярлыков и плитки
+ *    «Инструменты» (`OPEN_TOOL` + `open_tool`, методы `ping`, `takePendingTool`,
+ *    событие `onOpenTool`);
  *  - `com.thodstein.omniforge/external` — внешние пользовательские Intent Actions
  *    (`RUN_PIPELINE`, `CONVERT`, `OCR` и легаси-aliases `com.omniforge.action.*`) и
  *    Deep Link `omniforge://pipeline/...`: события `onIntent` (JSON-строка),
@@ -89,6 +92,9 @@ class MainActivity : FlutterFragmentActivity() {
     private var foregroundChannel: MethodChannel? = null
     private var foregroundDartReady = false
     private var pendingOpenScanner = false
+    private var quickActionsChannel: MethodChannel? = null
+    private var quickActionsDartReady = false
+    private var pendingQuickTool: String? = null
     private var externalChannel: MethodChannel? = null
     private var externalDartReady = false
     private val pendingExternalIntents = ArrayDeque<String>()
@@ -144,6 +150,11 @@ class MainActivity : FlutterFragmentActivity() {
         foregroundChannel = foreground
         foreground.setMethodCallHandler { call, result -> handleForegroundCall(call, result) }
 
+        val quickActions = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, QuickActions.CHANNEL)
+        quickActionsChannel = quickActions
+        quickActionsDartReady = false
+        quickActions.setMethodCallHandler { call, result -> handleQuickActionsCall(call, result) }
+
         val external = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EXTERNAL_CHANNEL)
         externalChannel = external
         externalDartReady = false
@@ -160,6 +171,7 @@ class MainActivity : FlutterFragmentActivity() {
         executeIo { cleanupStaleExternalInbox() }
         captureShareIntent(intent)
         handleOpenScannerIntent(intent)
+        handleQuickActionIntent(intent)
         handleExternalIntent(intent)
     }
 
@@ -168,6 +180,7 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         captureShareIntent(intent)
         handleOpenScannerIntent(intent)
+        handleQuickActionIntent(intent)
         handleExternalIntent(intent)
     }
 
@@ -199,6 +212,10 @@ class MainActivity : FlutterFragmentActivity() {
         foregroundChannel?.setMethodCallHandler(null)
         foregroundChannel = null
         foregroundDartReady = false
+        quickActionsChannel?.setMethodCallHandler(null)
+        quickActionsChannel = null
+        quickActionsDartReady = false
+        pendingQuickTool = null
         externalChannel?.setMethodCallHandler(null)
         externalChannel = null
         externalDartReady = false
@@ -571,6 +588,76 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (error: Throwable) {
             pendingOpenScanner = true
             Log.w(TAG, "Не удалось передать событие открытия сканера в Dart", error)
+        }
+    }
+
+    // --------------------------------------------------------- quick actions
+
+    private fun handleQuickActionsCall(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        when (call.method) {
+            "ping" -> {
+                quickActionsDartReady = true
+                result.success(
+                    mapOf(
+                        "available" to true,
+                        "platform" to "android",
+                        "pendingTool" to pendingQuickTool,
+                    ),
+                )
+            }
+            "takePendingTool" -> {
+                quickActionsDartReady = true
+                val tool = pendingQuickTool
+                pendingQuickTool = null
+                result.success(tool)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    /**
+     * Обрабатывает Intent ярлыка/плитки «Инструменты» (`OPEN_TOOL` + `open_tool`).
+     * Значение сохраняется до готовности Dart (холодный запуск) либо сразу
+     * доставляется событием `onOpenTool` (тёплый запуск). Action/extra
+     * сбрасываются, чтобы повторное создание Activity не открывало инструмент
+     * заново.
+     */
+    private fun handleQuickActionIntent(intent: Intent?) {
+        if (intent == null) return
+        try {
+            val extra =
+                try {
+                    intent.getStringExtra(QuickActions.EXTRA_OPEN_TOOL)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Не удалось прочитать extra быстрого действия", error)
+                    null
+                }
+            val tool = QuickActions.parseOpenTool(intent.action, extra) ?: return
+            try {
+                intent.action = null
+                intent.removeExtra(QuickActions.EXTRA_OPEN_TOOL)
+            } catch (error: Throwable) {
+                Log.w(TAG, "Не удалось сбросить обработанный Intent быстрого действия", error)
+            }
+            pendingQuickTool = tool
+            deliverQuickTool()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось обработать Intent быстрого действия", error)
+        }
+    }
+
+    private fun deliverQuickTool() {
+        val tool = pendingQuickTool ?: return
+        if (!quickActionsDartReady) return
+        val channel = quickActionsChannel ?: return
+        try {
+            channel.invokeMethod("onOpenTool", tool)
+            pendingQuickTool = null
+        } catch (error: Throwable) {
+            Log.w(TAG, "Не удалось передать быстрое действие в Dart", error)
         }
     }
 

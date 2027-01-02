@@ -2,6 +2,10 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
+import 'theme_studio.dart';
+
+export 'theme_studio.dart';
+
 /// Коэффициент контрастности WCAG 2.1 между двумя цветами (от 1 до 21).
 ///
 /// Используется в тестах дизайн-токенов и документации: для текста на фоне
@@ -100,6 +104,26 @@ class OmniTokens extends ThemeExtension<OmniTokens> {
     hairline: Color(0xFF2A3A5B),
     heroGradientStart: Color(0xFF172C6B),
     heroGradientEnd: Color(0xFF0A4D57),
+  );
+
+  /// Тёмная тема с чистым чёрным фоном для AMOLED/OLED-экранов.
+  ///
+  /// Контрастные токены состояний совпадают с [dark]; меняются только
+  /// поверхности и декоративные линии.
+  static const OmniTokens amoled = OmniTokens(
+    brandInk: Color(0xFFB9C8FF),
+    signal: Color(0xFFF3B855),
+    signalContainer: Color(0xFF4B3405),
+    onSignalContainer: Color(0xFFFFDFA3),
+    confirmed: Color(0xFF63D6DC),
+    confirmedContainer: Color(0xFF0C3E43),
+    warning: Color(0xFFFFB68A),
+    warningContainer: Color(0xFF4A2412),
+    canvas: Color(0xFF000000),
+    raised: Color(0xFF0B0B0F),
+    hairline: Color(0xFF26262B),
+    heroGradientStart: Color(0xFF061026),
+    heroGradientEnd: Color(0xFF062A2E),
   );
 
   @override
@@ -211,14 +235,30 @@ class AppTheme {
   /// Моноширинное семейство для кодов, токенов, путей и хешей.
   static const String monoFont = 'monospace';
 
-  static ThemeData light({TargetPlatform? platform}) =>
-      _build(Brightness.light, platform);
+  /// Светлая тема. [accentId] выбирает акцент из [kThemeAccents]
+  /// (неизвестный/пустой — базовый индиго).
+  static ThemeData light({
+    TargetPlatform? platform,
+    String accentId = kDefaultAccentId,
+  }) => _build(Brightness.light, platform, accentId: accentId);
 
-  static ThemeData dark({TargetPlatform? platform}) =>
-      _build(Brightness.dark, platform);
+  /// Тёмная тема. [amoled] включает чистый чёрный фон для OLED-экранов.
+  static ThemeData dark({
+    TargetPlatform? platform,
+    String accentId = kDefaultAccentId,
+    bool amoled = false,
+  }) => _build(Brightness.dark, platform, accentId: accentId, amoled: amoled);
 
-  static ThemeData _build(Brightness brightness, TargetPlatform? platform) {
+  static ThemeData _build(
+    Brightness brightness,
+    TargetPlatform? platform, {
+    String accentId = kDefaultAccentId,
+    bool amoled = false,
+  }) {
     final isDark = brightness == Brightness.dark;
+    final useAmoled = isDark && amoled;
+    final accent = themeAccentById(accentId);
+    final isDefaultAccent = accent.id == kDefaultAccentId;
     final effectivePlatform = platform ?? defaultTargetPlatform;
     final desktop =
         effectivePlatform == TargetPlatform.windows ||
@@ -229,19 +269,25 @@ class AppTheme {
         : (desktop ? VisualDensity.compact : VisualDensity.standard);
     final buttonMinHeight = desktop ? 40.0 : 48.0;
     final seeded = ColorScheme.fromSeed(
-      seedColor: seed,
+      seedColor: accent.seed,
       brightness: brightness,
     );
-    final tokens = isDark ? OmniTokens.dark : OmniTokens.light;
+    final tokens = useAmoled
+        ? OmniTokens.amoled
+        : (isDark ? OmniTokens.dark : OmniTokens.light);
     final scheme = seeded.copyWith(
-      primary: isDark ? const Color(0xFFA8BBFF) : const Color(0xFF1F44C7),
-      onPrimary: isDark ? const Color(0xFF0B1C54) : const Color(0xFFFFFFFF),
-      primaryContainer: isDark
-          ? const Color(0xFF23386F)
-          : const Color(0xFFDCE5FF),
-      onPrimaryContainer: isDark
-          ? const Color(0xFFD9E3FF)
-          : const Color(0xFF0D1F52),
+      primary: isDefaultAccent
+          ? (isDark ? const Color(0xFFA8BBFF) : const Color(0xFF1F44C7))
+          : seeded.primary,
+      onPrimary: isDefaultAccent
+          ? (isDark ? const Color(0xFF0B1C54) : const Color(0xFFFFFFFF))
+          : seeded.onPrimary,
+      primaryContainer: isDefaultAccent
+          ? (isDark ? const Color(0xFF23386F) : const Color(0xFFDCE5FF))
+          : seeded.primaryContainer,
+      onPrimaryContainer: isDefaultAccent
+          ? (isDark ? const Color(0xFFD9E3FF) : const Color(0xFF0D1F52))
+          : seeded.onPrimaryContainer,
       secondary: isDark ? tokens.confirmed : const Color(0xFF0F6F7A),
       onSecondary: isDark ? const Color(0xFF00363B) : const Color(0xFFFFFFFF),
       secondaryContainer: isDark
@@ -260,24 +306,26 @@ class AppTheme {
       onSurfaceVariant: isDark
           ? const Color(0xFFA9B7D2)
           : const Color(0xFF48556F),
-      surfaceContainerLowest: isDark
-          ? const Color(0xFF0C1324)
-          : const Color(0xFFFFFFFF),
+      surfaceContainerLowest: useAmoled
+          ? const Color(0xFF000000)
+          : (isDark ? const Color(0xFF0C1324) : const Color(0xFFFFFFFF)),
       surfaceContainerLow: tokens.raised,
-      surfaceContainer: isDark
-          ? const Color(0xFF16213A)
-          : const Color(0xFFECF1FA),
-      surfaceContainerHigh: isDark
-          ? const Color(0xFF1E2C4B)
-          : const Color(0xFFE3EAF7),
-      surfaceContainerHighest: isDark
-          ? const Color(0xFF27385D)
-          : const Color(0xFFD9E3F3),
+      surfaceContainer: useAmoled
+          ? const Color(0xFF101014)
+          : (isDark ? const Color(0xFF16213A) : const Color(0xFFECF1FA)),
+      surfaceContainerHigh: useAmoled
+          ? const Color(0xFF16161B)
+          : (isDark ? const Color(0xFF1E2C4B) : const Color(0xFFE3EAF7)),
+      surfaceContainerHighest: useAmoled
+          ? const Color(0xFF1E1E25)
+          : (isDark ? const Color(0xFF27385D) : const Color(0xFFD9E3F3)),
       // outline — контрастная граница контролов и карточек (≥ 3:1).
       // outlineVariant остаётся для декоративных разделителей.
       outline: isDark ? const Color(0xFF7C8EB2) : const Color(0xFF66758F),
       outlineVariant: tokens.hairline,
-      surfaceTint: isDark ? const Color(0xFFA8BBFF) : const Color(0xFF1F44C7),
+      surfaceTint: isDefaultAccent
+          ? (isDark ? const Color(0xFFA8BBFF) : const Color(0xFF1F44C7))
+          : seeded.primary,
     );
 
     final base = ThemeData(

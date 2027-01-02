@@ -24,7 +24,7 @@ class ManifestContractTest {
             ?: error("AndroidManifest.xml не найден (ожидался рядом с модулем android/app)")
     }
 
-    private fun parseManifest(): Element {
+    private fun parseXml(file: File): Element {
         val factory =
             DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = true
@@ -32,8 +32,10 @@ class ManifestContractTest {
                 setFeature("http://xml.org/sax/features/external-general-entities", false)
                 setFeature("http://xml.org/sax/features/external-parameter-entities", false)
             }
-        return factory.newDocumentBuilder().parse(manifestFile()).documentElement
+        return factory.newDocumentBuilder().parse(file).documentElement
     }
+
+    private fun parseManifest(): Element = parseXml(manifestFile())
 
     private fun elements(
         root: Element,
@@ -194,6 +196,80 @@ class ManifestContractTest {
                 elements(filter, "category").map { it.androidAttr("name") }
             }
         assertTrue(categories.contains("android.intent.category.DEFAULT"))
+    }
+
+    @Test
+    fun mainActivityDeclaresStaticShortcutsMetadataAndShortcutsXml() {
+        val manifest = parseManifest()
+        val activity =
+            elements(manifest, "activity").firstOrNull {
+                it.androidAttr("name") == ".MainActivity"
+            }
+        assertNotNull("MainActivity не найдена", activity)
+        val shortcutsMeta =
+            elements(activity!!, "meta-data").firstOrNull {
+                it.androidAttr("name") == "android.app.shortcuts"
+            }
+        assertNotNull("Нет meta-data android.app.shortcuts", shortcutsMeta)
+        assertEquals("@xml/shortcuts", shortcutsMeta!!.androidAttr("resource"))
+
+        val shortcutsFile = File(manifestFile().parentFile, "res/xml/shortcuts.xml")
+        assertTrue("Нет res/xml/shortcuts.xml", shortcutsFile.isFile)
+        val root = parseXml(shortcutsFile)
+        val shortcuts = elements(root, "shortcut")
+        assertEquals(3, shortcuts.size)
+        val ids = shortcuts.map { it.androidAttr("shortcutId") }.toSet()
+        assertEquals(setOf("scan_document", "recognize_text", "edit_image"), ids)
+        val intents = elements(root, "intent")
+        assertEquals(3, intents.size)
+        assertTrue(intents.all { it.androidAttr("targetPackage") == "com.thodstein.omniforge" })
+        assertTrue(
+            intents.all {
+                it.androidAttr("targetClass") == "com.thodstein.omniforge.MainActivity"
+            },
+        )
+        val actions = intents.map { it.androidAttr("action") }
+        assertTrue(actions.contains("com.thodstein.omniforge.OPEN_SCANNER"))
+        assertTrue(actions.contains(QuickActions.ACTION_OPEN_TOOL))
+        val toolExtras =
+            intents
+                .flatMap { intent -> elements(intent, "extra") }
+                .filter { it.androidAttr("name") == QuickActions.EXTRA_OPEN_TOOL }
+                .map { it.androidAttr("value") }
+                .toSet()
+        assertEquals(setOf(QuickActions.TOOL_OCR, QuickActions.TOOL_IMAGE), toolExtras)
+        for (shortcut in shortcuts) {
+            assertTrue(shortcut.androidAttr("shortcutShortLabel").startsWith("@string/"))
+            assertTrue(shortcut.androidAttr("shortcutLongLabel").startsWith("@string/"))
+            assertTrue(shortcut.androidAttr("icon").startsWith("@drawable/"))
+        }
+    }
+
+    @Test
+    fun quickToolsTileIsRegisteredWithTilePermission() {
+        val manifest = parseManifest()
+        val service =
+            elements(manifest, "service").firstOrNull {
+                it.androidAttr("name") == ".QuickToolsTileService"
+            }
+        assertNotNull("Сервис .QuickToolsTileService не найден", service)
+        assertEquals("true", service!!.androidAttr("exported"))
+        assertEquals(
+            "android.permission.BIND_QUICK_SETTINGS_TILE",
+            service.androidAttr("permission"),
+        )
+        assertEquals("@drawable/ic_tile_tools", service.androidAttr("icon"))
+        assertEquals("@string/tile_tools_label", service.androidAttr("label"))
+        val actions =
+            elements(service, "intent-filter").flatMap { filter ->
+                elements(filter, "action").map { it.androidAttr("name") }
+            }
+        assertTrue(actions.contains("android.service.quicksettings.action.QS_TILE"))
+        val stringsFile = File(manifestFile().parentFile, "res/values/strings.xml")
+        assertTrue("Нет res/values/strings.xml", stringsFile.isFile)
+        assertTrue(stringsFile.readText().contains("\"tile_tools_label\""))
+        val iconFile = File(manifestFile().parentFile, "res/drawable/ic_tile_tools.xml")
+        assertTrue("Нет res/drawable/ic_tile_tools.xml", iconFile.isFile)
     }
 
     @Test

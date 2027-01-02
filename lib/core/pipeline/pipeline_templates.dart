@@ -1,5 +1,6 @@
 import '../../engines/task_pipeline.dart';
 import 'pipeline_catalog.dart';
+import 'pipeline_templates_extended.dart';
 
 /// Статический шаблон пайплайна для конструктора и быстрого запуска.
 class PipelineTemplate {
@@ -217,13 +218,17 @@ abstract final class PipelineTemplates {
     ),
   );
 
-  static const List<PipelineTemplate> all = <PipelineTemplate>[
-    ocrToSearchablePdf,
-    pdfCompressTo5Mb,
-    convertToPdfA,
-    archiveZip,
-    transcribeToText,
-  ];
+  /// Все шаблоны: 5 базовых и 30 расширенных (всего 35).
+  static final List<PipelineTemplate> all = List<PipelineTemplate>.unmodifiable(
+    <PipelineTemplate>[
+      ocrToSearchablePdf,
+      pdfCompressTo5Mb,
+      convertToPdfA,
+      archiveZip,
+      transcribeToText,
+      ...PipelineTemplatesExtended.all,
+    ],
+  );
 
   static PipelineTemplate? byId(String id) {
     for (final template in all) {

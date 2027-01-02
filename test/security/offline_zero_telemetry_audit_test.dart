@@ -107,6 +107,9 @@ void main() {
         // Установка компонентов — только по явной кнопке и только с доменов
         // нашего репозитория (DependencyInstaller.allowedHosts).
         'lib/core/deps/dependency_installer.dart',
+        // RFC 3161 метка времени: запрос только на явно указанный пользователем
+        // timestampUrl (по умолчанию сеть не используется).
+        'lib/core/pdf/pdf_timestamp.dart',
       });
       expect(rawHttpClients, <String>{
         // CLI — HTTP-клиент к локальному API.

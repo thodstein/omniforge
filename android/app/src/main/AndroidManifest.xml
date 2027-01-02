@@ -54,6 +54,11 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Статические ярлыки (long-press по иконке): сканер, OCR, изображения. -->
+            <meta-data
+              android:name="android.app.shortcuts"
+              android:resource="@xml/shortcuts"
+              />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -140,6 +145,18 @@
             android:exported="true"
             android:icon="@drawable/ic_tile_scanner"
             android:label="Сканер OCR"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Плитка быстрых настроек «Инструменты» (хаб инструментов). -->
+        <service
+            android:name=".QuickToolsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_tools"
+            android:label="@string/tile_tools_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

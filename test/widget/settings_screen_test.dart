@@ -252,39 +252,21 @@ void main() {
       );
       const ru = AppLocalizations(Locale('ru'));
       expect(find.text(ru.tr('settings.about.offlineNote')), findsOneWidget);
-      expect(find.text(ru.tr('settings.about.donorsNote')), findsOneWidget);
-      for (var index = 0; index < kDonorSources.length; index++) {
-        final donor = kDonorSources[index];
-        final card = find.byKey(ValueKey<String>('about-donor-$index'));
-        expect(card, findsOneWidget);
+      // Скрытая интеграция: сторонние источники не упоминаются в UI.
+      for (final donor in kDonorSources) {
         expect(
-          find.descendant(of: card, matching: find.text(donor.project)),
-          findsOneWidget,
+          find.textContaining(donor.project),
+          findsNothing,
           reason: donor.project,
         );
         expect(
-          find.descendant(
-            of: card,
-            matching: find.textContaining(donor.repository),
-          ),
-          findsOneWidget,
+          find.textContaining(donor.repository),
+          findsNothing,
           reason: donor.repository,
         );
-        expect(
-          find.descendant(
-            of: card,
-            matching: find.textContaining(donor.license),
-          ),
-          findsOneWidget,
-          reason: donor.license,
-        );
-        expect(
-          find.descendant(of: card, matching: find.textContaining(donor.what)),
-          findsOneWidget,
-          reason: donor.what,
-        );
       }
-      expect(find.textContaining('ConvertX'), findsWidgets);
+      expect(find.textContaining('ConvertX'), findsNothing);
+      expect(find.textContaining('донор'), findsNothing);
     },
   );
 

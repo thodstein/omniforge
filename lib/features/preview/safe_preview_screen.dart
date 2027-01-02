@@ -12,7 +12,8 @@ import '../../core/providers.dart';
 import '../../core/widgets/status_views.dart';
 
 /// Экран «Безопасный просмотр»: изолированный просмотр входящих PDF, DOCX,
-/// EML и MSG без выполнения макросов, скриптов и загрузки внешних ссылок.
+/// XLSX, PPTX, ODF, RTF, EPUB, EML и MSG без выполнения макросов, скриптов и
+/// загрузки внешних ссылок.
 class SafePreviewScreen extends ConsumerStatefulWidget {
   const SafePreviewScreen({super.key, this.initialFile});
 
@@ -56,7 +57,19 @@ class _SafePreviewScreenState extends ConsumerState<SafePreviewScreen> {
       final selected = await FilePicker.pickFiles(
         dialogTitle: l10n.tr('preview.pickTitle'),
         type: FileType.custom,
-        allowedExtensions: const <String>['pdf', 'docx', 'eml', 'msg'],
+        allowedExtensions: const <String>[
+          'pdf',
+          'docx',
+          'xlsx',
+          'pptx',
+          'odt',
+          'ods',
+          'odp',
+          'rtf',
+          'epub',
+          'eml',
+          'msg',
+        ],
       );
       if (selected.isEmpty) return;
       final path = selected.first.path;
@@ -310,6 +323,11 @@ class _DocumentView extends StatelessWidget {
   IconData get _kindIcon => switch (document.kind) {
     SafePreviewKind.pdf => Icons.picture_as_pdf_outlined,
     SafePreviewKind.docx => Icons.description_outlined,
+    SafePreviewKind.xlsx => Icons.table_chart_outlined,
+    SafePreviewKind.pptx => Icons.slideshow_outlined,
+    SafePreviewKind.odf => Icons.article_outlined,
+    SafePreviewKind.rtf => Icons.text_snippet_outlined,
+    SafePreviewKind.epub => Icons.menu_book_outlined,
     SafePreviewKind.eml => Icons.mail_outline,
     SafePreviewKind.msg => Icons.mail_outline,
   };
@@ -317,6 +335,11 @@ class _DocumentView extends StatelessWidget {
   String _kindKey(SafePreviewKind kind) => switch (kind) {
     SafePreviewKind.pdf => 'preview.kind.pdf',
     SafePreviewKind.docx => 'preview.kind.docx',
+    SafePreviewKind.xlsx => 'preview.kind.xlsx',
+    SafePreviewKind.pptx => 'preview.kind.pptx',
+    SafePreviewKind.odf => 'preview.kind.odf',
+    SafePreviewKind.rtf => 'preview.kind.rtf',
+    SafePreviewKind.epub => 'preview.kind.epub',
     SafePreviewKind.eml => 'preview.kind.eml',
     SafePreviewKind.msg => 'preview.kind.msg',
   };

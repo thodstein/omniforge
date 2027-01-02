@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Плитки быстрых настроек. -->
+    <string name="tile_tools_label">Инструменты</string>
+    <!-- Статические ярлыки приложения. -->
+    <string name="shortcut_scan_short">Сканировать</string>
+    <string name="shortcut_scan_long">Сканировать документ</string>
+    <string name="shortcut_ocr_short">Распознать текст</string>
+    <string name="shortcut_ocr_long">Распознать текст (OCR)</string>
+    <string name="shortcut_image_short">Обработать изображение</string>
+    <string name="shortcut_image_long">Обработать изображение</string>
+</resources>

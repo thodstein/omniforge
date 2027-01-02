@@ -800,6 +800,62 @@ class ImageMagickEngine implements ImageEngine {
     return target;
   }
 
+  /// Рендерит текстовую надпись в PNG с прозрачным фоном (водяной знак).
+  ///
+  /// Текст передаётся ImageMagick через временный UTF-8 файл (`label:@файл`),
+  /// поэтому корректно работают кириллица, пробелы, `@` и переводы строк.
+  /// Временный файл удаляется в `finally`; при ошибке — [EngineException].
+  Future<File> renderTextLabel(
+    File target, {
+    required String text,
+    required String fontPath,
+    required int fontSize,
+    required String colorHex,
+    CancellationToken? cancel,
+  }) async {
+    if (text.trim().isEmpty) {
+      throw const EngineException('Текст водяного знака не может быть пустым.');
+    }
+    if (fontSize < 8 || fontSize > 512) {
+      throw const EngineException(
+        'Размер шрифта должен быть в диапазоне 8–512.',
+      );
+    }
+    if (!File(fontPath).existsSync()) {
+      throw EngineException('Файл шрифта не найден: $fontPath');
+    }
+    await _ensureParent(target);
+    final scratch = File('${target.path}.label.txt');
+    try {
+      await scratch.writeAsString(text, flush: true);
+      await _run(<String>[
+        '-background',
+        'none',
+        '-fill',
+        colorHex,
+        '-font',
+        fontPath,
+        '-pointsize',
+        '$fontSize',
+        'label:@${scratch.path}',
+        target.path,
+      ], cancel: cancel);
+    } finally {
+      try {
+        if (await scratch.exists()) await scratch.delete();
+      } on Object catch (error) {
+        AppLogger.debug(
+          'image',
+          'Не удалось удалить временный файл надписи ${scratch.path}: $error',
+        );
+      }
+    }
+    if (!await target.exists()) {
+      throw EngineException('ImageMagick не создал надпись ${target.path}');
+    }
+    return target;
+  }
+
   /// Диспетчеризация через общий контракт [ProcessingEngineAdapter].
   @override
   Future<EngineResult> execute(

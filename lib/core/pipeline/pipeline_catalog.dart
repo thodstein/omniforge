@@ -336,6 +336,48 @@ abstract final class PipelineCatalog {
         _pdfSourcePasswordParam,
       ],
     ),
+    PipelineOperationSpec(
+      id: 'ocr.barcodes',
+      nodeType: PipelineNodeTypes.intelligent,
+      title: 'OCR: штрихкоды',
+      description:
+          'Сканирует штрихкоды (QR, Code 128, EAN-13 и др.) на изображениях и '
+          'PDF офлайн (zxing-cpp); результат — JSON и TXT.',
+      jobKind: 'ocr.barcodes',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'formats',
+          label: 'Форматы штрихкодов',
+          kind: PipelineParamKind.string,
+          description:
+              'Через запятую (qrCode, code128, ean13…). Пусто — все форматы.',
+        ),
+        _ocrDpiParam,
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'ocr.books',
+      nodeType: PipelineNodeTypes.intelligent,
+      title: 'OCR книг и комиксов',
+      description:
+          'Распознаёт изображения-страницы книг (CBZ/ZIP, EPUB, FB2, MOBI, XPS) '
+          'в TXT и Markdown.',
+      jobKind: 'ocr.books',
+      multiOutput: true,
+      params: <PipelineParamSpec>[
+        _ocrLanguageParam,
+        _ocrMaxSideLenParam,
+        _ocrDoAngleParam,
+        _ocrNumThreadParam,
+        _ocrTimeoutParam,
+        _ocrLayoutParam,
+        _ocrIgnoreTopParam,
+        _ocrIgnoreBottomParam,
+        _ocrIgnoreRegionsParam,
+      ],
+    ),
 
     /* ------------------------------------------------------------ convert */
     PipelineOperationSpec(
@@ -490,6 +532,16 @@ abstract final class PipelineCatalog {
           min: 0.001,
         ),
       ],
+    ),
+    PipelineOperationSpec(
+      id: 'convert.zip',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Конвертировать содержимое ZIP',
+      description:
+          'Конвертирует файлы внутри ZIP-архива в целевой формат и упаковывает '
+          'результат в новый ZIP-архив.',
+      jobKind: 'convert.zip',
+      params: <PipelineParamSpec>[_convertTargetFormatParam],
     ),
     PipelineOperationSpec(
       id: 'text.encoding',
@@ -1210,6 +1262,529 @@ abstract final class PipelineCatalog {
           defaultValue: 240,
           min: 48,
           max: 1024,
+        ),
+      ],
+    ),
+
+    PipelineOperationSpec(
+      id: 'image.watermark',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Водяной знак на изображении',
+      description:
+          'Накладывает текстовый и/или графический водяной знак (позиция, '
+          'прозрачность, поворот, масштаб, плитка).',
+      jobKind: 'image.watermark',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'text',
+          label: 'Текст знака',
+          kind: PipelineParamKind.string,
+          description: 'Кириллица доступна при установленном ImageMagick.',
+        ),
+        PipelineParamSpec(
+          key: 'watermarkImage',
+          label: 'Изображение-знак (путь)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'position',
+          label: 'Позиция',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'bottomRight',
+          options: <PipelineParamOption>[
+            PipelineParamOption('topLeft', 'Сверху слева'),
+            PipelineParamOption('topCenter', 'Сверху по центру'),
+            PipelineParamOption('topRight', 'Сверху справа'),
+            PipelineParamOption('middleLeft', 'Слева'),
+            PipelineParamOption('center', 'По центру'),
+            PipelineParamOption('middleRight', 'Справа'),
+            PipelineParamOption('bottomLeft', 'Снизу слева'),
+            PipelineParamOption('bottomCenter', 'Снизу по центру'),
+            PipelineParamOption('bottomRight', 'Снизу справа'),
+            PipelineParamOption('tile', 'Плитка'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'opacity',
+          label: 'Прозрачность, %',
+          kind: PipelineParamKind.number,
+          defaultValue: 50,
+          min: 0,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'scale',
+          label: 'Масштаб знака, %',
+          kind: PipelineParamKind.integer,
+          defaultValue: 25,
+          min: 1,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'rotation',
+          label: 'Поворот, °',
+          kind: PipelineParamKind.number,
+          defaultValue: 0,
+          min: -180,
+          max: 180,
+        ),
+        PipelineParamSpec(
+          key: 'fontSize',
+          label: 'Размер шрифта, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 32,
+          min: 8,
+          max: 512,
+        ),
+        PipelineParamSpec(
+          key: 'color',
+          label: 'Цвет (#RRGGBB)',
+          kind: PipelineParamKind.string,
+          defaultValue: '#FFFFFF',
+        ),
+        PipelineParamSpec(
+          key: 'margin',
+          label: 'Отступ, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 16,
+          min: 0,
+          max: 512,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.collage',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Коллаж из изображений',
+      description:
+          'Собирает несколько изображений в равномерную сетку с фоном, '
+          'отступами и вписыванием cover/contain.',
+      jobKind: 'image.collage',
+      passInputsList: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'inputs',
+          label: 'Изображения',
+          kind: PipelineParamKind.multiline,
+          description: 'Пути к изображениям (по одному в строке); пусто — входящие файлы.',
+        ),
+        PipelineParamSpec(
+          key: 'columns',
+          label: 'Колонок (1–12)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 2,
+          min: 1,
+          max: 12,
+        ),
+        PipelineParamSpec(
+          key: 'spacing',
+          label: 'Отступы, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 8,
+          min: 0,
+          max: 256,
+        ),
+        PipelineParamSpec(
+          key: 'background',
+          label: 'Фон (#RRGGBB)',
+          kind: PipelineParamKind.string,
+          defaultValue: '#FFFFFF',
+        ),
+        PipelineParamSpec(
+          key: 'cellSize',
+          label: 'Размер ячейки, px',
+          kind: PipelineParamKind.integer,
+          defaultValue: 256,
+          min: 64,
+          max: 4096,
+        ),
+        PipelineParamSpec(
+          key: 'fit',
+          label: 'Вписывание',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'cover',
+          options: <PipelineParamOption>[
+            PipelineParamOption('cover', 'Заполнить (cover)'),
+            PipelineParamOption('contain', 'Вместить (contain)'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'jpg',
+          options: _imageFormatOptions,
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 90,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.compare',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Сравнить изображения',
+      description:
+          'Сравнивает два изображения: рядом, разница (усиленная) или '
+          'смешивание 50/50; метрики различий.',
+      jobKind: 'image.compare',
+      passInputsList: true,
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'inputs',
+          label: 'Изображения (2)',
+          kind: PipelineParamKind.multiline,
+          description: 'Два пути (по одному в строке); пусто — входящие файлы.',
+        ),
+        PipelineParamSpec(
+          key: 'mode',
+          label: 'Режим',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'sideBySide',
+          options: <PipelineParamOption>[
+            PipelineParamOption('sideBySide', 'Рядом'),
+            PipelineParamOption('difference', 'Разница'),
+            PipelineParamOption('blend', 'Смешивание 50/50'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'tolerance',
+          label: 'Допуск (0–255)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 0,
+          min: 0,
+          max: 255,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.curves',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Кривые и уровни изображения',
+      description:
+          'Тон-коррекция по точкам кривой (канал rgb/r/g/b) и уровням '
+          'black/white/gamma.',
+      jobKind: 'image.curves',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'channel',
+          label: 'Канал',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'rgb',
+          options: <PipelineParamOption>[
+            PipelineParamOption('rgb', 'RGB'),
+            PipelineParamOption('r', 'Красный'),
+            PipelineParamOption('g', 'Зелёный'),
+            PipelineParamOption('b', 'Синий'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'points',
+          label: 'Точки кривой',
+          kind: PipelineParamKind.string,
+          description: 'Например: 0:0,0.5:0.6,1:1 (2–17 точек, x возрастает).',
+        ),
+        PipelineParamSpec(
+          key: 'black',
+          label: 'Чёрная точка (0–1)',
+          kind: PipelineParamKind.number,
+          defaultValue: 0,
+          min: 0,
+          max: 1,
+        ),
+        PipelineParamSpec(
+          key: 'white',
+          label: 'Белая точка (0–1)',
+          kind: PipelineParamKind.number,
+          defaultValue: 1,
+          min: 0,
+          max: 1,
+        ),
+        PipelineParamSpec(
+          key: 'gamma',
+          label: 'Гамма (0.1–5)',
+          kind: PipelineParamKind.number,
+          defaultValue: 1,
+          min: 0.1,
+          max: 5,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.lut',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Цветокоррекция LUT (.cube)',
+      description: 'Применяет 3D-LUT из файла .cube с заданной интенсивностью.',
+      jobKind: 'image.lut',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'lutPath',
+          label: 'Файл .cube',
+          kind: PipelineParamKind.string,
+          required: true,
+        ),
+        PipelineParamSpec(
+          key: 'intensity',
+          label: 'Интенсивность, %',
+          kind: PipelineParamKind.number,
+          defaultValue: 100,
+          min: 0,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.filter',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Стилевой фильтр изображения',
+      description: '14 именованных стилевых пресетов с регулируемой силой.',
+      jobKind: 'image.filter',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'preset',
+          label: 'Пресет',
+          kind: PipelineParamKind.enumeration,
+          required: true,
+          options: <PipelineParamOption>[
+            PipelineParamOption('warm', 'Тёплый'),
+            PipelineParamOption('cool', 'Холодный'),
+            PipelineParamOption('vintage', 'Винтаж'),
+            PipelineParamOption('noir', 'Нуар (ч/б)'),
+            PipelineParamOption('fade', 'Выцветший'),
+            PipelineParamOption('vivid', 'Сочный'),
+            PipelineParamOption('cinematic', 'Кинематографичный'),
+            PipelineParamOption('matte', 'Матовый'),
+            PipelineParamOption('golden', 'Золотистый'),
+            PipelineParamOption('arctic', 'Арктический'),
+            PipelineParamOption('sunset', 'Закат'),
+            PipelineParamOption('film', 'Плёночный'),
+            PipelineParamOption('dramatic', 'Драматичный'),
+            PipelineParamOption('soft', 'Мягкий'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'strength',
+          label: 'Сила, %',
+          kind: PipelineParamKind.integer,
+          defaultValue: 100,
+          min: 0,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.privacyRedact',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Редакция приватности изображения',
+      description:
+          'Размывает, пикселизирует или заливает области (x,y,w,h в долях, '
+          'режим blur/pixelate/solid) и очищает EXIF.',
+      jobKind: 'image.privacyRedact',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'regions',
+          label: 'Области',
+          kind: PipelineParamKind.multiline,
+          required: true,
+          description:
+              'Строки x,y,w,h[,blur|pixelate|solid[,strength]] в долях 0…1; '
+              'несколько — через ; или с новой строки.',
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'keep',
+          options: <PipelineParamOption>[
+            PipelineParamOption('keep', 'Как в исходнике'),
+            PipelineParamOption('jpg', 'JPEG'),
+            PipelineParamOption('png', 'PNG'),
+            PipelineParamOption('webp', 'WebP'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (1–100)',
+          kind: PipelineParamKind.integer,
+          min: 1,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.idPhoto',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Фото на документ',
+      description:
+          'Кадрирует и масштабирует изображение под биометрический формат '
+          'в миллиметрах при заданном DPI.',
+      jobKind: 'image.idPhoto',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'preset',
+          label: 'Формат',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: '3x4',
+          options: <PipelineParamOption>[
+            PipelineParamOption('3x4', '3×4 (30×40 мм)'),
+            PipelineParamOption('35x45', '35×45 мм'),
+            PipelineParamOption('35x45-eu', '35×45 мм (ЕС)'),
+            PipelineParamOption('2x2in', '2×2 дюйма (50.8×50.8 мм)'),
+            PipelineParamOption('4x6', '4×6 (40×60 мм)'),
+          ],
+        ),
+        PipelineParamSpec(
+          key: 'dpi',
+          label: 'DPI (150–600)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 300,
+          min: 150,
+          max: 600,
+        ),
+        PipelineParamSpec(
+          key: 'offsetX',
+          label: 'Сдвиг по X, %',
+          kind: PipelineParamKind.number,
+          defaultValue: 0,
+          min: -100,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'offsetY',
+          label: 'Сдвиг по Y, %',
+          kind: PipelineParamKind.number,
+          defaultValue: 0,
+          min: -100,
+          max: 100,
+        ),
+        PipelineParamSpec(
+          key: 'format',
+          label: 'Формат результата',
+          kind: PipelineParamKind.enumeration,
+          defaultValue: 'jpg',
+          options: _imageFormatOptions,
+        ),
+        PipelineParamSpec(
+          key: 'quality',
+          label: 'Качество (70–100)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 92,
+          min: 70,
+          max: 100,
+        ),
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'image.vectorize',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Векторизовать изображение в SVG',
+      description:
+          'Растеризация → SVG: квантование цветов и контуры (OpenCV, локальный '
+          'Python-сайдкар); результат — <base>.svg.',
+      jobKind: 'image.vectorize',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'colors',
+          label: 'Число цветов (2–32)',
+          kind: PipelineParamKind.integer,
+          defaultValue: 8,
+          min: 2,
+          max: 32,
+        ),
+        PipelineParamSpec(
+          key: 'tolerance',
+          label: 'Упрощение контуров, px (0–10)',
+          kind: PipelineParamKind.number,
+          defaultValue: 1,
+          min: 0,
+          max: 10,
+        ),
+        PipelineParamSpec(
+          key: 'transparentBackground',
+          label: 'Прозрачный фон',
+          kind: PipelineParamKind.boolean,
+          defaultValue: false,
         ),
       ],
     ),
@@ -2148,6 +2723,109 @@ abstract final class PipelineCatalog {
         ),
         _pdfSourcePasswordParam,
       ],
+    ),
+
+    PipelineOperationSpec(
+      id: 'pdf.sign',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Подписать PDF (PAdES)',
+      description:
+          'Электронная подпись detached CMS (SHA-256, RSA) инкрементальным '
+          'обновлением; опционально метка времени RFC 3161. Результат — '
+          '<base>_signed.pdf.',
+      jobKind: 'pdf.sign',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'certPath',
+          label: 'Сертификат (PEM/DER/P12)',
+          kind: PipelineParamKind.string,
+          required: true,
+        ),
+        PipelineParamSpec(
+          key: 'certPassword',
+          label: 'Пароль сертификата',
+          kind: PipelineParamKind.string,
+          secret: true,
+        ),
+        PipelineParamSpec(
+          key: 'keyPath',
+          label: 'Ключ (PEM, если отдельно)',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'keyPassword',
+          label: 'Пароль ключа',
+          kind: PipelineParamKind.string,
+          secret: true,
+        ),
+        PipelineParamSpec(
+          key: 'fieldName',
+          label: 'Имя поля подписи',
+          kind: PipelineParamKind.string,
+          description: 'Пусто — авто (Signature1, Signature2…).',
+        ),
+        PipelineParamSpec(
+          key: 'reason',
+          label: 'Причина подписания',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'location',
+          label: 'Место подписания',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'contactInfo',
+          label: 'Контактная информация',
+          kind: PipelineParamKind.string,
+        ),
+        PipelineParamSpec(
+          key: 'timestampUrl',
+          label: 'URL службы меток времени (RFC 3161)',
+          kind: PipelineParamKind.string,
+          description:
+              'Пусто — без сети; запрос выполняется только при явном URL.',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.accessibility',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Отчёт доступности PDF',
+      description:
+          'Структурная оценка доступности (теги, язык, Alt, закладки, '
+          'текстовый слой); <base>_accessibility.json. Не сертификация.',
+      jobKind: 'pdf.accessibility',
+      params: <PipelineParamSpec>[_pdfSourcePasswordParam],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.removeBlank',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Удалить пустые страницы PDF',
+      description: 'Удаляет страницы без текста и «чернил»; результат <base>_noblank.pdf.',
+      jobKind: 'pdf.removeBlank',
+      params: <PipelineParamSpec>[
+        PipelineParamSpec(
+          key: 'threshold',
+          label: 'Порог «чернильных» пикселей',
+          kind: PipelineParamKind.integer,
+          min: 0,
+          max: 1000000,
+          description: 'Пусто — адаптивный порог по площади страницы.',
+        ),
+        _pdfSourcePasswordParam,
+      ],
+    ),
+    PipelineOperationSpec(
+      id: 'pdf.autoRotate',
+      nodeType: PipelineNodeTypes.transform,
+      title: 'Автоповорот страниц PDF',
+      description:
+          'Эвристически поворачивает страницы 90°/270° по вертикальным '
+          'текстовым строкам; результат <base>_autorotated.pdf.',
+      jobKind: 'pdf.autoRotate',
+      params: <PipelineParamSpec>[_pdfSourcePasswordParam],
     ),
 
     /* ------------------------------------------------------------ archive */

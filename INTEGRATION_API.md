@@ -42,6 +42,7 @@ OmniForge проектируется не только как самостоят
 | `POST` | `/api/v1/jobs/mail-merge` | Пакетная генерация PDF по шаблону и таблице данных | Путь к шаблону (docx/pdf), путь к xlsx/csv, маска имени файла |
 | `GET` | `/api/v1/search` | Полнотекстовый поиск по локальному индексу SQLite FTS5 | Query-параметры: q, date\_from, date\_to, limit (параметр `category` не поддерживается — 400 `unsupported_filter`) |
 | `POST` | `/api/v1/lan-drop/share` | Создание одноразовой локальной сессии Instant LAN Drop (QR) | Путь к файлу, TTL (сек), одноразовый PIN/токен |
+| `POST` | `/api/v1/mcp` | Локальный MCP-сервер (JSON-RPC 2.0, Streamable HTTP): `initialize`, `tools/list`, `tools/call` | JSON-RPC-запрос; требуется токен со scope `jobs:all` (или основной) |
 
 ### **Спецификация контрактов эндпоинтов**
 
@@ -167,6 +168,29 @@ OmniForge проектируется не только как самостоят
     "total_pages": 3
   }
 }
+```
+
+### **MCP-сервер (Model Context Protocol, офлайн)**
+
+Локальный API отдаёт MCP-сервер на `POST /api/v1/mcp` (JSON-RPC 2.0 поверх Streamable HTTP,
+`Content-Type: application/json`): внешние сети не используются, авторизация и аудит — общие с остальным API
+(`Authorization: Bearer <token>` или `X-API-Token`, scope `jobs:all`/основной токен; отсутствие токена — 401,
+недостаточный scope — 403 `insufficient_scope`; запросы пишутся в `audit_logs` как `REST`). Уведомления
+(`notifications/initialized`) возвращают `202 Accepted`, `GET` запрещён (`405`).
+
+Поддерживаемые методы: `initialize` (согласование `protocolVersion`: `2025-03-26`/`2024-11-05`, `capabilities.tools`),
+`ping`, `tools/list`, `tools/call`. Инструменты: `omniforge_health`, `omniforge_list_presets`,
+`omniforge_search` (`q`, `limit`, `offset`, `date_from`, `date_to`), `omniforge_get_job` (`id`),
+`omniforge_run_job` (`kind` из белого списка локального API + параметры), `omniforge_ocr` (`source_path`,
+`languages`, `output_format`, `output_dir`, `extract_entities`, `options`), `omniforge_convert` (`source_path`,
+`target_format`, `output_dir`), `omniforge_compress` (`source_path`, `preset`, `target_size_kb`, `output_dir`),
+`omniforge_merge` (`source_paths`, `output_dir`), `omniforge_redact` (`source_path`, `output_dir`). Пути — только из
+разрешённых каталогов (`api.allowedRoots`), как и у REST. Ошибки инструментов возвращаются в `result` с
+`isError: true` и JSON-полезной нагрузкой; протокольные ошибки — JSON-RPC `error` (`-32600`, `-32601`, `-32602`,
+`-32603`).
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"omniforge_ocr","arguments":{"source_path":"C:/scan.pdf","output_format":"searchable_pdf"}}}
 ```
 
 ## **2.2. Интерфейс командной строки — CLI (Windows)**

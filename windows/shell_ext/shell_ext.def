@@ -1,0 +1,4 @@
+LIBRARY OmniForgeShellExt
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

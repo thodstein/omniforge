@@ -375,6 +375,22 @@ void main() {
         'pdf.metadata',
         'pdf.toImages',
         'pdf.flatten',
+        'convert.zip',
+        'ocr.barcodes',
+        'ocr.books',
+        'image.watermark',
+        'image.collage',
+        'image.compare',
+        'image.curves',
+        'image.lut',
+        'image.filter',
+        'image.privacyRedact',
+        'image.idPhoto',
+        'image.vectorize',
+        'pdf.sign',
+        'pdf.accessibility',
+        'pdf.removeBlank',
+        'pdf.autoRotate',
       ];
       final catalogKinds = <String>{};
       for (final operation in PipelineCatalog.operations) {
@@ -954,7 +970,7 @@ void main() {
 
   group('PipelineTemplates', () {
     test('шаблоны валидны, согласованы с каталогом и сериализуются в JSON', () {
-      expect(PipelineTemplates.all.length, inInclusiveRange(3, 5));
+      expect(PipelineTemplates.all.length, greaterThanOrEqualTo(30));
       final ids = <String>{};
       for (final template in PipelineTemplates.all) {
         expect(ids.add(template.id), isTrue);

@@ -23,18 +23,32 @@ pub fn run_no_python(root: &Path) -> i32 {
     let files = list_files(root);
     let mut scanned = 0usize;
 
+    // Постоянное исключение по прямому разрешению пользователя (2027-01-02):
+    // Python разрешён для сервисных инструментов в `tools/` (обновление
+    // донорского контента, генераторы), для Python-сайдкаров в
+    // `assets/python/` и для моста `lib/core/python/`, который их запускает.
+    // Остальной рантайм-код (lib/ вне моста, android/, windows/) — без Python.
+    let python_tooling = |rel: &str| {
+        rel.starts_with("tools/")
+            || rel.starts_with("assets/python/")
+            || rel.starts_with("lib/core/python/")
+    };
+
     for rel in &files {
         let ext = extension(rel);
         let name = file_name(rel);
-        // Python source files are banned anywhere in the repository.
+        // Python source files are banned outside the explicitly allowed tooling.
         if ext == "py" || ext == "pyw" || ext == "pyc" || ext == "pyi" {
-            report.err(format!("Python-файл запрещён: `{rel}`"));
+            if !python_tooling(rel) {
+                report.err(format!("Python-файл запрещён: `{rel}`"));
+            }
             continue;
         }
         // Docs and the agent harness itself discuss the "no Python" rule in prose.
         if rel.starts_with("docs/")
             || rel.starts_with(".opencode/")
             || rel.starts_with("tools/of-guard/")
+            || python_tooling(rel)
             || ext == "md"
             || ext == "txt"
         {
@@ -88,6 +102,15 @@ pub fn run_no_python(root: &Path) -> i32 {
             }
             // URL-пути (например, .../python/rapidocr_paddle/...) — не вызов Python.
             if line.contains("http://") || line.contains("https://") {
+                continue;
+            }
+            // Явные ссылки на разрешённые Python-инструменты (`tools/...`,
+            // `assets/python/...`) — исключение по разрешению пользователя.
+            if line.contains("tools/donor_sync")
+                || line.contains("tools/python")
+                || line.contains("assets/python")
+                || line.contains("python_sidecar")
+            {
                 continue;
             }
             if pattern.is_match(line) {
