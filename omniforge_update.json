@@ -1,0 +1,350 @@
+{
+  "format": 2,
+  "version": "0.1.0",
+  "build": 30,
+  "release_tag": "auto-latest",
+  "released_at": "2027-01-02T02:09:56Z",
+  "notes": "OmniForge 0.1.0 (сборка 30). Изменения: https://github.com/thodstein/omniforge/commits/87c34498dc02471b9c650f508f445e1e8ceaa499",
+  "cdn": {
+    "branch": "dist",
+    "part_size": 18874368
+  },
+  "assets": {
+    "android": {
+      "file_name": "OmniForge-android-universal.apk",
+      "size": 261368500,
+      "sha256": "d833ef842d7c1a1968bed803473c493a50849be64978553e20b50fe75efd4795",
+      "url": "https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk",
+        "https://gh-proxy.org/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk",
+        "https://ghfile.geekertao.top/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-universal.apk"
+      ],
+      "parts": [
+        {
+          "file_name": "OmniForge-android-universal.apk.part01",
+          "size": 18874368,
+          "sha256": "a6ab7c28380c710ca96a3e299047d6537be2b2e03c71abde77cc6ba0bc55a03d",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part01",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part01",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part01"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part02",
+          "size": 18874368,
+          "sha256": "4a75db049d577b3d02c3fc2f02fa05a701cb987518b17f8ccd0af80c7cb9c805",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part02",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part02",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part02"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part03",
+          "size": 18874368,
+          "sha256": "535a42c2c2f0c1d0db2dc73fa04a62f9055185be820b7d24e545535f93863e93",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part03",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part03",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part03"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part04",
+          "size": 18874368,
+          "sha256": "4bfd22fe8f4ab64acd84f3e4dc6893a671212042921fa9260e36e53e56466bc0",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part04",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part04",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part04"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part05",
+          "size": 18874368,
+          "sha256": "aeae874014c2dffceea83caa1fe8893cbac4d4f378ba869fbd6f8f2e7b8f28df",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part05",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part05",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part05"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part06",
+          "size": 18874368,
+          "sha256": "7a7993897f1697fbce8d6b01f68d283cbc98a29c46d8231538ab1aa182907673",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part06",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part06",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part06"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part07",
+          "size": 18874368,
+          "sha256": "e19a4cbdc0c8c89af1712a05926c1574730754bf91076d3daba4d75c16d27123",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part07",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part07",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part07"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part08",
+          "size": 18874368,
+          "sha256": "3caa5b45e6d75976c1efb6a9750a20a0a311226dd4d6e0cd5a8cd64115423568",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part08",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part08",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part08"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part09",
+          "size": 18874368,
+          "sha256": "83ca0fe4dee4b3138d08e9d0ba01e13f4646761ca8cc495f2d6fbf48c4ee93a6",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part09",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part09",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part09"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part10",
+          "size": 18874368,
+          "sha256": "582904092488e5ff64d2e51f684f3c836a96f6ce84419b1f15eb66ed063ca20f",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part10",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part10",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part10"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part11",
+          "size": 18874368,
+          "sha256": "1fcea65a8c8218f8048aec35b5c3b52d4fdd7235a1bdd2c8b43e470b00472569",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part11",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part11",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part11"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part12",
+          "size": 18874368,
+          "sha256": "9d79bfa9f45a6d779531c34d1aa300cdfc712f9bff83de7e8a402a6423b32625",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part12",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part12",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part12"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part13",
+          "size": 18874368,
+          "sha256": "b407f20772938c4a5e0660668cf69b4c113ea5df697ea592744327267bdeef60",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part13",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part13",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part13"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-universal.apk.part14",
+          "size": 16001716,
+          "sha256": "b7de69aba50b7785845c4eda87b5fb716e69a99201263653e6d343530893ff40",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part14",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-universal.apk.part14",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-universal.apk.part14"
+          ]
+        }
+      ]
+    },
+    "android_arm64": {
+      "file_name": "OmniForge-android-arm64-v8a.apk",
+      "size": 111109268,
+      "sha256": "b3ad63797668a6cd304f89dfcdc5e2056cc572a549a955e7061ed7c44a888863",
+      "url": "https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-arm64-v8a.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-arm64-v8a.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-arm64-v8a.apk",
+        "https://gh-proxy.org/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-arm64-v8a.apk",
+        "https://ghfile.geekertao.top/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-arm64-v8a.apk"
+      ],
+      "parts": [
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part01",
+          "size": 18874368,
+          "sha256": "a6ab7c28380c710ca96a3e299047d6537be2b2e03c71abde77cc6ba0bc55a03d",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part01",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part01",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part01"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part02",
+          "size": 18874368,
+          "sha256": "4a75db049d577b3d02c3fc2f02fa05a701cb987518b17f8ccd0af80c7cb9c805",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part02",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part02",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part02"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part03",
+          "size": 18874368,
+          "sha256": "535a42c2c2f0c1d0db2dc73fa04a62f9055185be820b7d24e545535f93863e93",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part03",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part03",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part03"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part04",
+          "size": 18874368,
+          "sha256": "4bfd22fe8f4ab64acd84f3e4dc6893a671212042921fa9260e36e53e56466bc0",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part04",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part04",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part04"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part05",
+          "size": 18874368,
+          "sha256": "ac5586a5978ab8d530158a6aa0660a8d0428e7d6abf25539e86eda4b8476acad",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part05",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part05",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part05"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-arm64-v8a.apk.part06",
+          "size": 16737428,
+          "sha256": "39590902e41086d86119e4488bf5a9d6518e4d0ce418040ebd1d122eadade7e9",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part06",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-arm64-v8a.apk.part06",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-arm64-v8a.apk.part06"
+          ]
+        }
+      ]
+    },
+    "android_armv7": {
+      "file_name": "OmniForge-android-armeabi-v7a.apk",
+      "size": 99983108,
+      "sha256": "8c5f383d280b630124fe73e64c26a109d8450bf7dca957c186bb28f633d7bd37",
+      "url": "https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-armeabi-v7a.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-armeabi-v7a.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-armeabi-v7a.apk",
+        "https://gh-proxy.org/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-armeabi-v7a.apk",
+        "https://ghfile.geekertao.top/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-android-armeabi-v7a.apk"
+      ],
+      "parts": [
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part01",
+          "size": 18874368,
+          "sha256": "425929bead85371345f1e22d2ab35aa190ab143a7472d1c37c2c43cc14ffa1a6",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part01",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part01",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part01"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part02",
+          "size": 18874368,
+          "sha256": "f7f87392f75cd35d67d20fef96b7fb875ddca8ed4531d73c29e2318b0235b6dd",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part02",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part02",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part02"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part03",
+          "size": 18874368,
+          "sha256": "b5a7a84a37d46a023937b7d0571e79c8a5d40d0eb14e9041dcd126fc027cd568",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part03",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part03",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part03"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part04",
+          "size": 18874368,
+          "sha256": "2d8c7b70cfc05ce8607215bd3906a9d46af524194edbca4f81099d0af1bac444",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part04",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part04",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part04"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part05",
+          "size": 18874368,
+          "sha256": "31c76aeb2ea9fcc725b4e5f5f02ce42ca1172f43cb41bc245ab10c684992ac9f",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part05",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part05",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part05"
+          ]
+        },
+        {
+          "file_name": "OmniForge-android-armeabi-v7a.apk.part06",
+          "size": 5611268,
+          "sha256": "d4c9943506e48f635525c0b7572b44723ffa7765856e8a6ab831ce9e0ae7ded8",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part06",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-android-armeabi-v7a.apk.part06",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-android-armeabi-v7a.apk.part06"
+          ]
+        }
+      ]
+    },
+    "windows": {
+      "file_name": "OmniForge-windows-x64.zip",
+      "size": 26321459,
+      "sha256": "2be6bf79418705767a72433a902ad9f72126d586c12b03e2c3b83ecad77e8241",
+      "url": "https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip",
+        "https://ghproxy.net/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip",
+        "https://gh-proxy.org/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip",
+        "https://ghfile.geekertao.top/https://github.com/thodstein/omniforge/releases/download/auto-latest/OmniForge-windows-x64.zip"
+      ],
+      "parts": [
+        {
+          "file_name": "OmniForge-windows-x64.zip.part01",
+          "size": 18874368,
+          "sha256": "79b1464b9888828468dbea9cdccab84eae63d8cb3e40a4ff95c9688305a2b780",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip.part01",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip.part01",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip.part01"
+          ]
+        },
+        {
+          "file_name": "OmniForge-windows-x64.zip.part02",
+          "size": 7447091,
+          "sha256": "f2c4428b7e38d57e1bd3a286aaaaf81cd6c6c685529569a019c41cb2397076b7",
+          "urls": [
+            "https://raw.githack.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip.part02",
+            "https://raw.githubusercontent.com/thodstein/omniforge/dist/OmniForge-windows-x64.zip.part02",
+            "https://cdn.jsdelivr.net/gh/thodstein/omniforge@dist/OmniForge-windows-x64.zip.part02"
+          ]
+        }
+      ]
+    }
+  }
+}
